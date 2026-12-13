@@ -57,10 +57,10 @@ const authErrorHtmlResponse = (
 ): HttpServerResponse.HttpServerResponse => {
   const html = [
     "<!doctype html>",
-    '<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">',
-    `<title>${escapeHtml(title)} — Clasp</title>`,
+    '<html lang="es-AR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">',
+    `<title>${escapeHtml(title)} — Argolla</title>`,
     "<style>body{font-family:system-ui,sans-serif;background:#FAF7F2;color:#221B17;margin:0;padding:2rem;display:grid;place-items:center;min-height:100vh}.card{max-width:26rem;background:#FFF;border:1px solid #E5DCD2;border-radius:1rem;padding:1.5rem}h1{margin:0 0 .5rem;font-size:1.25rem}p{margin:0 0 1.25rem;color:#5D524A;line-height:1.5}a{display:inline-block;background:#7C4A2D;color:#FFF;text-decoration:none;padding:.65rem 1rem;border-radius:.65rem;font-weight:600}</style>",
-    `</head><body><main class="card"><h1>${escapeHtml(title)}</h1><p>${escapeHtml(message)}</p><a href="/login">Back to sign in</a></main></body></html>`,
+    `</head><body><main class="card"><h1>${escapeHtml(title)}</h1><p>${escapeHtml(message)}</p><a href="/login">Volver a ingresar</a></main></body></html>`,
   ].join("");
 
   return HttpServerResponse.fromWeb(
@@ -131,19 +131,27 @@ const SystemHandlers = HttpApiBuilder.group(AppApi, "system", (handlers) =>
         );
         const auth = yield* Auth;
         const db = yield* Db;
-        const [checked, materials, designs, forecast, benchmarks] =
-          yield* Effect.all([
-            auth.authenticateRequest(webRequest),
-            db.listMaterials(),
-            db.listDesigns,
-            db.getForecastSnapshot,
-            db.listVisionBenchmarks,
-          ]);
+        const [
+          checked,
+          materials,
+          designs,
+          customDesignTypes,
+          forecast,
+          benchmarks,
+        ] = yield* Effect.all([
+          auth.authenticateRequest(webRequest),
+          db.listMaterials(),
+          db.listDesigns,
+          db.listDesignTypes,
+          db.getForecastSnapshot,
+          db.listVisionBenchmarks,
+        ]);
 
         return {
           user: checked._tag === "Authenticated" ? checked.user : null,
           materials: [...materials],
           designs: [...designs],
+          customDesignTypes: [...customDesignTypes],
           forecasts: [...forecast.forecasts],
           lowStockMaterials: [...forecast.lowStockMaterials],
           recentBuilds: [...forecast.recentBuilds],
@@ -238,6 +246,28 @@ const DesignsHandlers = HttpApiBuilder.group(AppApi, "designs", (handlers) =>
       Effect.gen(function* () {
         const db = yield* Db;
         return yield* db.saveRecipe(params.id, payload.lines);
+      })
+    )
+    .handle("addPhotos", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const db = yield* Db;
+        return yield* db.addDesignPhotos(params.id, payload.photos);
+      })
+    )
+    .handle("deletePhoto", ({ params }) =>
+      Effect.gen(function* () {
+        const db = yield* Db;
+        return yield* db.deleteDesignPhoto(params.id, params.photoId);
+      })
+    )
+    .handle("createType", ({ payload }) =>
+      Effect.gen(function* () {
+        const db = yield* Db;
+        const result = yield* db.addDesignType(payload.name);
+        return {
+          name: result.name,
+          customDesignTypes: [...result.customDesignTypes],
+        };
       })
     )
 );
@@ -351,6 +381,65 @@ const InfraAndAuthRoutesLive = HttpRouter.use((router) =>
 
     yield* router.add(
       "GET",
+      "/api/design-photos/:photoId",
+      Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const webRequest = yield* HttpServerRequest.toWeb(request).pipe(
+          Effect.orDie
+        );
+        const url = new URL(webRequest.url);
+        const rawId = url.pathname.slice("/api/design-photos/".length);
+        const photoId = decodeURIComponent(rawId).trim();
+        if (photoId.length === 0 || photoId.includes("/")) {
+          return HttpServerResponse.fromWeb(
+            Response.json({ error: "Photo not found" }, { status: 404 })
+          );
+        }
+        const db = yield* Db;
+        return yield* db.getDesignPhotoBinary(photoId).pipe(
+          Effect.map((photo) => {
+            const binaryStr = atob(photo.dataBase64);
+            const bytes = new Uint8Array(binaryStr.length);
+            for (let i = 0; i < binaryStr.length; i += 1) {
+              bytes[i] = binaryStr.codePointAt(i) ?? 0;
+            }
+            return HttpServerResponse.fromWeb(
+              new Response(bytes, {
+                status: 200,
+                headers: {
+                  "content-type": photo.mimeType,
+                  "cache-control": "private, max-age=31536000, immutable",
+                  "x-content-type-options": "nosniff",
+                },
+              })
+            );
+          }),
+          Effect.catchTags({
+            NotFoundError: () =>
+              Effect.succeed(
+                HttpServerResponse.fromWeb(
+                  Response.json({ error: "Photo not found" }, { status: 404 })
+                )
+              ),
+            DbUnavailableError: (err) =>
+              Effect.succeed(
+                HttpServerResponse.fromWeb(
+                  Response.json({ error: err.message }, { status: 503 })
+                )
+              ),
+            DbQueryError: (err) =>
+              Effect.succeed(
+                HttpServerResponse.fromWeb(
+                  Response.json({ error: err.message }, { status: 503 })
+                )
+              ),
+          })
+        );
+      })
+    );
+
+    yield* router.add(
+      "GET",
       "/auth/google",
       Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
@@ -364,7 +453,7 @@ const InfraAndAuthRoutesLive = HttpRouter.use((router) =>
           ),
           Effect.catchTag("AuthMisconfiguredError", (err) =>
             Effect.succeed(
-              authErrorHtmlResponse(403, "Sign-in not configured", err.message)
+              authErrorHtmlResponse(403, "Ingreso no configurado", err.message)
             )
           )
         );
@@ -389,25 +478,33 @@ const InfraAndAuthRoutesLive = HttpRouter.use((router) =>
               Effect.succeed(
                 authErrorHtmlResponse(
                   403,
-                  "Sign-in not configured",
+                  "Ingreso no configurado",
                   err.message
                 )
               ),
             AuthDeniedError: (err) =>
               Effect.succeed(
-                authErrorHtmlResponse(403, "Access denied", err.message)
+                authErrorHtmlResponse(403, "Acceso denegado", err.message)
               ),
             AuthExchangeError: (err) =>
               Effect.succeed(
-                authErrorHtmlResponse(502, "Google sign-in failed", err.message)
+                authErrorHtmlResponse(
+                  502,
+                  "No pudimos iniciar sesión con Google",
+                  err.message
+                )
               ),
             DbUnavailableError: (err) =>
               Effect.succeed(
-                authErrorHtmlResponse(503, "Service unavailable", err.message)
+                authErrorHtmlResponse(
+                  503,
+                  "Servicio no disponible",
+                  err.message
+                )
               ),
             DbQueryError: (err) =>
               Effect.succeed(
-                authErrorHtmlResponse(500, "Session error", err.message)
+                authErrorHtmlResponse(500, "Error de sesión", err.message)
               ),
           })
         );
@@ -479,7 +576,11 @@ const SecurityAndAuthMiddlewareLive = HttpRouter.middleware(
             );
           }
           return HttpServerResponse.setHeaders(
-            authErrorHtmlResponse(403, "Sign-in required", authResult.message),
+            authErrorHtmlResponse(
+              403,
+              "Necesitás iniciar sesión",
+              authResult.message
+            ),
             SECURITY_HEADERS
           );
         }

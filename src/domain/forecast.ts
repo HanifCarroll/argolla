@@ -17,7 +17,8 @@ export interface BatchTarget {
 export function computeDesignForecast(
   design: Design,
   recipeLines: ReadonlyArray<RecipeLine>,
-  materialsById: ReadonlyMap<string, Material>
+  materialsById: ReadonlyMap<string, Material>,
+  coverPhotoUrl: string | null = null
 ): DesignForecast {
   if (recipeLines.length === 0) {
     return {
@@ -25,6 +26,7 @@ export function computeDesignForecast(
       designName: design.name,
       sku: design.sku,
       category: design.category,
+      coverPhotoUrl,
       recipeLineCount: 0,
       canBuild: 0,
       unitCostMicros: 0,
@@ -107,6 +109,7 @@ export function computeDesignForecast(
     designName: design.name,
     sku: design.sku,
     category: design.category,
+    coverPhotoUrl,
     recipeLineCount: lines.length,
     canBuild,
     unitCostMicros,

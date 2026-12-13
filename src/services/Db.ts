@@ -20,9 +20,14 @@ import {
   type BatchTarget,
 } from "../domain/forecast.ts";
 import {
+  ALLOWED_DESIGN_PHOTO_MIME_TYPES,
+  BUILT_IN_DESIGN_CATEGORY_LABELS,
   BenchmarkStatusSchema,
   BuildStatusSchema,
+  CUSTOM_DESIGN_CATEGORY_VALUE,
+  DESIGN_CATEGORIES,
   DesignCategorySchema,
+  MAX_DESIGN_PHOTOS,
   MaterialCategorySchema,
   MaterialUnitSchema,
   StockMovementKindSchema,
@@ -33,6 +38,7 @@ import {
   type Design,
   type DesignCategory,
   type DesignForecast,
+  type DesignPhoto,
   type DesignWithRecipe,
   type Material,
   type MaterialCategory,
@@ -155,6 +161,23 @@ export interface RecipeLineInput {
   readonly notes?: string | undefined;
 }
 
+export interface DesignPhotoInput {
+  readonly mimeType: string;
+  readonly dataBase64: string;
+}
+
+export interface DesignPhotoBinary {
+  readonly id: string;
+  readonly designId: string;
+  readonly mimeType: string;
+  readonly dataBase64: string;
+}
+
+export interface AddDesignTypeResult {
+  readonly name: string;
+  readonly customDesignTypes: ReadonlyArray<string>;
+}
+
 export interface CreateDesignInput {
   readonly name: string;
   readonly sku?: string | undefined;
@@ -162,6 +185,7 @@ export interface CreateDesignInput {
   readonly retailPriceMicros: number | null;
   readonly notes?: string | undefined;
   readonly recipe?: ReadonlyArray<RecipeLineInput> | undefined;
+  readonly photos?: ReadonlyArray<DesignPhotoInput> | undefined;
 }
 
 export interface UpdateDesignInput {
@@ -294,6 +318,24 @@ export interface DbService {
     DesignWithRecipe,
     DbError | ValidationError | NotFoundError
   >;
+  readonly getDesignPhotoBinary: (
+    photoId: string
+  ) => Effect.Effect<DesignPhotoBinary, DbError | NotFoundError>;
+  readonly addDesignPhotos: (
+    designId: string,
+    photos: ReadonlyArray<DesignPhotoInput>
+  ) => Effect.Effect<
+    DesignWithRecipe,
+    DbError | ValidationError | NotFoundError
+  >;
+  readonly deleteDesignPhoto: (
+    designId: string,
+    photoId: string
+  ) => Effect.Effect<DesignWithRecipe, DbError | NotFoundError>;
+  readonly listDesignTypes: Effect.Effect<ReadonlyArray<string>, DbError>;
+  readonly addDesignType: (
+    name: string
+  ) => Effect.Effect<AddDesignTypeResult, DbError | ValidationError>;
 
   readonly getForecastSnapshot: Effect.Effect<ForecastSnapshot, DbError>;
   readonly computeBatchPlan: (
@@ -386,6 +428,29 @@ interface RecipeLineRow {
   readonly notes: string;
 }
 
+interface DesignPhotoMetaRow {
+  readonly id: string;
+  readonly design_id: string;
+  readonly mime_type: string;
+  readonly sort_order: number;
+  readonly created_at: string;
+}
+
+interface DesignPhotoBinaryRow {
+  readonly id: string;
+  readonly design_id: string;
+  readonly mime_type: string;
+  readonly data_base64: string;
+}
+
+interface DesignTypeRow {
+  readonly name: string;
+}
+
+interface DesignCategoryRow {
+  readonly category: string;
+}
+
 interface BuildRow {
   readonly id: string;
   readonly design_id: string;
@@ -438,6 +503,8 @@ interface VisionBenchmarkLineRow {
 
 const decodeMaterialCategory = Schema.decodeUnknownSync(MaterialCategorySchema);
 const decodeMaterialUnit = Schema.decodeUnknownSync(MaterialUnitSchema);
+const MAX_DESIGN_PHOTO_BYTES = 600_000;
+const MAX_DESIGN_TYPE_LEN = 60;
 const decodeDesignCategory = Schema.decodeUnknownSync(DesignCategorySchema);
 const decodeMovementKind = Schema.decodeUnknownSync(StockMovementKindSchema);
 const decodeBuildStatus = Schema.decodeUnknownSync(BuildStatusSchema);
@@ -503,6 +570,110 @@ const mapRecipeLineRow = (row: RecipeLineRow): RecipeLine => ({
   qtyPerUnitMillis: row.qty_per_unit_millis,
   notes: row.notes,
 });
+
+const mapDesignPhotoMetaRow = (row: DesignPhotoMetaRow): DesignPhoto => ({
+  id: row.id,
+  designId: row.design_id,
+  mimeType: row.mime_type,
+  sortOrder: row.sort_order,
+  url: `/api/design-photos/${row.id}`,
+  createdAt: row.created_at,
+});
+
+const validateDesignPhotos = (
+  photos: ReadonlyArray<DesignPhotoInput>,
+  existingCount = 0
+): Effect.Effect<
+  ReadonlyArray<{ readonly mimeType: string; readonly dataBase64: string }>,
+  ValidationError
+> => {
+  if (existingCount + photos.length > MAX_DESIGN_PHOTOS) {
+    return Effect.fail(
+      new ValidationError({
+        message: `Podés subir hasta ${MAX_DESIGN_PHOTOS} fotos por modelo.`,
+      })
+    );
+  }
+  const normalized: Array<{
+    readonly mimeType: string;
+    readonly dataBase64: string;
+  }> = [];
+  for (const photo of photos) {
+    const mimeType = (photo.mimeType.split(";")[0] ?? "").trim().toLowerCase();
+    if (
+      !(ALLOWED_DESIGN_PHOTO_MIME_TYPES as ReadonlyArray<string>).includes(
+        mimeType
+      )
+    ) {
+      return Effect.fail(
+        new ValidationError({
+          message: "Solo podés subir imágenes JPG, PNG o WebP.",
+        })
+      );
+    }
+    const clean = photo.dataBase64
+      .replace(/^data:image\/[a-z0-9+.-]+;base64,/iu, "")
+      .replaceAll(/\s+/gu, "");
+    if (
+      clean.length === 0 ||
+      clean.length % 4 !== 0 ||
+      !/^[A-Za-z0-9+/]+={0,2}$/u.test(clean)
+    ) {
+      return Effect.fail(
+        new ValidationError({
+          message: "La foto elegida está dañada o vacía.",
+        })
+      );
+    }
+    const decodedBytes = Math.floor((clean.length * 3) / 4);
+    if (decodedBytes > MAX_DESIGN_PHOTO_BYTES) {
+      return Effect.fail(
+        new ValidationError({
+          message: "Una de las fotos supera el tamaño máximo permitido.",
+        })
+      );
+    }
+    normalized.push({ mimeType, dataBase64: clean });
+  }
+  return Effect.succeed(normalized);
+};
+
+const normalizeDesignCategory = (
+  raw: string,
+  existingCustomTypes: ReadonlyArray<string>
+): Effect.Effect<
+  { readonly category: string; readonly isCustom: boolean },
+  ValidationError
+> => {
+  const collapsed = raw.trim().replaceAll(/\s+/gu, " ");
+  if (
+    collapsed.length === 0 ||
+    collapsed.length > MAX_DESIGN_TYPE_LEN ||
+    collapsed === CUSTOM_DESIGN_CATEGORY_VALUE
+  ) {
+    return Effect.fail(
+      new ValidationError({
+        message: `Escribí un tipo válido (hasta ${MAX_DESIGN_TYPE_LEN} caracteres).`,
+      })
+    );
+  }
+  const lower = collapsed.toLowerCase();
+  for (const [key, label] of Object.entries(BUILT_IN_DESIGN_CATEGORY_LABELS)) {
+    if (key.toLowerCase() === lower || label.toLowerCase() === lower) {
+      return Effect.succeed({ category: key, isCustom: false });
+    }
+  }
+  if ((DESIGN_CATEGORIES as ReadonlyArray<string>).includes(lower)) {
+    return Effect.succeed({ category: lower, isCustom: false });
+  }
+  const existing = existingCustomTypes.find(
+    (entry) => entry.toLowerCase() === lower
+  );
+  if (existing !== undefined) {
+    return Effect.succeed({ category: existing, isCustom: true });
+  }
+  return Effect.succeed({ category: collapsed, isCustom: true });
+};
 
 const mapSnapshotRow = (row: BuildSnapshotRow): BuildMaterialSnapshot => ({
   buildId: row.build_id,
@@ -649,7 +820,8 @@ const withD1Client = <A>(
 const buildDesignForecastsAndLists = (
   materials: ReadonlyArray<Material>,
   designs: ReadonlyArray<Design>,
-  recipeLines: ReadonlyArray<RecipeLine>
+  recipeLines: ReadonlyArray<RecipeLine>,
+  designPhotos: ReadonlyArray<DesignPhoto> = []
 ) => {
   const materialsById = new Map<string, Material>();
   for (const m of materials) {
@@ -664,16 +836,32 @@ const buildDesignForecastsAndLists = (
       recipesByDesign.set(line.designId, [line]);
     }
   }
+  const photosByDesign = new Map<string, Array<DesignPhoto>>();
+  for (const photo of designPhotos) {
+    const existing = photosByDesign.get(photo.designId);
+    if (existing) {
+      existing.push(photo);
+    } else {
+      photosByDesign.set(photo.designId, [photo]);
+    }
+  }
   const designsWithRecipes: Array<DesignWithRecipe> = [];
   const forecasts: Array<DesignForecast> = [];
 
   for (const design of designs) {
     const recipe = recipesByDesign.get(design.id) ?? [];
-    const forecast = computeDesignForecast(design, recipe, materialsById);
+    const photos = photosByDesign.get(design.id) ?? [];
+    const forecast = computeDesignForecast(
+      design,
+      recipe,
+      materialsById,
+      photos[0]?.url ?? null
+    );
     forecasts.push(forecast);
     designsWithRecipes.push({
       design,
       recipe,
+      photos,
       unitCostMicros: forecast.unitCostMicros,
       canBuild: forecast.canBuild,
     });
@@ -724,6 +912,74 @@ const makeD1Service = (
     })
   );
 
+  const loadAllDesignPhotos = withD1Client(getDb, (sql) =>
+    Effect.gen(function* () {
+      const rows = yield* sql<DesignPhotoMetaRow>`
+        SELECT id, design_id, mime_type, sort_order, created_at
+        FROM design_photos
+        ORDER BY design_id ASC, sort_order ASC, created_at ASC
+      `;
+      return rows.map(mapDesignPhotoMetaRow);
+    })
+  );
+
+  const loadDesignPhotosForDesign = (designId: string) =>
+    withD1Client(getDb, (sql) =>
+      Effect.gen(function* () {
+        const rows = yield* sql<DesignPhotoMetaRow>`
+          SELECT id, design_id, mime_type, sort_order, created_at
+          FROM design_photos
+          WHERE design_id = ${designId}
+          ORDER BY sort_order ASC, created_at ASC
+        `;
+        return rows.map(mapDesignPhotoMetaRow);
+      })
+    );
+
+  const loadCustomDesignTypes = withD1Client(getDb, (sql) =>
+    Effect.gen(function* () {
+      const [typeRows, designCategoryRows] = yield* Effect.all([
+        sql<DesignTypeRow>`
+          SELECT name
+          FROM design_types
+          ORDER BY name COLLATE NOCASE ASC
+        `,
+        sql<DesignCategoryRow>`
+          SELECT DISTINCT category
+          FROM designs
+          WHERE archived_at IS NULL
+        `,
+      ]);
+      const builtInLower = new Set<string>();
+      for (const [k, label] of Object.entries(
+        BUILT_IN_DESIGN_CATEGORY_LABELS
+      )) {
+        builtInLower.add(k.toLowerCase());
+        builtInLower.add(label.toLowerCase());
+      }
+      for (const k of DESIGN_CATEGORIES) {
+        builtInLower.add(k.toLowerCase());
+      }
+      const seenLower = new Set<string>();
+      const out: Array<string> = [];
+      for (const candidate of [
+        ...typeRows.map((r) => r.name),
+        ...designCategoryRows.map((r) => r.category),
+      ]) {
+        const trimmed = candidate.trim().replaceAll(/\s+/gu, " ");
+        if (trimmed.length === 0 || trimmed === CUSTOM_DESIGN_CATEGORY_VALUE) {
+          continue;
+        }
+        const lower = trimmed.toLowerCase();
+        if (builtInLower.has(lower) || seenLower.has(lower)) continue;
+        seenLower.add(lower);
+        out.push(trimmed);
+      }
+      out.sort((a, b) => a.localeCompare(b, "es-AR", { sensitivity: "base" }));
+      return out;
+    })
+  );
+
   const getMaterialEffect = (id: string) =>
     Effect.gen(function* () {
       const rowOpt = yield* withD1Client(getDb, (sql) =>
@@ -747,7 +1003,7 @@ const makeD1Service = (
 
   const getDesignWithRecipeEffect = (id: string) =>
     Effect.gen(function* () {
-      const [designOpt, recipeRows, materials] = yield* Effect.all([
+      const [designOpt, recipeRows, photos, materials] = yield* Effect.all([
         withD1Client(getDb, (sql) =>
           Effect.gen(function* () {
             const rows = yield* sql<DesignRow>`
@@ -770,6 +1026,7 @@ const makeD1Service = (
             return rows.map(mapRecipeLineRow);
           })
         ),
+        loadDesignPhotosForDesign(id),
         loadActiveMaterials,
       ]);
       if (Option.isNone(designOpt)) {
@@ -782,11 +1039,13 @@ const makeD1Service = (
       const forecast = computeDesignForecast(
         designOpt.value,
         recipeRows,
-        materialsById
+        materialsById,
+        photos[0]?.url ?? null
       );
       return {
         design: designOpt.value,
         recipe: recipeRows,
+        photos,
         unitCostMicros: forecast.unitCostMicros,
         canBuild: forecast.canBuild,
       };
@@ -1390,15 +1649,19 @@ const makeD1Service = (
       }),
 
     listDesigns: Effect.gen(function* () {
-      const [materials, designs, recipeLines] = yield* Effect.all([
-        loadActiveMaterials,
-        loadActiveDesigns,
-        loadAllRecipeLines,
-      ]);
+      const [materials, designs, recipeLines, designPhotos] = yield* Effect.all(
+        [
+          loadActiveMaterials,
+          loadActiveDesigns,
+          loadAllRecipeLines,
+          loadAllDesignPhotos,
+        ]
+      );
       const { designsWithRecipes } = buildDesignForecastsAndLists(
         materials,
         designs,
-        recipeLines
+        recipeLines,
+        designPhotos
       );
       return designsWithRecipes;
     }),
@@ -1418,6 +1681,11 @@ const makeD1Service = (
           "Notes",
           MAX_NOTES_LEN
         );
+        const existingCustomTypes = yield* loadCustomDesignTypes;
+        const normalizedCategory = yield* normalizeDesignCategory(
+          input.category,
+          existingCustomTypes
+        );
         const retailPriceMicros =
           input.retailPriceMicros === null
             ? null
@@ -1428,8 +1696,16 @@ const makeD1Service = (
         const normalizedRecipe = input.recipe
           ? yield* validateAndNormalizeRecipeLines(input.recipe)
           : [];
+        const normalizedPhotos = input.photos
+          ? yield* validateDesignPhotos(input.photos, 0)
+          : [];
         const id = yield* makeId("des");
         const createdAt = yield* nowIso;
+        const photoIds: Array<string> = [];
+        for (let i = 0; i < normalizedPhotos.length; i += 1) {
+          const pid = yield* makeId("dph");
+          photoIds.push(`${pid}-${i}`);
+        }
 
         yield* withD1Client(getDb, (sql) => {
           const stmts = [
@@ -1437,16 +1713,35 @@ const makeD1Service = (
               INSERT INTO designs (
                 id, name, sku, category, retail_price_micros, notes, created_at, updated_at, archived_at
               ) VALUES (
-                ${id}, ${name}, ${sku}, ${input.category}, ${retailPriceMicros}, ${notes},
+                ${id}, ${name}, ${sku}, ${normalizedCategory.category}, ${retailPriceMicros}, ${notes},
                 ${createdAt}, ${createdAt}, ${null}
               )
             `,
           ];
+          if (normalizedCategory.isCustom) {
+            stmts.push(
+              sql`
+                INSERT OR IGNORE INTO design_types (name, created_at)
+                VALUES (${normalizedCategory.category}, ${createdAt})
+              `
+            );
+          }
           for (const line of normalizedRecipe) {
             stmts.push(
               sql`
                 INSERT INTO recipe_lines (design_id, material_id, qty_per_unit_millis, notes)
                 VALUES (${id}, ${line.materialId}, ${line.qtyPerUnitMillis}, ${line.notes})
+              `
+            );
+          }
+          for (let i = 0; i < normalizedPhotos.length; i += 1) {
+            const photo = normalizedPhotos[i];
+            const photoId = photoIds[i];
+            if (!photo || !photoId) continue;
+            stmts.push(
+              sql`
+                INSERT INTO design_photos (id, design_id, mime_type, data_base64, sort_order, created_at)
+                VALUES (${photoId}, ${id}, ${photo.mimeType}, ${photo.dataBase64}, ${i}, ${createdAt})
               `
             );
           }
@@ -1472,7 +1767,16 @@ const makeD1Service = (
           input.notes === undefined
             ? existing.notes
             : yield* optionalTrimmed(input.notes, "Notes", MAX_NOTES_LEN);
-        const category = input.category ?? existing.category;
+        let { category } = existing;
+        let isCustomCategory = false;
+        if (input.category !== undefined) {
+          const existingCustomTypes = yield* loadCustomDesignTypes;
+          ({ category, isCustom: isCustomCategory } =
+            yield* normalizeDesignCategory(
+              input.category,
+              existingCustomTypes
+            ));
+        }
         let { retailPriceMicros } = existing;
         if (input.retailPriceMicros === null) {
           retailPriceMicros = null;
@@ -1490,21 +1794,30 @@ const makeD1Service = (
           archivedAt = null;
         }
 
-        yield* withD1Client(
-          getDb,
-          (sql) =>
+        yield* withD1Client(getDb, (sql) => {
+          const stmts = [
             sql`
-            UPDATE designs
-            SET name = ${name},
-                sku = ${sku},
-                category = ${category},
-                retail_price_micros = ${retailPriceMicros},
-                notes = ${notes},
-                updated_at = ${updatedAt},
-                archived_at = ${archivedAt}
-            WHERE id = ${id}
-          `
-        );
+              UPDATE designs
+              SET name = ${name},
+                  sku = ${sku},
+                  category = ${category},
+                  retail_price_micros = ${retailPriceMicros},
+                  notes = ${notes},
+                  updated_at = ${updatedAt},
+                  archived_at = ${archivedAt}
+              WHERE id = ${id}
+            `,
+          ];
+          if (isCustomCategory) {
+            stmts.push(
+              sql`
+                INSERT OR IGNORE INTO design_types (name, created_at)
+                VALUES (${category}, ${updatedAt})
+              `
+            );
+          }
+          return sql.batch(stmts);
+        });
 
         return yield* getDesignWithRecipeEffect(id);
       }),
@@ -1534,19 +1847,148 @@ const makeD1Service = (
         return yield* getDesignWithRecipeEffect(designId);
       }),
 
+    getDesignPhotoBinary: (photoId) =>
+      Effect.gen(function* () {
+        const rowOpt = yield* withD1Client(getDb, (sql) =>
+          Effect.gen(function* () {
+            const rows = yield* sql<DesignPhotoBinaryRow>`
+              SELECT id, design_id, mime_type, data_base64
+              FROM design_photos
+              WHERE id = ${photoId}
+              LIMIT 1
+            `;
+            return rows[0] ? Option.some(rows[0]) : Option.none();
+          })
+        );
+        if (Option.isNone(rowOpt)) {
+          return yield* new NotFoundError({
+            entity: "DesignPhoto",
+            id: photoId,
+          });
+        }
+        return {
+          id: rowOpt.value.id,
+          designId: rowOpt.value.design_id,
+          mimeType: rowOpt.value.mime_type,
+          dataBase64: rowOpt.value.data_base64,
+        };
+      }),
+
+    addDesignPhotos: (designId, photos) =>
+      Effect.gen(function* () {
+        const existing = yield* getDesignWithRecipeEffect(designId);
+        if (photos.length === 0) {
+          return yield* new ValidationError({
+            message: "Elegí al menos una foto para subir.",
+          });
+        }
+        const normalized = yield* validateDesignPhotos(
+          photos,
+          existing.photos.length
+        );
+        const updatedAt = yield* nowIso;
+        let baseSort = 0;
+        for (const photo of existing.photos) {
+          if (photo.sortOrder + 1 > baseSort) {
+            baseSort = photo.sortOrder + 1;
+          }
+        }
+        const photoIds: Array<string> = [];
+        for (let i = 0; i < normalized.length; i += 1) {
+          const pid = yield* makeId("dph");
+          photoIds.push(`${pid}-${i}`);
+        }
+
+        yield* withD1Client(getDb, (sql) => {
+          const stmts = [
+            sql`UPDATE designs SET updated_at = ${updatedAt} WHERE id = ${designId}`,
+          ];
+          for (let i = 0; i < normalized.length; i += 1) {
+            const photo = normalized[i];
+            const photoId = photoIds[i];
+            if (!photo || !photoId) continue;
+            stmts.push(
+              sql`
+                INSERT INTO design_photos (id, design_id, mime_type, data_base64, sort_order, created_at)
+                VALUES (${photoId}, ${designId}, ${photo.mimeType}, ${photo.dataBase64}, ${baseSort + i}, ${updatedAt})
+              `
+            );
+          }
+          return sql.batch(stmts);
+        });
+
+        return yield* getDesignWithRecipeEffect(designId);
+      }),
+
+    deleteDesignPhoto: (designId, photoId) =>
+      Effect.gen(function* () {
+        const existing = yield* withD1Client(getDb, (sql) =>
+          Effect.gen(function* () {
+            const rows = yield* sql<{ readonly id: string }>`
+              SELECT id
+              FROM design_photos
+              WHERE id = ${photoId} AND design_id = ${designId}
+              LIMIT 1
+            `;
+            return rows[0] ? Option.some(rows[0]) : Option.none();
+          })
+        );
+        if (Option.isNone(existing)) {
+          return yield* new NotFoundError({
+            entity: "DesignPhoto",
+            id: photoId,
+          });
+        }
+        const updatedAt = yield* nowIso;
+        yield* withD1Client(getDb, (sql) =>
+          sql.batch([
+            sql`DELETE FROM design_photos WHERE id = ${photoId} AND design_id = ${designId}`,
+            sql`UPDATE designs SET updated_at = ${updatedAt} WHERE id = ${designId}`,
+          ])
+        );
+        return yield* getDesignWithRecipeEffect(designId);
+      }),
+
+    listDesignTypes: loadCustomDesignTypes,
+
+    addDesignType: (name) =>
+      Effect.gen(function* () {
+        const existingCustomTypes = yield* loadCustomDesignTypes;
+        const normalized = yield* normalizeDesignCategory(
+          name,
+          existingCustomTypes
+        );
+        if (normalized.isCustom) {
+          const createdAt = yield* nowIso;
+          yield* withD1Client(
+            getDb,
+            (sql) => sql`
+              INSERT OR IGNORE INTO design_types (name, created_at)
+              VALUES (${normalized.category}, ${createdAt})
+            `
+          );
+        }
+        const customDesignTypes = yield* loadCustomDesignTypes;
+        return {
+          name: normalized.category,
+          customDesignTypes,
+        };
+      }),
+
     getForecastSnapshot: Effect.gen(function* () {
-      const [materials, designs, recipeLines, recentBuilds] = yield* Effect.all(
-        [
+      const [materials, designs, recipeLines, designPhotos, recentBuilds] =
+        yield* Effect.all([
           loadActiveMaterials,
           loadActiveDesigns,
           loadAllRecipeLines,
+          loadAllDesignPhotos,
           listBuildsEffect(25),
-        ]
-      );
+        ]);
       const { forecasts } = buildDesignForecastsAndLists(
         materials,
         designs,
-        recipeLines
+        recipeLines,
+        designPhotos
       );
       const lowStockMaterials = materials.filter(
         (m) => m.stockQtyMillis <= m.lowStockThresholdMillis
@@ -1557,15 +1999,18 @@ const makeD1Service = (
 
     computeBatchPlan: (targets) =>
       Effect.gen(function* () {
-        const [materials, designs, recipeLines] = yield* Effect.all([
-          loadActiveMaterials,
-          loadActiveDesigns,
-          loadAllRecipeLines,
-        ]);
+        const [materials, designs, recipeLines, designPhotos] =
+          yield* Effect.all([
+            loadActiveMaterials,
+            loadActiveDesigns,
+            loadAllRecipeLines,
+            loadAllDesignPhotos,
+          ]);
         const { materialsById, recipesByDesign } = buildDesignForecastsAndLists(
           materials,
           designs,
-          recipeLines
+          recipeLines,
+          designPhotos
         );
         return computeBatchPlan(targets, recipesByDesign, materialsById);
       }),

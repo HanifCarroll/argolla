@@ -2,10 +2,12 @@ import { Command } from "@effect/ui";
 import { Context, Effect, Layer, Schema } from "effect";
 
 import {
+  ALLOWED_DESIGN_PHOTO_MIME_TYPES,
   BatchPlanResultSchema,
   BuildRecordSchema,
   DesignCategorySchema,
   DesignForecastSchema,
+  DesignPhotoUploadSchema,
   DesignWithRecipeSchema,
   MaterialCategorySchema,
   MaterialPriceHistorySchema,
@@ -20,6 +22,7 @@ import {
   type BatchPlanResult,
   type BuildRecord,
   type DesignCategory,
+  type DesignPhotoUpload,
   type DesignWithRecipe,
   type Material,
   type MaterialCategory,
@@ -42,6 +45,7 @@ export const WorkspaceSnapshotSchema = Schema.Struct({
   user: Schema.NullOr(SessionUserSchema),
   materials: Schema.Array(MaterialSchema),
   designs: Schema.Array(DesignWithRecipeSchema),
+  customDesignTypes: Schema.Array(Schema.String),
   forecasts: Schema.Array(DesignForecastSchema),
   lowStockMaterials: Schema.Array(MaterialSchema),
   recentBuilds: Schema.Array(BuildRecordSchema),
@@ -115,6 +119,36 @@ export const PreparedPhotoResultSchema = Schema.Union([
 ]);
 export type PreparedPhotoResult = typeof PreparedPhotoResultSchema.Type;
 
+export const DraftDesignPhotoSchema = Schema.Struct({
+  id: Schema.String,
+  fileName: Schema.String,
+  mimeType: Schema.String,
+  dataUrl: Schema.String,
+});
+export type DraftDesignPhoto = typeof DraftDesignPhotoSchema.Type;
+
+export const PreparedPhotoBatchResultSchema = Schema.Struct({
+  photos: Schema.Array(DraftDesignPhotoSchema),
+  failedCount: Schema.Finite,
+});
+export type PreparedPhotoBatchResult =
+  typeof PreparedPhotoBatchResultSchema.Type;
+
+export const AddDesignTypeCommandResultSchema = Schema.Union([
+  Schema.Struct({
+    ok: Schema.Literal(true),
+    name: Schema.String,
+    customDesignTypes: Schema.Array(Schema.String),
+    message: Schema.String,
+  }),
+  Schema.Struct({
+    ok: Schema.Literal(false),
+    message: Schema.String,
+  }),
+]);
+export type AddDesignTypeCommandResult =
+  typeof AddDesignTypeCommandResultSchema.Type;
+
 export const VisionEstimateCommandResultSchema = Schema.Union([
   Schema.Struct({
     ok: Schema.Literal(true),
@@ -160,6 +194,12 @@ export interface CreateDesignPayload {
   readonly category: DesignCategory;
   readonly retailPriceMicros: number | null;
   readonly notes: string;
+  readonly photos?: ReadonlyArray<DesignPhotoUpload> | undefined;
+}
+
+export interface AddDesignPhotosPayload {
+  readonly designId: string;
+  readonly photos: ReadonlyArray<DesignPhotoUpload>;
 }
 
 export interface SaveRecipePayload {
@@ -209,6 +249,20 @@ export interface ClaspClientService {
   readonly createDesign: (
     payload: CreateDesignPayload
   ) => Effect.Effect<DesignWithRecipe, ClaspActionError>;
+  readonly addDesignPhotos: (
+    payload: AddDesignPhotosPayload
+  ) => Effect.Effect<DesignWithRecipe, ClaspActionError>;
+  readonly deleteDesignPhoto: (payload: {
+    readonly designId: string;
+    readonly photoId: string;
+  }) => Effect.Effect<DesignWithRecipe, ClaspActionError>;
+  readonly addDesignType: (name: string) => Effect.Effect<
+    {
+      readonly name: string;
+      readonly customDesignTypes: ReadonlyArray<string>;
+    },
+    ClaspActionError
+  >;
   readonly saveRecipe: (
     payload: SaveRecipePayload
   ) => Effect.Effect<DesignWithRecipe, ClaspActionError>;
@@ -234,6 +288,9 @@ export interface ClaspClientService {
     },
     ClaspActionError
   >;
+  readonly preparePhotoFiles: (
+    files: ReadonlyArray<File>
+  ) => Effect.Effect<PreparedPhotoBatchResult, ClaspActionError>;
   readonly estimateVision: (payload: {
     readonly imageBase64: string;
     readonly mimeType: string;
@@ -271,6 +328,28 @@ const bytesToBase64 = (bytes: Uint8Array): string => {
   return btoa(binary);
 };
 
+const makeDraftPhotoId = (index: number): string =>
+  typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? `draft-${crypto.randomUUID()}`
+    : `draft-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 8)}`;
+
+const encodeCanvasJpeg = (
+  bitmap: ImageBitmap,
+  maxDim: number,
+  quality: number
+): string | null => {
+  const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
+  const width = Math.max(1, Math.round(bitmap.width * scale));
+  const height = Math.max(1, Math.round(bitmap.height * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  ctx.drawImage(bitmap, 0, 0, width, height);
+  return canvas.toDataURL("image/jpeg", quality);
+};
+
 const readAndResizeImageFile = async (
   file: File
 ): Promise<{
@@ -279,13 +358,19 @@ const readAndResizeImageFile = async (
   readonly imageBase64: string;
 }> => {
   const buffer = await file.arrayBuffer();
-  const rawMime = file.type || "image/jpeg";
+  const rawMime =
+    (file.type || "image/jpeg").split(";")[0]?.trim().toLowerCase() ||
+    "image/jpeg";
   const rawDataUrl = `data:${rawMime};base64,${bytesToBase64(new Uint8Array(buffer))}`;
+  const isAllowedSmall =
+    (ALLOWED_DESIGN_PHOTO_MIME_TYPES as ReadonlyArray<string>).includes(
+      rawMime
+    ) && file.size < 220_000;
 
   if (
     typeof document === "undefined" ||
     typeof createImageBitmap !== "function" ||
-    file.size < 250_000
+    isAllowedSmall
   ) {
     return {
       fileName: file.name,
@@ -296,30 +381,26 @@ const readAndResizeImageFile = async (
 
   try {
     const bitmap = await createImageBitmap(file);
-    const maxDim = 1024;
-    const scale = Math.min(1, maxDim / Math.max(bitmap.width, bitmap.height));
-    const width = Math.max(1, Math.round(bitmap.width * scale));
-    const height = Math.max(1, Math.round(bitmap.height * scale));
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) {
-      bitmap.close();
+    try {
+      let resized = encodeCanvasJpeg(bitmap, 960, 0.8);
+      if (resized && resized.length > 500_000) {
+        resized = encodeCanvasJpeg(bitmap, 720, 0.7) ?? resized;
+      }
+      if (!resized) {
+        return {
+          fileName: file.name,
+          mimeType: rawMime,
+          imageBase64: rawDataUrl,
+        };
+      }
       return {
         fileName: file.name,
-        mimeType: rawMime,
-        imageBase64: rawDataUrl,
+        mimeType: "image/jpeg",
+        imageBase64: resized,
       };
+    } finally {
+      bitmap.close();
     }
-    ctx.drawImage(bitmap, 0, 0, width, height);
-    bitmap.close();
-    const resized = canvas.toDataURL("image/jpeg", 0.82);
-    return {
-      fileName: file.name,
-      mimeType: "image/jpeg",
-      imageBase64: resized,
-    };
   } catch {
     return {
       fileName: file.name,
@@ -333,6 +414,7 @@ export const EMPTY_WORKSPACE: WorkspaceSnapshot = {
   user: null,
   materials: [],
   designs: [],
+  customDesignTypes: [],
   forecasts: [],
   lowStockMaterials: [],
   recentBuilds: [],
@@ -447,6 +529,55 @@ export class ClaspClient extends Context.Service<
             }),
         }),
 
+      addDesignPhotos: (payload) =>
+        Effect.tryPromise({
+          try: async () =>
+            await fetchJson<DesignWithRecipe>(
+              `/api/designs/${encodeURIComponent(payload.designId)}/photos`,
+              {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ photos: payload.photos }),
+              }
+            ),
+          catch: (cause) =>
+            new ClaspActionError({
+              message: cause instanceof Error ? cause.message : String(cause),
+            }),
+        }),
+
+      deleteDesignPhoto: (payload) =>
+        Effect.tryPromise({
+          try: async () =>
+            await fetchJson<DesignWithRecipe>(
+              `/api/designs/${encodeURIComponent(payload.designId)}/photos/${encodeURIComponent(payload.photoId)}`,
+              {
+                method: "DELETE",
+              }
+            ),
+          catch: (cause) =>
+            new ClaspActionError({
+              message: cause instanceof Error ? cause.message : String(cause),
+            }),
+        }),
+
+      addDesignType: (name) =>
+        Effect.tryPromise({
+          try: async () =>
+            await fetchJson<{
+              readonly name: string;
+              readonly customDesignTypes: ReadonlyArray<string>;
+            }>("/api/design-types", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ name }),
+            }),
+          catch: (cause) =>
+            new ClaspActionError({
+              message: cause instanceof Error ? cause.message : String(cause),
+            }),
+        }),
+
       saveRecipe: (payload) =>
         Effect.tryPromise({
           try: async () =>
@@ -513,6 +644,42 @@ export class ClaspClient extends Context.Service<
               message: cause instanceof Error ? cause.message : String(cause),
             }),
         }),
+
+      preparePhotoFiles: (files) =>
+        Effect.forEach(
+          files,
+          (file, index) =>
+            Effect.tryPromise({
+              try: async () => {
+                const prepared = await readAndResizeImageFile(file);
+                return {
+                  id: makeDraftPhotoId(index),
+                  fileName: prepared.fileName,
+                  mimeType: prepared.mimeType,
+                  dataUrl: prepared.imageBase64,
+                };
+              },
+              catch: (cause) =>
+                new ClaspActionError({
+                  message:
+                    cause instanceof Error ? cause.message : String(cause),
+                }),
+            }).pipe(Effect.option),
+          { concurrency: 2 }
+        ).pipe(
+          Effect.map((outcomes) => {
+            const photos: Array<DraftDesignPhoto> = [];
+            let failedCount = 0;
+            for (const outcome of outcomes) {
+              if (outcome._tag === "Some") {
+                photos.push(outcome.value);
+              } else {
+                failedCount += 1;
+              }
+            }
+            return { photos, failedCount };
+          })
+        ),
 
       estimateVision: (payload) =>
         Effect.tryPromise({
@@ -610,8 +777,66 @@ export class ClaspClient extends Context.Service<
             archivedAt: null,
           },
           recipe: [],
+          photos: (payload.photos ?? []).map((p, idx) => ({
+            id: `dph-test-${idx}`,
+            designId: "des-test-new",
+            mimeType: p.mimeType,
+            sortOrder: idx,
+            url: `/api/design-photos/dph-test-${idx}`,
+            createdAt: "2026-12-13T00:00:00.000Z",
+          })),
           unitCostMicros: 0,
           canBuild: 0,
+        }),
+      addDesignPhotos: (payload) =>
+        Effect.succeed({
+          design: {
+            id: payload.designId,
+            name: "Updated Design",
+            sku: "",
+            category: "necklace",
+            retailPriceMicros: null,
+            notes: "",
+            createdAt: "2026-12-13T00:00:00.000Z",
+            updatedAt: "2026-12-13T00:00:00.000Z",
+            archivedAt: null,
+          },
+          recipe: [],
+          photos: payload.photos.map((p, idx) => ({
+            id: `dph-added-${idx}`,
+            designId: payload.designId,
+            mimeType: p.mimeType,
+            sortOrder: idx,
+            url: `/api/design-photos/dph-added-${idx}`,
+            createdAt: "2026-12-13T00:00:00.000Z",
+          })),
+          unitCostMicros: 0,
+          canBuild: 0,
+        }),
+      deleteDesignPhoto: (payload) =>
+        Effect.succeed({
+          design: {
+            id: payload.designId,
+            name: "Updated Design",
+            sku: "",
+            category: "necklace",
+            retailPriceMicros: null,
+            notes: "",
+            createdAt: "2026-12-13T00:00:00.000Z",
+            updatedAt: "2026-12-13T00:00:00.000Z",
+            archivedAt: null,
+          },
+          recipe: [],
+          photos: [],
+          unitCostMicros: 0,
+          canBuild: 0,
+        }),
+      addDesignType: (name) =>
+        Effect.succeed({
+          name: name.trim(),
+          customDesignTypes: [
+            ...new Set([...snapshot.customDesignTypes, name.trim()]),
+          ],
         }),
       saveRecipe: (payload) =>
         Effect.succeed({
@@ -632,6 +857,7 @@ export class ClaspClient extends Context.Service<
             qtyPerUnitMillis: l.qtyPerUnitMillis,
             notes: l.notes,
           })),
+          photos: [],
           unitCostMicros: 0,
           canBuild: 0,
         }),
@@ -673,6 +899,16 @@ export class ClaspClient extends Context.Service<
           fileName: file.name,
           mimeType: file.type || "image/jpeg",
           imageBase64: "data:image/jpeg;base64,dGVzdA==",
+        }),
+      preparePhotoFiles: (files) =>
+        Effect.succeed({
+          photos: files.map((file, idx) => ({
+            id: `draft-test-${idx}`,
+            fileName: file.name,
+            mimeType: file.type || "image/jpeg",
+            dataUrl: "data:image/jpeg;base64,dGVzdA==",
+          })),
+          failedCount: 0,
         }),
       estimateVision: () =>
         Effect.succeed({
@@ -839,6 +1075,7 @@ export class CreateDesignCommand extends Command.Service<CreateDesignCommand>()(
       category: DesignCategorySchema,
       retailPriceMicros: Schema.NullOr(Schema.Finite),
       notes: Schema.String,
+      photos: Schema.Array(DesignPhotoUploadSchema),
     },
     success: SimpleMutationResultSchema,
   }
@@ -984,6 +1221,107 @@ export class PreparePhotoFileCommand extends Command.Service<PreparePhotoFileCom
   );
 }
 
+export class PreparePhotoFilesCommand extends Command.Service<PreparePhotoFilesCommand>()(
+  "argolla/PreparePhotoFiles",
+  {
+    args: {
+      files: Schema.Array(
+        Schema.declare((input): input is File => input instanceof File)
+      ),
+    },
+    success: PreparedPhotoBatchResultSchema,
+  }
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const client = yield* ClaspClient;
+      return ({ files }) =>
+        client.preparePhotoFiles(files).pipe(
+          Effect.orElseSucceed(() => ({
+            photos: [],
+            failedCount: files.length,
+          }))
+        );
+    })
+  );
+}
+
+export class AddDesignPhotosCommand extends Command.Service<AddDesignPhotosCommand>()(
+  "argolla/AddDesignPhotos",
+  {
+    args: {
+      designId: Schema.String,
+      photos: Schema.Array(DesignPhotoUploadSchema),
+    },
+    success: SimpleMutationResultSchema,
+  }
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const client = yield* ClaspClient;
+      return (payload) =>
+        Effect.match(client.addDesignPhotos(payload), {
+          onSuccess: (d) => ({
+            ok: true as const,
+            message: `Fotos agregadas a «${d.design.name}».`,
+          }),
+          onFailure: (err) => ({ ok: false as const, message: err.message }),
+        });
+    })
+  );
+}
+
+export class DeleteDesignPhotoCommand extends Command.Service<DeleteDesignPhotoCommand>()(
+  "argolla/DeleteDesignPhoto",
+  {
+    args: {
+      designId: Schema.String,
+      photoId: Schema.String,
+    },
+    success: SimpleMutationResultSchema,
+  }
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const client = yield* ClaspClient;
+      return (payload) =>
+        Effect.match(client.deleteDesignPhoto(payload), {
+          onSuccess: () => ({
+            ok: true as const,
+            message: "Foto eliminada.",
+          }),
+          onFailure: (err) => ({ ok: false as const, message: err.message }),
+        });
+    })
+  );
+}
+
+export class AddDesignTypeCommand extends Command.Service<AddDesignTypeCommand>()(
+  "argolla/AddDesignType",
+  {
+    args: {
+      name: Schema.String,
+    },
+    success: AddDesignTypeCommandResultSchema,
+  }
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const client = yield* ClaspClient;
+      return ({ name }) =>
+        Effect.match(client.addDesignType(name), {
+          onSuccess: (res) => ({
+            ok: true as const,
+            name: res.name,
+            customDesignTypes: [...res.customDesignTypes],
+            message: `Tipo «${res.name}» guardado en la lista.`,
+          }),
+          onFailure: (err) => ({ ok: false as const, message: err.message }),
+        });
+    })
+  );
+}
+
 export class EstimateVisionCommand extends Command.Service<EstimateVisionCommand>()(
   "argolla/EstimateVision",
   {
@@ -1072,11 +1410,15 @@ export const ClaspCommandsLayer = Layer.mergeAll(
   RecordPurchaseCommand.layer,
   RecordAdjustmentCommand.layer,
   CreateDesignCommand.layer,
+  AddDesignPhotosCommand.layer,
+  DeleteDesignPhotoCommand.layer,
+  AddDesignTypeCommand.layer,
   SaveRecipeCommand.layer,
   ComputeBatchPlanCommand.layer,
   LogBuildCommand.layer,
   VoidBuildCommand.layer,
   PreparePhotoFileCommand.layer,
+  PreparePhotoFilesCommand.layer,
   EstimateVisionCommand.layer,
   SaveVisionBenchmarkCommand.layer,
   SignOutCommand.layer

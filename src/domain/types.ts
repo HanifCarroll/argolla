@@ -33,18 +33,10 @@ export type MaterialUnit = typeof MaterialUnitSchema.Type;
 
 export const MATERIAL_UNITS: ReadonlyArray<MaterialUnit> = ["pcs", "cm", "g"];
 
-export const DesignCategorySchema = Schema.Literals([
-  "necklace",
-  "bracelet",
-  "earrings",
-  "ring",
-  "anklet",
-  "charm",
-  "other",
-]);
+export const DesignCategorySchema = Schema.String;
 export type DesignCategory = typeof DesignCategorySchema.Type;
 
-export const DESIGN_CATEGORIES: ReadonlyArray<DesignCategory> = [
+export const DESIGN_CATEGORIES: ReadonlyArray<string> = [
   "necklace",
   "bracelet",
   "earrings",
@@ -53,6 +45,46 @@ export const DESIGN_CATEGORIES: ReadonlyArray<DesignCategory> = [
   "charm",
   "other",
 ];
+
+export const BUILT_IN_DESIGN_CATEGORY_LABELS: Readonly<Record<string, string>> =
+  {
+    necklace: "Collar",
+    bracelet: "Pulsera",
+    earrings: "Aros",
+    ring: "Anillo",
+    anklet: "Tobillera",
+    charm: "Dije",
+    other: "Otro",
+  };
+
+export const CUSTOM_DESIGN_CATEGORY_VALUE = "__custom__";
+
+export const formatDesignCategoryLabel = (category: string): string =>
+  BUILT_IN_DESIGN_CATEGORY_LABELS[category] ?? category;
+
+export const MAX_DESIGN_PHOTOS = 8;
+
+export const ALLOWED_DESIGN_PHOTO_MIME_TYPES = [
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+] as const;
+
+export const DesignPhotoSchema = Schema.Struct({
+  id: Schema.String,
+  designId: Schema.String,
+  mimeType: Schema.String,
+  sortOrder: Schema.Finite,
+  url: Schema.String,
+  createdAt: Schema.String,
+});
+export type DesignPhoto = typeof DesignPhotoSchema.Type;
+
+export const DesignPhotoUploadSchema = Schema.Struct({
+  mimeType: Schema.String,
+  dataBase64: Schema.String,
+});
+export type DesignPhotoUpload = typeof DesignPhotoUploadSchema.Type;
 
 export const StockMovementKindSchema = Schema.Literals([
   "initial",
@@ -148,6 +180,7 @@ export type Design = typeof DesignSchema.Type;
 export const DesignWithRecipeSchema = Schema.Struct({
   design: DesignSchema,
   recipe: Schema.Array(RecipeLineSchema),
+  photos: Schema.Array(DesignPhotoSchema),
   unitCostMicros: Schema.Finite,
   canBuild: Schema.Finite,
 });
@@ -257,6 +290,7 @@ export const DesignForecastSchema = Schema.Struct({
   designName: Schema.String,
   sku: Schema.String,
   category: DesignCategorySchema,
+  coverPhotoUrl: Schema.NullOr(Schema.String),
   recipeLineCount: Schema.Finite,
   canBuild: Schema.Finite,
   unitCostMicros: Schema.Finite,

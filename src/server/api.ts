@@ -11,6 +11,7 @@ import {
   BuildRecordSchema,
   DesignCategorySchema,
   DesignForecastSchema,
+  DesignPhotoUploadSchema,
   DesignWithRecipeSchema,
   MaterialCategorySchema,
   MaterialPriceHistorySchema,
@@ -117,6 +118,20 @@ export const CreateDesignPayloadSchema = Schema.Struct({
   retailPriceMicros: Schema.NullOr(Schema.Finite),
   notes: Schema.optional(Schema.String),
   recipe: Schema.optional(Schema.Array(RecipeLinePayloadSchema)),
+  photos: Schema.optional(Schema.Array(DesignPhotoUploadSchema)),
+});
+
+export const AddDesignPhotosPayloadSchema = Schema.Struct({
+  photos: Schema.Array(DesignPhotoUploadSchema),
+});
+
+export const CreateDesignTypePayloadSchema = Schema.Struct({
+  name: Schema.String,
+});
+
+export const CreateDesignTypeResponseSchema = Schema.Struct({
+  name: Schema.String,
+  customDesignTypes: Schema.Array(Schema.String),
 });
 
 export const UpdateDesignPayloadSchema = Schema.Struct({
@@ -320,6 +335,44 @@ export class AppApi extends HttpApi.make("clasp")
           error: [
             ValidationError.pipe(HttpApiSchema.status(400)),
             NotFoundError.pipe(HttpApiSchema.status(404)),
+            ...DB_ERRORS,
+          ],
+        })
+      )
+      .add(
+        HttpApiEndpoint.post("addPhotos", "/api/designs/:id/photos", {
+          params: { id: Schema.String },
+          payload: AddDesignPhotosPayloadSchema,
+          success: DesignWithRecipeSchema.pipe(HttpApiSchema.status(201)),
+          error: [
+            ValidationError.pipe(HttpApiSchema.status(400)),
+            NotFoundError.pipe(HttpApiSchema.status(404)),
+            ...DB_ERRORS,
+          ],
+        })
+      )
+      .add(
+        HttpApiEndpoint.delete(
+          "deletePhoto",
+          "/api/designs/:id/photos/:photoId",
+          {
+            params: { id: Schema.String, photoId: Schema.String },
+            success: DesignWithRecipeSchema,
+            error: [
+              NotFoundError.pipe(HttpApiSchema.status(404)),
+              ...DB_ERRORS,
+            ],
+          }
+        )
+      )
+      .add(
+        HttpApiEndpoint.post("createType", "/api/design-types", {
+          payload: CreateDesignTypePayloadSchema,
+          success: CreateDesignTypeResponseSchema.pipe(
+            HttpApiSchema.status(201)
+          ),
+          error: [
+            ValidationError.pipe(HttpApiSchema.status(400)),
             ...DB_ERRORS,
           ],
         })

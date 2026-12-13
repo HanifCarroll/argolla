@@ -4,31 +4,35 @@ import { Html, HtmlHead } from "@effect/ui/html";
 import { Option, Schema, Stream } from "effect";
 
 import {
-  DESIGN_CATEGORIES,
+  CUSTOM_DESIGN_CATEGORY_VALUE,
   MATERIAL_CATEGORIES,
   MATERIAL_UNITS,
-  type DesignCategory,
+  MAX_DESIGN_PHOTOS,
   type MaterialCategory,
   type MaterialUnit,
   toQtyMillis,
 } from "./domain/types.ts";
 import { AppRoute } from "./routes.ts";
 import {
+  AddDesignPhotosCommand,
+  AddDesignTypeCommand,
   ComputeBatchPlanCommand,
   CreateDesignCommand,
   CreateMaterialCommand,
+  DeleteDesignPhotoCommand,
   EMPTY_WORKSPACE,
   EstimateVisionCommand,
   LoadMaterialHistoryCommand,
   LoadWorkspaceCommand,
   LogBuildCommand,
   PreparePhotoFileCommand,
+  PreparePhotoFilesCommand,
   RecordAdjustmentCommand,
   RecordPurchaseCommand,
   SaveRecipeCommand,
   SaveVisionBenchmarkCommand,
-  SignOutCommand,
   VoidBuildCommand,
+  type AddDesignTypeCommandResult,
   type BatchPlanCommandResult,
   type MaterialHistoryCommandResult,
   type PreparedPhotoResult,
@@ -129,6 +133,34 @@ const mapMutation = (res: SimpleMutationResult, reload = true): AppMessage =>
     message: res.message,
     reload: res.ok && reload,
   });
+
+const mapAddDesignType = (res: AddDesignTypeCommandResult): AppMessage =>
+  res.ok
+    ? AppMessage.CompletedAddDesignType({
+        ok: true,
+        name: res.name,
+        customDesignTypes: [...res.customDesignTypes],
+        message: res.message,
+      })
+    : AppMessage.CompletedAddDesignType({
+        ok: false,
+        name: "",
+        customDesignTypes: [],
+        message: res.message,
+      });
+
+const rejectPhotoMessage = (reason: string): string => {
+  if (reason === "invalid-type") {
+    return "Solo podés subir imágenes (JPG, PNG o WebP).";
+  }
+  if (reason === "file-too-large") {
+    return "Alguna foto pesa demasiado.";
+  }
+  if (reason === "too-many-files") {
+    return `Podés subir hasta ${MAX_DESIGN_PHOTOS} fotos por modelo.`;
+  }
+  return `No pudimos cargar esa foto (${reason}).`;
+};
 
 const mapPreparedPhoto = (res: PreparedPhotoResult): AppMessage =>
   res.ok
@@ -246,11 +278,6 @@ const parseMaterialUnit = (value: string): MaterialUnit =>
   (MATERIAL_UNITS as ReadonlyArray<string>).includes(value)
     ? (value as MaterialUnit)
     : "pcs";
-
-const parseDesignCategory = (value: string): DesignCategory =>
-  (DESIGN_CATEGORIES as ReadonlyArray<string>).includes(value)
-    ? (value as DesignCategory)
-    : "other";
 
 const failBanner = (message: string) =>
   Option.some({ tone: "error" as const, message });
@@ -635,17 +662,203 @@ export const App = Html.component({
       if (field === "name") next = { ...prev, name: value };
       else if (field === "sku") next = { ...prev, sku: value };
       else if (field === "category")
-        next = { ...prev, category: parseDesignCategory(value) };
+        next = {
+          ...prev,
+          category: value,
+          customCategory:
+            value === CUSTOM_DESIGN_CATEGORY_VALUE ? prev.customCategory : "",
+        };
+      else if (field === "customCategory")
+        next = { ...prev, customCategory: value };
       else if (field === "retailPrice") next = { ...prev, retailPrice: value };
       else if (field === "notes") next = { ...prev, notes: value };
       return $.evolve({ designForm: next });
     },
 
+    SubmittedNewDesignType: ($) => {
+      const rawName = $.model.designForm.customCategory.trim();
+      if (rawName.length === 0) {
+        return $.evolve({
+          statusBanner: failBanner("Escribí el nombre del nuevo tipo."),
+        });
+      }
+      return $.evolve({
+        designForm: { ...$.model.designForm, savingCustomType: true },
+        statusBanner: Option.none(),
+      }).run(
+        AddDesignTypeCommand.make({ name: rawName }).pipe(
+          Command.map(mapAddDesignType)
+        )
+      );
+    },
+
+    CompletedAddDesignType: ($, { ok, name, customDesignTypes, message }) => {
+      if (!ok) {
+        return $.evolve({
+          designForm: { ...$.model.designForm, savingCustomType: false },
+          statusBanner: failBanner(message),
+        });
+      }
+      return $.evolve({
+        workspace: {
+          ...$.model.workspace,
+          customDesignTypes: [...customDesignTypes],
+        },
+        designForm: {
+          ...$.model.designForm,
+          category: name,
+          customCategory: "",
+          savingCustomType: false,
+        },
+        statusBanner: okBanner(message),
+      });
+    },
+
+    PickedDesignPhotos: ($, { files }) => {
+      const remaining = MAX_DESIGN_PHOTOS - $.model.designForm.photos.length;
+      if (remaining <= 0) {
+        return $.evolve({
+          statusBanner: failBanner(
+            `Podés subir hasta ${MAX_DESIGN_PHOTOS} fotos por modelo.`
+          ),
+        });
+      }
+      const accepted = files.slice(0, remaining);
+      if (accepted.length === 0) return $.model;
+      return $.evolve({
+        designForm: { ...$.model.designForm, preparingPhotos: true },
+        statusBanner:
+          files.length > remaining
+            ? failBanner(
+                `Tomamos ${remaining} fotos más (el máximo es ${MAX_DESIGN_PHOTOS} por modelo).`
+              )
+            : Option.none(),
+      }).run(
+        PreparePhotoFilesCommand.make({ files: accepted }).pipe(
+          Command.map((res) =>
+            AppMessage.CompletedPrepareDesignPhotos({
+              photos: [...res.photos],
+              failedCount: res.failedCount,
+            })
+          )
+        )
+      );
+    },
+
+    RejectedDesignPhotos: ($, { reason }) =>
+      $.evolve({
+        statusBanner: failBanner(rejectPhotoMessage(reason)),
+      }),
+
+    CompletedPrepareDesignPhotos: ($, { photos, failedCount }) => {
+      const merged = [...$.model.designForm.photos, ...photos].slice(
+        0,
+        MAX_DESIGN_PHOTOS
+      );
+      return $.evolve({
+        designForm: {
+          ...$.model.designForm,
+          photos: merged,
+          preparingPhotos: false,
+        },
+        statusBanner:
+          failedCount > 0
+            ? failBanner(
+                "No pudimos leer alguna de las fotos. Probá con JPG o PNG."
+              )
+            : $.model.statusBanner,
+      });
+    },
+
+    RemovedDraftDesignPhoto: ($, { photoId }) =>
+      $.evolve({
+        designForm: {
+          ...$.model.designForm,
+          photos: $.model.designForm.photos.filter(
+            (photo) => photo.id !== photoId
+          ),
+        },
+      }),
+
+    PickedExistingDesignPhotos: ($, { designId, files }) => {
+      const target = $.model.workspace.designs.find(
+        (d) => d.design.id === designId
+      );
+      const existingCount = target ? target.photos.length : 0;
+      const remaining = MAX_DESIGN_PHOTOS - existingCount;
+      if (remaining <= 0) {
+        return $.evolve({
+          statusBanner: failBanner(
+            `Este modelo ya tiene el máximo de ${MAX_DESIGN_PHOTOS} fotos.`
+          ),
+        });
+      }
+      const accepted = files.slice(0, remaining);
+      if (accepted.length === 0) return $.model;
+      return $.evolve({ busy: true, statusBanner: Option.none() }).run(
+        PreparePhotoFilesCommand.make({ files: accepted }).pipe(
+          Command.map((res) =>
+            AppMessage.CompletedPrepareExistingDesignPhotos({
+              designId,
+              photos: [...res.photos],
+              failedCount: res.failedCount,
+            })
+          )
+        )
+      );
+    },
+
+    CompletedPrepareExistingDesignPhotos: (
+      $,
+      { designId, photos, failedCount }
+    ) => {
+      if (photos.length === 0) {
+        return $.evolve({
+          busy: false,
+          statusBanner: failBanner(
+            failedCount > 0
+              ? "No pudimos leer esas fotos. Probá con JPG o PNG."
+              : "Elegí al menos una foto."
+          ),
+        });
+      }
+      return $.evolve({ busy: true }).run(
+        AddDesignPhotosCommand.make({
+          designId,
+          photos: photos.map((p) => ({
+            mimeType: p.mimeType,
+            dataBase64: p.dataUrl,
+          })),
+        }).pipe(Command.map((res) => mapMutation(res)))
+      );
+    },
+
+    RequestedDeleteDesignPhoto: ($, { designId, photoId }) =>
+      $.evolve({ busy: true, statusBanner: Option.none() }).run(
+        DeleteDesignPhotoCommand.make({ designId, photoId }).pipe(
+          Command.map((res) => mapMutation(res))
+        )
+      ),
+
     SubmittedNewDesign: ($) => {
       const f = $.model.designForm;
+      if (f.preparingPhotos || f.savingCustomType) {
+        return $.evolve({
+          statusBanner: failBanner("Esperá un segundo antes de guardar."),
+        });
+      }
       if (f.name.trim().length === 0) {
         return $.evolve({
           statusBanner: failBanner("Escribí un nombre para este modelo."),
+        });
+      }
+      const resolvedCategory =
+        f.category === CUSTOM_DESIGN_CATEGORY_VALUE
+          ? f.customCategory.trim()
+          : f.category;
+      if (resolvedCategory.length === 0) {
+        return $.evolve({
+          statusBanner: failBanner("Escribí el nombre del nuevo tipo."),
         });
       }
       const retailStr = f.retailPrice.trim();
@@ -666,9 +879,13 @@ export const App = Html.component({
         CreateDesignCommand.make({
           name: f.name.trim(),
           sku: f.sku.trim(),
-          category: f.category,
+          category: resolvedCategory,
           retailPriceMicros,
           notes: f.notes.trim(),
+          photos: f.photos.map((p) => ({
+            mimeType: p.mimeType,
+            dataBase64: p.dataUrl,
+          })),
         }).pipe(Command.map((res) => mapMutation(res)))
       );
     },
@@ -1041,13 +1258,6 @@ export const App = Html.component({
           )
         : baseNext;
     },
-
-    RequestedSignOut: ($) =>
-      $.evolve({ busy: true }).run(
-        SignOutCommand.make({}).pipe(
-          Command.map((res) => mapMutation(res, false))
-        )
-      ),
   },
 
   subscriptions: ({ model }) => [
@@ -1182,18 +1392,7 @@ export const App = Html.component({
                             .class("hidden text-muted-foreground sm:inline")
                             .children(model.darkMode ? "Oscuro" : "Claro")
                         ),
-                  }),
-
-                  !isLogin && model.workspace.user
-                    ? Button(h, {
-                        props: { disabled: model.busy },
-                        onPress: AppMessage.RequestedSignOut(),
-                      })
-                        .class(
-                          "min-h-9 rounded-xl border border-border px-3 text-xs font-medium hover:bg-muted"
-                        )
-                        .children("Salir")
-                    : null
+                  })
                 )
               )
           ),

@@ -2,25 +2,15 @@ import { Button, Input } from "@effect/ui-kit";
 import type { Html } from "@effect/ui/html";
 
 import {
+  formatDesignCategoryLabel,
   formatMoneyMicros,
   formatQtyWithUnit,
   type BuildRecord,
-  type DesignCategory,
   type DesignForecast,
 } from "../domain/types.ts";
 import { AppRoute } from "../routes.ts";
 import { makeCheckCircleIcon } from "./icons.ts";
 import { AppMessage, type AppModel } from "./model.ts";
-
-const DESIGN_CATEGORY_LABELS: Record<DesignCategory, string> = {
-  necklace: "Collar",
-  bracelet: "Pulsera",
-  earrings: "Aros",
-  ring: "Anillo",
-  anklet: "Tobillera",
-  charm: "Dije",
-  other: "Otro",
-};
 
 const stepClass = (done: boolean): string =>
   `flex items-center justify-between gap-3 rounded-xl border p-3.5 ${
@@ -154,9 +144,10 @@ const renderForecastCard = (
     badgeText = `Quedan solo ${forecast.canBuild}`;
   }
 
-  const catLabel = DESIGN_CATEGORY_LABELS[forecast.category];
+  const catLabel = formatDesignCategoryLabel(forecast.category);
 
   return h.article
+    .key(forecast.designId)
     .class(
       "flex flex-col justify-between gap-4 rounded-2xl border border-border bg-surface p-4 shadow-xs"
     )
@@ -166,15 +157,29 @@ const renderForecastCard = (
           .class("flex items-start justify-between gap-3")
           .children(
             h.div
-              .class("min-w-0")
+              .class("flex min-w-0 items-center gap-3")
               .children(
-                h.h3
-                  .class("truncate text-base font-semibold tracking-tight")
-                  .children(forecast.designName),
-                h.p
-                  .class("text-xs text-muted-foreground")
+                forecast.coverPhotoUrl
+                  ? h.img
+                      .attr("src", forecast.coverPhotoUrl)
+                      .attr("alt", forecast.designName)
+                      .class(
+                        "h-12 w-12 shrink-0 rounded-xl border border-border object-cover"
+                      )
+                  : null,
+                h.div
+                  .class("min-w-0")
                   .children(
-                    forecast.sku ? `${catLabel} · ${forecast.sku}` : catLabel
+                    h.h3
+                      .class("truncate text-base font-semibold tracking-tight")
+                      .children(forecast.designName),
+                    h.p
+                      .class("text-xs text-muted-foreground")
+                      .children(
+                        forecast.sku
+                          ? `${catLabel} · ${forecast.sku}`
+                          : catLabel
+                      )
                   )
               ),
             h.span

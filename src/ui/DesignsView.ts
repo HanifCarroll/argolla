@@ -1,13 +1,15 @@
-import { Button, Input } from "@effect/ui-kit";
+import { Button, FileDrop, Input } from "@effect/ui-kit";
 import type { Html } from "@effect/ui/html";
 
 import {
+  CUSTOM_DESIGN_CATEGORY_VALUE,
   DESIGN_CATEGORIES,
+  MAX_DESIGN_PHOTOS,
   computeLineCostMicros,
+  formatDesignCategoryLabel,
   formatMoneyMicros,
   formatQtyWithUnit,
   formatUnitShort,
-  type DesignCategory,
   type DesignWithRecipe,
   type Material,
 } from "../domain/types.ts";
@@ -19,19 +21,28 @@ import {
 } from "./model.ts";
 import { renderSelectOptions } from "./shared.ts";
 
-const CATEGORY_LABELS: Record<DesignCategory, string> = {
-  necklace: "Collar",
-  bracelet: "Pulsera",
-  earrings: "Aros",
-  ring: "Anillo",
-  anklet: "Tobillera",
-  charm: "Dije",
-  other: "Otro",
-};
+const MAIN_DESIGN_CATEGORIES = DESIGN_CATEGORIES.filter((c) => c !== "other");
 
 const renderNewDesignForm = (h: Html.H<AppMessage>, model: AppModel) => {
   const f = model.designForm;
   if (!f.open) return null;
+
+  const typeOptions = [
+    ...MAIN_DESIGN_CATEGORIES.map((c) => ({
+      value: c,
+      label: formatDesignCategoryLabel(c),
+    })),
+    ...model.workspace.customDesignTypes.map((name) => ({
+      value: name,
+      label: name,
+    })),
+    { value: "other", label: formatDesignCategoryLabel("other") },
+    {
+      value: CUSTOM_DESIGN_CATEGORY_VALUE,
+      label: "+ Agregar nuevo tipo...",
+    },
+  ];
+  const canAddMorePhotos = f.photos.length < MAX_DESIGN_PHOTOS;
 
   return h.section
     .class(
@@ -52,25 +63,56 @@ const renderNewDesignForm = (h: Html.H<AppMessage>, model: AppModel) => {
               "min-h-11 w-full rounded-xl border border-border bg-background px-3.5 text-base"
             )
         ),
-        h.label.class("block space-y-1 text-xs font-medium").children(
-          h.span.children("Tipo"),
-          h.select
-            .on("change", ({ value }) =>
-              AppMessage.UpdatedNewDesignField({ field: "category", value })
-            )
-            .class(
-              "min-h-11 w-full rounded-xl border border-border bg-background px-3.5 text-base"
-            )
-            .children(
-              ...renderSelectOptions(
-                h,
-                DESIGN_CATEGORIES.map((c) => ({
-                  value: c,
-                  label: CATEGORY_LABELS[c],
-                })),
-                f.category
+        h.div.class("space-y-1.5 text-xs font-medium").children(
+          h.label.class("block space-y-1").children(
+            h.span.children("Tipo"),
+            h.select
+              .attr("aria-label", "Tipo")
+              .prop("value", f.category)
+              .on("change", ({ value }) =>
+                AppMessage.UpdatedNewDesignField({ field: "category", value })
               )
-            )
+              .class(
+                "min-h-11 w-full rounded-xl border border-border bg-background px-3.5 text-base"
+              )
+              .children(...renderSelectOptions(h, typeOptions, f.category))
+          ),
+          f.category === CUSTOM_DESIGN_CATEGORY_VALUE
+            ? h.div.class("space-y-1 pt-0.5").children(
+                h.div.class("flex items-center gap-2").children(
+                  Input(h, {
+                    props: {
+                      value: f.customCategory,
+                      disabled: model.busy || f.savingCustomType,
+                    },
+                    onUpdate: ({ value }) =>
+                      AppMessage.UpdatedNewDesignField({
+                        field: "customCategory",
+                        value,
+                      }),
+                  })
+                    .attr("aria-label", "Nombre del nuevo tipo")
+                    .attr("placeholder", "Ej: Choker, Llavero, Strap")
+                    .class(
+                      "min-h-11 min-w-0 flex-1 rounded-xl border border-border bg-background px-3.5 text-base"
+                    ),
+                  Button(h, {
+                    props: {
+                      disabled: model.busy || f.savingCustomType,
+                      focusableWhenDisabled: true,
+                    },
+                    onPress: AppMessage.SubmittedNewDesignType(),
+                  })
+                    .class(
+                      "min-h-11 shrink-0 rounded-xl bg-accent px-4 text-sm font-semibold hover:opacity-90"
+                    )
+                    .children(f.savingCustomType ? "Guardando..." : "Agregar")
+                ),
+                h.p
+                  .class("text-xs font-normal text-muted-foreground")
+                  .children("Queda guardado en la lista para futuros modelos.")
+              )
+            : null
         ),
         h.label.class("block space-y-1 text-xs font-medium").children(
           h.span.children("Tu código (opcional)"),
@@ -103,6 +145,92 @@ const renderNewDesignForm = (h: Html.H<AppMessage>, model: AppModel) => {
             )
         )
       ),
+      h.div.class("space-y-2.5").children(
+        h.div
+          .class("flex items-center justify-between text-xs font-medium")
+          .children(
+            h.span.children("Fotos (opcional)"),
+            h.span
+              .class("text-muted-foreground tabular-nums")
+              .children(`${f.photos.length}/${MAX_DESIGN_PHOTOS}`)
+          ),
+        FileDrop(h, {
+          key: "new-design-photos",
+          props: {
+            accept: ["image/*"],
+            multiple: true,
+            disabled: model.busy || f.preparingPhotos || !canAddMorePhotos,
+          },
+          onEmit: {
+            Picked: ({ files }) =>
+              files.length > 0
+                ? AppMessage.PickedDesignPhotos({ files: [...files] })
+                : undefined,
+            Rejected: ({ reason }) =>
+              AppMessage.RejectedDesignPhotos({ reason }),
+          },
+          view: (drop) =>
+            drop
+              .root(
+                h.div.class(
+                  "flex flex-col items-center justify-center gap-1.5 rounded-2xl border-2 border-dashed border-border bg-muted/40 p-4 text-center"
+                )
+              )
+              .children(
+                drop
+                  .trigger(
+                    h.button.class(
+                      "min-h-11 rounded-xl bg-accent px-4 py-2 text-sm font-semibold hover:opacity-90 disabled:opacity-50"
+                    )
+                  )
+                  .children(
+                    (() => {
+                      if (f.preparingPhotos) return "Preparando fotos...";
+                      if (!canAddMorePhotos) return "Máximo de fotos alcanzado";
+                      return f.photos.length === 0
+                        ? "Sacar o elegir fotos"
+                        : "Agregar más fotos";
+                    })()
+                  ),
+                h.p
+                  .class("text-xs text-muted-foreground")
+                  .children(
+                    `Podés elegir varias fotos juntas o ir agregando de a una (hasta ${MAX_DESIGN_PHOTOS}).`
+                  )
+              ),
+        }),
+        f.photos.length > 0
+          ? h.div.class("grid grid-cols-3 gap-2.5 sm:grid-cols-4").children(
+              ...f.photos.map((photo, index) =>
+                h.div
+                  .key(photo.id)
+                  .class(
+                    "relative aspect-square overflow-hidden rounded-xl border border-border bg-muted"
+                  )
+                  .children(
+                    h.img
+                      .attr("src", photo.dataUrl)
+                      .attr("alt", photo.fileName || `Foto ${index + 1}`)
+                      .class("h-full w-full object-cover"),
+                    Button(h, {
+                      props: {
+                        disabled: model.busy || f.preparingPhotos,
+                      },
+                      onPress: AppMessage.RemovedDraftDesignPhoto({
+                        photoId: photo.id,
+                      }),
+                    })
+                      .attr("aria-label", `Quitar foto ${index + 1}`)
+                      .class(
+                        "absolute top-1.5 right-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-background/90 text-xs font-bold text-foreground shadow-sm hover:bg-background"
+                      )
+                      .children("×")
+                  )
+              )
+            )
+          : null
+      ),
+
       h.div.class("flex items-center justify-end gap-2").children(
         Button(h, {
           props: { disabled: model.busy },
@@ -113,11 +241,14 @@ const renderNewDesignForm = (h: Html.H<AppMessage>, model: AppModel) => {
           )
           .children("Cancelar"),
         Button(h, {
-          props: { disabled: model.busy, focusableWhenDisabled: true },
+          props: {
+            disabled: model.busy || f.preparingPhotos || f.savingCustomType,
+            focusableWhenDisabled: true,
+          },
           onPress: AppMessage.SubmittedNewDesign(),
         })
           .class(
-            "min-h-11 rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground hover:opacity-95"
+            "min-h-11 rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground hover:opacity-95 disabled:opacity-50"
           )
           .children("Guardar modelo")
       )
@@ -136,9 +267,11 @@ const renderDesignCard = (
     ? computeDraftRecipeCostMicros(model.recipeEditor.lines, materialsById)
     : entry.unitCostMicros;
 
-  const catLabel = CATEGORY_LABELS[entry.design.category];
+  const catLabel = formatDesignCategoryLabel(entry.design.category);
+  const canAddCardPhotos = entry.photos.length < MAX_DESIGN_PHOTOS;
 
   return h.article
+    .key(entry.design.id)
     .class(
       "space-y-3 rounded-2xl border border-border bg-surface p-4 shadow-xs"
     )
@@ -174,6 +307,39 @@ const renderDesignCard = (
             )
         ),
 
+      entry.photos.length > 0
+        ? h.div.class("flex gap-2.5 overflow-x-auto pb-1").children(
+            ...entry.photos.map((photo, index) =>
+              h.div
+                .key(photo.id)
+                .class(
+                  "relative h-20 w-20 shrink-0 overflow-hidden rounded-xl border border-border bg-muted"
+                )
+                .children(
+                  h.img
+                    .attr("src", photo.url)
+                    .attr("alt", `${entry.design.name} — foto ${index + 1}`)
+                    .class("h-full w-full object-cover"),
+                  Button(h, {
+                    props: { disabled: model.busy },
+                    onPress: AppMessage.RequestedDeleteDesignPhoto({
+                      designId: entry.design.id,
+                      photoId: photo.id,
+                    }),
+                  })
+                    .attr(
+                      "aria-label",
+                      `Eliminar foto ${index + 1} de ${entry.design.name}`
+                    )
+                    .class(
+                      "absolute top-1 right-1 flex h-6 w-6 items-center justify-center rounded-full bg-background/90 text-xs font-bold text-foreground shadow-sm hover:bg-background"
+                    )
+                    .children("×")
+                )
+            )
+          )
+        : null,
+
       entry.recipe.length === 0
         ? h.p
             .class("text-xs text-muted-foreground")
@@ -204,7 +370,7 @@ const renderDesignCard = (
               })
             ),
 
-      h.div.class("flex flex-wrap gap-2").children(
+      h.div.class("flex flex-wrap items-center gap-2").children(
         Button(h, {
           props: { disabled: model.busy },
           onPress: isEditing
@@ -221,7 +387,40 @@ const renderDesignCard = (
                 ? "Cargar insumos usados"
                 : "Editar receta";
             })()
-          )
+          ),
+        canAddCardPhotos
+          ? FileDrop(h, {
+              key: `design-photos-${entry.design.id}`,
+              props: {
+                accept: ["image/*"],
+                multiple: true,
+                disabled: model.busy,
+              },
+              onEmit: {
+                Picked: ({ files }) =>
+                  files.length > 0
+                    ? AppMessage.PickedExistingDesignPhotos({
+                        designId: entry.design.id,
+                        files: [...files],
+                      })
+                    : undefined,
+                Rejected: ({ reason }) =>
+                  AppMessage.RejectedDesignPhotos({ reason }),
+              },
+              view: (drop) =>
+                drop
+                  .root(h.div.class("inline-block"))
+                  .children(
+                    drop
+                      .trigger(
+                        h.button.class(
+                          "min-h-10 rounded-xl border border-border bg-surface px-3.5 py-2 text-xs font-semibold hover:bg-muted disabled:opacity-50"
+                        )
+                      )
+                      .children("+ Fotos")
+                  ),
+            })
+          : null
       ),
 
       isEditing

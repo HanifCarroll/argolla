@@ -11,7 +11,7 @@ export const renderSelectOptions = <M>(
   selectedValue: string
 ) =>
   options.map((opt) => {
-    const base = h.option.attr("value", opt.value);
+    const base = h.option.key(opt.value).attr("value", opt.value);
     return (
       opt.value === selectedValue ? base.attr("selected", "") : base
     ).children(opt.label);

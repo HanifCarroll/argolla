@@ -53,6 +53,7 @@ export function renderLoginView(h: Html.H<AppMessage>, model: AppModel) {
                 ),
               h.a
                 .attr("href", "/auth/google")
+                .attr("target", "_top")
                 .class(
                   "flex min-h-12 w-full items-center justify-center gap-3 rounded-xl border border-border bg-background px-4 py-3 text-base font-semibold text-foreground shadow-xs transition hover:bg-muted"
                 )

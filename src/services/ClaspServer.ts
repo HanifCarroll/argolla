@@ -23,17 +23,20 @@ export const ClaspClientServerLayer: Layer.Layer<
 
     return {
       loadWorkspace: Effect.gen(function* () {
-        const [materials, designs, forecast, benchmarks] = yield* Effect.all([
-          db.listMaterials(),
-          db.listDesigns,
-          db.getForecastSnapshot,
-          db.listVisionBenchmarks,
-        ]).pipe(Effect.mapError(toActionError));
+        const [materials, designs, customDesignTypes, forecast, benchmarks] =
+          yield* Effect.all([
+            db.listMaterials(),
+            db.listDesigns,
+            db.listDesignTypes,
+            db.getForecastSnapshot,
+            db.listVisionBenchmarks,
+          ]).pipe(Effect.mapError(toActionError));
 
         const snapshot: WorkspaceSnapshot = {
           user: null,
           materials: [...materials],
           designs: [...designs],
+          customDesignTypes: [...customDesignTypes],
           forecasts: [...forecast.forecasts],
           lowStockMaterials: [...forecast.lowStockMaterials],
           recentBuilds: [...forecast.recentBuilds],
@@ -116,6 +119,35 @@ export const ClaspClientServerLayer: Layer.Layer<
           )
         ),
 
+      addDesignPhotos: (payload) =>
+        db.addDesignPhotos(payload.designId, payload.photos).pipe(
+          Effect.mapError(
+            (failure) =>
+              new ClaspActionError({
+                message:
+                  failure._tag === "NotFoundError"
+                    ? `${failure.entity} not found`
+                    : failure.message,
+              })
+          )
+        ),
+
+      deleteDesignPhoto: (payload) =>
+        db.deleteDesignPhoto(payload.designId, payload.photoId).pipe(
+          Effect.mapError(
+            (failure) =>
+              new ClaspActionError({
+                message:
+                  failure._tag === "NotFoundError"
+                    ? `${failure.entity} not found`
+                    : failure.message,
+              })
+          )
+        ),
+
+      addDesignType: (name) =>
+        db.addDesignType(name).pipe(Effect.mapError(toActionError)),
+
       saveRecipe: (payload) =>
         db.saveRecipe(payload.designId, payload.lines).pipe(
           Effect.mapError(
@@ -162,6 +194,13 @@ export const ClaspClientServerLayer: Layer.Layer<
         ),
 
       preparePhotoFile: () =>
+        Effect.fail(
+          new ClaspActionError({
+            message: "Photo preparation runs in the browser",
+          })
+        ),
+
+      preparePhotoFiles: () =>
         Effect.fail(
           new ClaspActionError({
             message: "Photo preparation runs in the browser",

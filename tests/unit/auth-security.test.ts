@@ -185,6 +185,11 @@ describe("Google OAuth allowlist, rolling 1-year sessions, fail-closed auth, and
       );
       expect(unauthApi.status).toBe(401);
 
+      const unauthPhoto = await handler.handler(
+        new Request(`${PROD_ORIGIN}/api/design-photos/dph-unauth-check`)
+      );
+      expect(unauthPhoto.status).toBe(401);
+
       const unauthPage = await handler.handler(new Request(`${PROD_ORIGIN}/`));
       expect(unauthPage.status).toBe(302);
       expect(unauthPage.headers.get("location")).toBe("/login");

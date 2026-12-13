@@ -349,6 +349,167 @@ describe("Clasp D1 persistence and end-to-end HTTP workflows via Miniflare", () 
       };
       expect(benches.summary.verifiedCount).toBe(1);
 
+      const customTypeRes = await handler.handler(
+        new Request(`${ORIGIN}/api/design-types`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({ name: "  Choker  " }),
+        })
+      );
+      expect(customTypeRes.status).toBe(201);
+      const customTypeBody = (await customTypeRes.json()) as {
+        readonly name: string;
+        readonly customDesignTypes: ReadonlyArray<string>;
+      };
+      expect(customTypeBody.name).toBe("Choker");
+      expect(customTypeBody.customDesignTypes).toContain("Choker");
+
+      const dedupeTypeRes = await handler.handler(
+        new Request(`${ORIGIN}/api/design-types`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({ name: "choker" }),
+        })
+      );
+      expect(dedupeTypeRes.status).toBe(201);
+      const dedupeBody = (await dedupeTypeRes.json()) as {
+        readonly name: string;
+        readonly customDesignTypes: ReadonlyArray<string>;
+      };
+      expect(dedupeBody.name).toBe("Choker");
+      expect(dedupeBody.customDesignTypes).toEqual(["Choker"]);
+
+      const builtInAliasRes = await handler.handler(
+        new Request(`${ORIGIN}/api/design-types`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({ name: "Collar" }),
+        })
+      );
+      expect(builtInAliasRes.status).toBe(201);
+      const builtInAliasBody = (await builtInAliasRes.json()) as {
+        readonly name: string;
+        readonly customDesignTypes: ReadonlyArray<string>;
+      };
+      expect(builtInAliasBody.name).toBe("necklace");
+      expect(builtInAliasBody.customDesignTypes).toEqual(["Choker"]);
+
+      const photoDesignRes = await handler.handler(
+        new Request(`${ORIGIN}/api/designs`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            name: "Choker Plata",
+            category: "Choker",
+            retailPriceMicros: toCostMicros(19_000),
+            photos: [
+              {
+                mimeType: "image/png",
+                dataBase64: "data:image/png;base64,Zm9vdG8x",
+              },
+              { mimeType: "image/jpeg", dataBase64: "Zm9vdG8y" },
+            ],
+          }),
+        })
+      );
+      expect(photoDesignRes.status).toBe(201);
+      const photoDesignBody = (await photoDesignRes.json()) as {
+        readonly design: { readonly id: string; readonly category: string };
+        readonly photos: ReadonlyArray<{
+          readonly id: string;
+          readonly url: string;
+          readonly mimeType: string;
+        }>;
+      };
+      expect(photoDesignBody.design.category).toBe("Choker");
+      expect(photoDesignBody.photos).toHaveLength(2);
+      const [firstPhoto, secondPhoto] = photoDesignBody.photos;
+      if (!firstPhoto || !secondPhoto) {
+        throw new Error("Expected two photos on created design");
+      }
+
+      const photoFetchRes = await handler.handler(
+        new Request(`${ORIGIN}${firstPhoto.url}`)
+      );
+      expect(photoFetchRes.status).toBe(200);
+      expect(photoFetchRes.headers.get("content-type")).toBe("image/png");
+      const fetchedText = new TextDecoder().decode(
+        await photoFetchRes.arrayBuffer()
+      );
+      expect(fetchedText).toBe("footo1");
+
+      const workspaceRes = await handler.handler(
+        new Request(`${ORIGIN}/api/workspace`)
+      );
+      expect(workspaceRes.status).toBe(200);
+      const workspaceBody = (await workspaceRes.json()) as {
+        readonly customDesignTypes: ReadonlyArray<string>;
+        readonly forecasts: ReadonlyArray<{
+          readonly designId: string;
+          readonly coverPhotoUrl: string | null;
+        }>;
+      };
+      expect(workspaceBody.customDesignTypes).toContain("Choker");
+      const createdForecast = workspaceBody.forecasts.find(
+        (f) => f.designId === photoDesignBody.design.id
+      );
+      expect(createdForecast?.coverPhotoUrl).toBe(firstPhoto.url);
+
+      const addMorePhotosRes = await handler.handler(
+        new Request(
+          `${ORIGIN}/api/designs/${photoDesignBody.design.id}/photos`,
+          {
+            method: "POST",
+            headers: { "content-type": "application/json", origin: ORIGIN },
+            body: JSON.stringify({
+              photos: [{ mimeType: "image/webp", dataBase64: "Zm9vdG8z" }],
+            }),
+          }
+        )
+      );
+      expect(addMorePhotosRes.status).toBe(201);
+      const addMoreBody = (await addMorePhotosRes.json()) as {
+        readonly photos: ReadonlyArray<{ readonly id: string }>;
+      };
+      expect(addMoreBody.photos).toHaveLength(3);
+
+      const tooManyPhotosRes = await handler.handler(
+        new Request(
+          `${ORIGIN}/api/designs/${photoDesignBody.design.id}/photos`,
+          {
+            method: "POST",
+            headers: { "content-type": "application/json", origin: ORIGIN },
+            body: JSON.stringify({
+              photos: Array.from({ length: 6 }, () => ({
+                mimeType: "image/jpeg",
+                dataBase64: "dGVzdA==",
+              })),
+            }),
+          }
+        )
+      );
+      expect(tooManyPhotosRes.status).toBe(400);
+
+      const delPhotoRes = await handler.handler(
+        new Request(
+          `${ORIGIN}/api/designs/${photoDesignBody.design.id}/photos/${secondPhoto.id}`,
+          {
+            method: "DELETE",
+            headers: { origin: ORIGIN },
+          }
+        )
+      );
+      expect(delPhotoRes.status).toBe(200);
+      const delPhotoBody = (await delPhotoRes.json()) as {
+        readonly photos: ReadonlyArray<{ readonly id: string }>;
+      };
+      expect(delPhotoBody.photos).toHaveLength(2);
+
+      const deletedFetchRes = await handler.handler(
+        new Request(`${ORIGIN}${secondPhoto.url}`)
+      );
+      expect(deletedFetchRes.status).toBe(404);
+
       const seedResult = await Effect.runPromise(runSyntheticSeed(d1));
       expect(seedResult.seeded).toBeFalsy();
     } finally {

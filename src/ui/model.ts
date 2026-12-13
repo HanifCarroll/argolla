@@ -14,7 +14,10 @@ import {
   toQtyMillis,
 } from "../domain/types.ts";
 import { AppRoute } from "../routes.ts";
-import { WorkspaceSnapshotSchema } from "../services/ClaspClient.ts";
+import {
+  DraftDesignPhotoSchema,
+  WorkspaceSnapshotSchema,
+} from "../services/ClaspClient.ts";
 
 export const MaterialFormStateSchema = Schema.Struct({
   open: Schema.Boolean,
@@ -54,8 +57,12 @@ export const DesignFormStateSchema = Schema.Struct({
   name: Schema.String,
   sku: Schema.String,
   category: DesignCategorySchema,
+  customCategory: Schema.String,
+  savingCustomType: Schema.Boolean,
   retailPrice: Schema.String,
   notes: Schema.String,
+  photos: Schema.Array(DraftDesignPhotoSchema),
+  preparingPhotos: Schema.Boolean,
 });
 export type DesignFormState = typeof DesignFormStateSchema.Type;
 
@@ -192,6 +199,35 @@ export const AppMessage = UiSchema.TaggedEnum({
 
   ToggledNewDesignForm: {},
   UpdatedNewDesignField: { field: Schema.String, value: Schema.String },
+  SubmittedNewDesignType: {},
+  CompletedAddDesignType: {
+    ok: Schema.Boolean,
+    name: Schema.String,
+    customDesignTypes: Schema.Array(Schema.String),
+    message: Schema.String,
+  },
+  PickedDesignPhotos: {
+    files: Schema.Array(Schema.declare((u): u is File => u instanceof File)),
+  },
+  RejectedDesignPhotos: { reason: Schema.String },
+  CompletedPrepareDesignPhotos: {
+    photos: Schema.Array(DraftDesignPhotoSchema),
+    failedCount: Schema.Finite,
+  },
+  RemovedDraftDesignPhoto: { photoId: Schema.String },
+  PickedExistingDesignPhotos: {
+    designId: Schema.String,
+    files: Schema.Array(Schema.declare((u): u is File => u instanceof File)),
+  },
+  CompletedPrepareExistingDesignPhotos: {
+    designId: Schema.String,
+    photos: Schema.Array(DraftDesignPhotoSchema),
+    failedCount: Schema.Finite,
+  },
+  RequestedDeleteDesignPhoto: {
+    designId: Schema.String,
+    photoId: Schema.String,
+  },
   SubmittedNewDesign: {},
 
   OpenedRecipeEditor: { designId: Schema.String },
@@ -231,7 +267,6 @@ export const AppMessage = UiSchema.TaggedEnum({
     message: Schema.String,
     reload: Schema.Boolean,
   },
-  RequestedSignOut: {},
 });
 export type AppMessage = typeof AppMessage.Type;
 
@@ -270,8 +305,12 @@ export const EMPTY_DESIGN_FORM: DesignFormState = {
   name: "",
   sku: "",
   category: "necklace",
+  customCategory: "",
+  savingCustomType: false,
   retailPrice: "",
   notes: "",
+  photos: [],
+  preparingPhotos: false,
 };
 
 export const EMPTY_RECIPE_EDITOR: RecipeEditorState = {

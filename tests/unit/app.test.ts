@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { Router } from "@effect/ui";
+import { BrowserRouter, HtmlHydrate } from "@effect/ui/html";
 import { HtmlLocator, HtmlPlay, ssr } from "@effect/ui/html/testing";
 import { Story, TestHost } from "@effect/ui/testing";
 import { Effect, Layer, Option } from "effect";
@@ -39,6 +40,7 @@ const sampleForecast = {
   designName: "Collar Perla Clásico",
   sku: "COL-PRL-01",
   category: "necklace" as const,
+  coverPhotoUrl: null,
   recipeLineCount: 1,
   canBuild: 2,
   unitCostMicros: toCostMicros(6300),
@@ -75,6 +77,7 @@ const makeTestCommands = () =>
                 notes: "",
               },
             ],
+            photos: [],
             unitCostMicros: toCostMicros(6300),
             canBuild: 2,
           },
@@ -168,6 +171,26 @@ describe("Argolla UI and PWA runtime", () => {
       )
     );
 
+    // Verify Salir is not rendered in the authenticated header
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Salir" }))
+          .toBeAbsent();
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            makeTestCommands()
+          )
+        )
+      )
+    );
+
     const routesToCheck = [
       {
         url: "/",
@@ -216,6 +239,193 @@ describe("Argolla UI and PWA runtime", () => {
       expect(item.rendered.html).toContain(item.serverText);
       expect(item.rendered.adopted.length).toBeGreaterThan(0);
     }
+  });
+
+  it("does not intercept Google Sign-In link with BrowserRouter NotFound", async () => {
+    window.history.replaceState(null, "", "/login");
+    document.body.innerHTML = '<div id="app"></div>';
+    const container = document.querySelector("#app");
+    if (!container) throw new Error("Expected #app container");
+
+    const unauthCommands = ClaspCommandsLayer.pipe(
+      Layer.provide(ClaspClient.testLayer({ user: null }))
+    );
+
+    const rendered = await Effect.runPromise(
+      ssr(App, Router.props(AppRoute), { budget: "300 millis" }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/login" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            unauthCommands
+          )
+        )
+      )
+    );
+    container.innerHTML = rendered.html;
+
+    const hydrateLayer = HtmlHydrate.hydrate(
+      App,
+      Router.props(AppRoute),
+      container,
+      rendered.state
+    ).pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          BrowserRouter.layer({ routes: AppRoute, window }),
+          unauthCommands
+        )
+      )
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* Effect.yieldNow;
+        const anchor = container.querySelector('a[href="/auth/google"]');
+        expect(anchor).not.toBeNull();
+        expect(anchor?.getAttribute("target")).toBe("_top");
+
+        const clickEvent = new window.MouseEvent("click", {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+        });
+        anchor?.dispatchEvent(clickEvent);
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+
+        expect(clickEvent.defaultPrevented).toBeFalsy();
+        expect(window.location.pathname).toBe("/auth/google");
+        expect(container.textContent).toContain(
+          "Te damos la bienvenida a Argolla"
+        );
+        expect(container.textContent).not.toContain("Página no encontrada");
+      }).pipe(Effect.scoped, Effect.provide(hydrateLayer))
+    );
+
+    container.remove();
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("supports multiple photos and persistent custom types on Nuevo modelo", async () => {
+    await Effect.runPromise(
+      Effect.sync(() => {
+        const story = Story.start(App, { route: AppRoute.Designs() });
+        story.send(AppMessage.ToggledNewDesignForm());
+        expect(story.model.designForm.open).toBeTruthy();
+
+        story.send(
+          AppMessage.UpdatedNewDesignField({
+            field: "name",
+            value: "Choker Luna",
+          })
+        );
+        story.send(
+          AppMessage.CompletedPrepareDesignPhotos({
+            photos: [
+              {
+                id: "p1",
+                fileName: "a.jpg",
+                mimeType: "image/jpeg",
+                dataUrl: "data:image/jpeg;base64,dGVzdA==",
+              },
+              {
+                id: "p2",
+                fileName: "b.png",
+                mimeType: "image/png",
+                dataUrl: "data:image/png;base64,dGVzdA==",
+              },
+            ],
+            failedCount: 0,
+          })
+        );
+        story.send(
+          AppMessage.CompletedPrepareDesignPhotos({
+            photos: [
+              {
+                id: "p3",
+                fileName: "c.webp",
+                mimeType: "image/webp",
+                dataUrl: "data:image/webp;base64,dGVzdA==",
+              },
+            ],
+            failedCount: 0,
+          })
+        );
+        expect(story.model.designForm.photos).toHaveLength(3);
+
+        story.send(AppMessage.RemovedDraftDesignPhoto({ photoId: "p2" }));
+        expect(story.model.designForm.photos.map((p) => p.id)).toEqual([
+          "p1",
+          "p3",
+        ]);
+
+        story.send(
+          AppMessage.UpdatedNewDesignField({
+            field: "category",
+            value: "__custom__",
+          })
+        );
+        story.send(
+          AppMessage.UpdatedNewDesignField({
+            field: "customCategory",
+            value: "Choker",
+          })
+        );
+        story.send(
+          AppMessage.CompletedAddDesignType({
+            ok: true,
+            name: "Choker",
+            customDesignTypes: ["Choker"],
+            message: "Tipo «Choker» guardado en la lista.",
+          })
+        );
+
+        expect(story.model.workspace.customDesignTypes).toEqual(["Choker"]);
+        expect(story.model.designForm.category).toBe("Choker");
+        expect(story.model.designForm.open).toBeTruthy();
+        expect(story.model.designForm.name).toBe("Choker Luna");
+        expect(story.model.designForm.photos).toHaveLength(2);
+      }).pipe(
+        Effect.provide(Router.memory({ routes: AppRoute, url: "/designs" }))
+      )
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play.click(
+          HtmlLocator.role("button", { name: "+ Nuevo modelo" })
+        );
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Sacar o elegir fotos" }))
+          .toExist();
+        yield* play.change(
+          HtmlLocator.role("combobox", { name: "Tipo" }),
+          "__custom__"
+        );
+        yield* play
+          .expect(
+            HtmlLocator.role("textbox", { name: "Nombre del nuevo tipo" })
+          )
+          .toExist();
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Agregar" }))
+          .toExist();
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/designs" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            makeTestCommands()
+          )
+        )
+      )
+    );
   });
 
   it("injects #app-config safely and keeps strict camera-safe CSP", () => {
