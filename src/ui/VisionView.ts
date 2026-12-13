@@ -9,6 +9,18 @@ import {
 import { scoreVisionBenchmark } from "../domain/vision-accuracy.ts";
 import { AppMessage, parseNonNegativeDecimal, type AppModel } from "./model.ts";
 
+const confidenceBadge = (
+  confidence: number
+): { readonly label: string; readonly cls: string } => {
+  if (confidence >= 0.8) {
+    return { label: "Sure", cls: "bg-success/15 text-success" };
+  }
+  if (confidence >= 0.5) {
+    return { label: "Pretty sure", cls: "bg-warning/15 text-warning" };
+  }
+  return { label: "Guess", cls: "bg-muted text-muted-foreground" };
+};
+
 export function renderVisionView(h: Html.H<AppMessage>, model: AppModel) {
   const lab = model.visionLab;
   const materialsById = new Map(
@@ -39,85 +51,91 @@ export function renderVisionView(h: Html.H<AppMessage>, model: AppModel) {
       h.div.children(
         h.h1
           .class("text-lg font-semibold tracking-tight sm:text-xl")
-          .children("AI Vision Lab"),
+          .children("Photo Check"),
         h.p
           .class("text-xs text-muted-foreground")
           .children(
-            "Test how accurately a vision model counts Materials from a finished photo compared to your measured Recipe."
+            "Take a photo of a finished piece. AI will try to count the supplies it used so you can compare against your real count."
           )
       ),
 
-      h.div
-        .class("grid grid-cols-2 gap-3 sm:grid-cols-4")
-        .children(
-          h.div
-            .class("rounded-2xl border border-border bg-surface p-3.5")
+      summary.verifiedCount > 0
+        ? h.div
+            .class("grid grid-cols-2 gap-3 sm:grid-cols-4")
             .children(
-              h.p
-                .class("text-xs text-muted-foreground")
-                .children("Verified Checks"),
-              h.p
-                .class("mt-1 text-xl font-bold tabular-nums")
-                .children(String(summary.verifiedCount))
-            ),
-          h.div
-            .class("rounded-2xl border border-border bg-surface p-3.5")
-            .children(
-              h.p
-                .class("text-xs text-muted-foreground")
-                .children("Avg Exact Match"),
-              h.p
-                .class("mt-1 text-xl font-bold tabular-nums")
+              h.div
+                .class("rounded-2xl border border-border bg-surface p-3.5")
                 .children(
-                  summary.avgExactMatchPct === null
-                    ? "—"
-                    : `${summary.avgExactMatchPct}%`
-                )
-            ),
-          h.div
-            .class("rounded-2xl border border-border bg-surface p-3.5")
-            .children(
-              h.p
-                .class("text-xs text-muted-foreground")
-                .children("Avg Qty Error (MAPE)"),
-              h.p
-                .class("mt-1 text-xl font-bold tabular-nums")
+                  h.p
+                    .class("text-xs text-muted-foreground")
+                    .children("Photos checked"),
+                  h.p
+                    .class("mt-1 text-xl font-bold tabular-nums")
+                    .children(String(summary.verifiedCount))
+                ),
+              h.div
+                .class("rounded-2xl border border-border bg-surface p-3.5")
                 .children(
-                  summary.avgMapePct === null ? "—" : `${summary.avgMapePct}%`
-                )
-            ),
-          h.div
-            .class("rounded-2xl border border-border bg-surface p-3.5")
-            .children(
-              h.p
-                .class("text-xs text-muted-foreground")
-                .children("Material Recall"),
-              h.p
-                .class("mt-1 text-xl font-bold tabular-nums")
+                  h.p
+                    .class("text-xs text-muted-foreground")
+                    .children("Exact matches"),
+                  h.p
+                    .class("mt-1 text-xl font-bold tabular-nums")
+                    .children(
+                      summary.avgExactMatchPct === null
+                        ? "—"
+                        : `${summary.avgExactMatchPct}%`
+                    )
+                ),
+              h.div
+                .class("rounded-2xl border border-border bg-surface p-3.5")
                 .children(
-                  summary.avgRecallPct === null
-                    ? "—"
-                    : `${summary.avgRecallPct}%`
+                  h.p
+                    .class("text-xs text-muted-foreground")
+                    .children("Avg. difference"),
+                  h.p
+                    .class("mt-1 text-xl font-bold tabular-nums")
+                    .children(
+                      summary.avgMapePct === null
+                        ? "—"
+                        : `±${summary.avgMapePct}%`
+                    )
+                ),
+              h.div
+                .class("rounded-2xl border border-border bg-surface p-3.5")
+                .children(
+                  h.p
+                    .class("text-xs text-muted-foreground")
+                    .children("Supplies spotted"),
+                  h.p
+                    .class("mt-1 text-xl font-bold tabular-nums")
+                    .children(
+                      summary.avgRecallPct === null
+                        ? "—"
+                        : `${summary.avgRecallPct}%`
+                    )
                 )
             )
-        )
+        : null
     ),
 
     h.section
       .class(
-        "space-y-4 rounded-2xl border border-border bg-surface p-4 shadow-xs"
+        "space-y-4 rounded-2xl border border-border bg-surface p-4 shadow-xs sm:p-5"
       )
       .children(
-        h.h2.class("text-base font-semibold").children("Run Photo Check"),
-        h.div.class("grid gap-3 sm:grid-cols-2").children(
+        h.h2
+          .class("text-base font-semibold")
+          .children("Check a finished piece"),
+        h.div.class("grid gap-3.5 sm:grid-cols-2").children(
           h.label.class("block space-y-1 text-xs font-medium").children(
-            h.span.children("Compare Against Design (Optional)"),
+            h.span.children("Which piece is this?"),
             h.select
               .on("change", ({ value }) =>
                 AppMessage.SelectedVisionDesign({ designId: value })
               )
               .class(
-                "min-h-10 w-full rounded-xl border border-border bg-background px-3 text-sm"
+                "min-h-11 w-full rounded-xl border border-border bg-background px-3.5 text-base"
               )
               .children(
                 h.option
@@ -126,7 +144,7 @@ export function renderVisionView(h: Html.H<AppMessage>, model: AppModel) {
                     "selected",
                     lab.selectedDesignId === "" ? "" : undefined
                   )
-                  .children("New / Custom Prototype"),
+                  .children("A new piece"),
                 ...model.workspace.designs.map((d) => {
                   const opt = h.option.attr("value", d.design.id);
                   return (
@@ -139,7 +157,7 @@ export function renderVisionView(h: Html.H<AppMessage>, model: AppModel) {
           ),
           lab.selectedDesignId === ""
             ? h.label.class("block space-y-1 text-xs font-medium").children(
-                h.span.children("Prototype Name"),
+                h.span.children("Piece name"),
                 Input(h, {
                   props: {
                     value: lab.customDesignName,
@@ -148,9 +166,9 @@ export function renderVisionView(h: Html.H<AppMessage>, model: AppModel) {
                   onUpdate: ({ value }) =>
                     AppMessage.UpdatedVisionCustomName({ value }),
                 })
-                  .attr("placeholder", "e.g. Pearl Drop Prototype")
+                  .attr("placeholder", "e.g. Pearl Drop Necklace")
                   .class(
-                    "min-h-10 w-full rounded-xl border border-border bg-background px-3 text-sm"
+                    "min-h-11 w-full rounded-xl border border-border bg-background px-3.5 text-base"
                   )
               )
             : null
@@ -181,19 +199,17 @@ export function renderVisionView(h: Html.H<AppMessage>, model: AppModel) {
                 drop
                   .trigger(
                     h.button.class(
-                      "min-h-10 rounded-xl bg-accent px-4 py-2 text-xs font-semibold hover:opacity-90"
+                      "min-h-12 rounded-xl bg-accent px-5 py-2.5 text-sm font-semibold hover:opacity-90"
                     )
                   )
                   .children(
                     lab.photoName
-                      ? `Change Photo (${lab.photoName})`
-                      : "Snap or Choose Accessory Photo"
+                      ? "Pick a different photo"
+                      : "Take or choose a photo"
                   ),
                 h.p
                   .class("text-xs text-muted-foreground")
-                  .children(
-                    "Photos are processed in memory and not stored in cloud storage."
-                  )
+                  .children("Photos stay private and are never saved.")
               ),
         }),
 
@@ -201,9 +217,9 @@ export function renderVisionView(h: Html.H<AppMessage>, model: AppModel) {
           ? h.div.class("flex flex-wrap items-center gap-4").children(
               h.img
                 .attr("src", lab.photoDataUrl)
-                .attr("alt", "Selected accessory photo")
+                .attr("alt", "Selected jewelry photo")
                 .class(
-                  "h-28 w-28 rounded-xl border border-border object-cover"
+                  "h-32 w-32 rounded-2xl border border-border object-cover"
                 ),
               Button(h, {
                 props: {
@@ -213,10 +229,12 @@ export function renderVisionView(h: Html.H<AppMessage>, model: AppModel) {
                 onPress: AppMessage.RequestedVisionEstimate(),
               })
                 .class(
-                  "min-h-11 rounded-xl bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground hover:opacity-95"
+                  "min-h-12 rounded-xl bg-primary px-5 py-3 text-sm font-semibold text-primary-foreground hover:opacity-95"
                 )
                 .children(
-                  lab.estimating ? "Analyzing Photo..." : "Run AI Vision Check"
+                  lab.estimating
+                    ? "Looking at photo..."
+                    : "Count materials from photo"
                 )
             )
           : null,
@@ -229,9 +247,7 @@ export function renderVisionView(h: Html.H<AppMessage>, model: AppModel) {
                   h.div.children(
                     h.h3
                       .class("text-sm font-semibold")
-                      .children(
-                        `AI Estimate vs Actual (${lab.provider} · ${lab.model})`
-                      ),
+                      .children("AI guesses vs. your real count"),
                     lab.estimateNotes
                       ? h.p
                           .class("text-xs text-muted-foreground")
@@ -244,34 +260,44 @@ export function renderVisionView(h: Html.H<AppMessage>, model: AppModel) {
                           "rounded-full bg-accent px-3 py-1 text-xs font-semibold tabular-nums"
                         )
                         .children(
-                          `Exact: ${liveScore.exactMatchPct ?? "—"}% · Est ${formatMoneyMicros(liveScore.estimatedCostMicros)} vs Actual ${formatMoneyMicros(liveScore.actualCostMicros)}`
+                          `Exact match: ${liveScore.exactMatchPct ?? "—"}% · Est. ${formatMoneyMicros(liveScore.estimatedCostMicros)} vs. Real ${formatMoneyMicros(liveScore.actualCostMicros)}`
                         )
                     : null
                 ),
 
               h.div.class("space-y-2").children(
-                ...lab.lines.map((line, index) =>
-                  h.div
+                ...lab.lines.map((line, index) => {
+                  const badge = confidenceBadge(line.confidence);
+                  return h.div
                     .class(
-                      "flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-background px-3 py-2.5 text-xs"
+                      "flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-background px-3.5 py-2.5 text-xs"
                     )
                     .children(
                       h.div
-                        .class("min-w-0 flex-1")
+                        .class("min-w-0 flex-1 space-y-0.5")
                         .children(
-                          h.p
-                            .class("font-semibold")
-                            .children(line.materialName),
+                          h.div
+                            .class("flex flex-wrap items-center gap-2")
+                            .children(
+                              h.p
+                                .class("text-sm font-semibold")
+                                .children(line.materialName),
+                              h.span
+                                .class(
+                                  `rounded-full px-2 py-0.5 text-[11px] font-medium ${badge.cls}`
+                                )
+                                .children(badge.label)
+                            ),
                           h.p
                             .class("text-muted-foreground tabular-nums")
                             .children(
-                              `AI: ${formatQtyWithUnit(line.estimatedQtyMillis, line.unit)} (${Math.round(line.confidence * 100)}% conf.)${line.reasoning ? ` · ${line.reasoning}` : ""}`
+                              `AI guessed: ${formatQtyWithUnit(line.estimatedQtyMillis, line.unit)}${line.reasoning ? ` · ${line.reasoning}` : ""}`
                             )
                         ),
-                      h.label.class("flex items-center gap-1.5").children(
+                      h.label.class("flex items-center gap-2").children(
                         h.span
                           .class("text-muted-foreground")
-                          .children(`Actual (${line.unit}):`),
+                          .children(`Your count (${line.unit}):`),
                         Input(h, {
                           props: {
                             value: line.actualQtyInput,
@@ -286,11 +312,11 @@ export function renderVisionView(h: Html.H<AppMessage>, model: AppModel) {
                           .attr("type", "number")
                           .attr("step", "any")
                           .class(
-                            "min-h-9 w-20 rounded-lg border border-border bg-surface px-2 text-center text-sm tabular-nums"
+                            "min-h-10 w-20 rounded-xl border border-border bg-surface px-2 text-center text-base tabular-nums"
                           )
                       )
-                    )
-                )
+                    );
+                })
               ),
 
               Input(h, {
@@ -301,9 +327,12 @@ export function renderVisionView(h: Html.H<AppMessage>, model: AppModel) {
                 onUpdate: ({ value }) =>
                   AppMessage.UpdatedVisionNotes({ value }),
               })
-                .attr("placeholder", "Lighting or angle notes for this test...")
+                .attr(
+                  "placeholder",
+                  "Note about lighting or photo angle (optional)"
+                )
                 .class(
-                  "min-h-10 w-full rounded-xl border border-border bg-background px-3 text-xs"
+                  "min-h-11 w-full rounded-xl border border-border bg-background px-3.5 text-base"
                 ),
 
               h.div.class("flex flex-wrap gap-2").children(
@@ -315,9 +344,9 @@ export function renderVisionView(h: Html.H<AppMessage>, model: AppModel) {
                   onPress: AppMessage.RequestedSaveVisionBenchmark(),
                 })
                   .class(
-                    "min-h-10 rounded-xl bg-primary px-4 text-xs font-semibold text-primary-foreground"
+                    "min-h-11 rounded-xl bg-primary px-4 text-sm font-semibold text-primary-foreground"
                   )
-                  .children("Save Vision Benchmark"),
+                  .children("Save comparison"),
 
                 lab.selectedDesignId.length > 0
                   ? Button(h, {
@@ -328,9 +357,9 @@ export function renderVisionView(h: Html.H<AppMessage>, model: AppModel) {
                       onPress: AppMessage.RequestedApplyVisionToRecipe(),
                     })
                       .class(
-                        "min-h-10 rounded-xl border border-border px-4 text-xs font-semibold hover:bg-muted"
+                        "min-h-11 rounded-xl border border-border px-4 text-sm font-semibold hover:bg-muted"
                       )
-                      .children("Apply Actuals to Design Recipe")
+                      .children("Use these counts as the recipe")
                   : null
               )
             )
@@ -342,11 +371,11 @@ export function renderVisionView(h: Html.H<AppMessage>, model: AppModel) {
       .children(
         h.h2
           .class("text-base font-semibold tracking-tight")
-          .children("Benchmark History"),
+          .children("Past photo checks"),
         model.workspace.benchmarks.length === 0
           ? h.p
               .class("text-sm text-muted-foreground")
-              .children("No Vision Benchmarks saved yet.")
+              .children("No photo checks saved yet.")
           : h.ul
               .class("space-y-2")
               .children(
@@ -364,9 +393,7 @@ export function renderVisionView(h: Html.H<AppMessage>, model: AppModel) {
                             .children(b.designName),
                           h.p
                             .class("text-muted-foreground")
-                            .children(
-                              `${b.createdAt.slice(0, 10)} · ${b.provider} (${b.model})`
-                            )
+                            .children(b.createdAt.slice(0, 10))
                         ),
                       h.div
                         .class("text-right tabular-nums")
@@ -374,12 +401,12 @@ export function renderVisionView(h: Html.H<AppMessage>, model: AppModel) {
                           h.p
                             .class("font-semibold")
                             .children(
-                              `Exact ${b.overallExactMatchPct ?? "—"}% · MAPE ${b.overallMapePct ?? "—"}%`
+                              `Exact match ${b.overallExactMatchPct ?? "—"}% · Diff ±${b.overallMapePct ?? "—"}%`
                             ),
                           h.p
                             .class("text-muted-foreground")
                             .children(
-                              `Est ${formatMoneyMicros(b.estimatedCostMicros)} vs Actual ${formatMoneyMicros(b.actualCostMicros)}`
+                              `AI est. ${formatMoneyMicros(b.estimatedCostMicros)} vs. Real ${formatMoneyMicros(b.actualCostMicros)}`
                             )
                         )
                     )

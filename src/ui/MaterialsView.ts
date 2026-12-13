@@ -1,40 +1,61 @@
 import { Button, Input } from "@effect/ui-kit";
 import type { Html } from "@effect/ui/html";
+import { Option } from "effect";
 
 import {
   MATERIAL_CATEGORIES,
-  MATERIAL_UNITS,
   formatMoneyMicros,
   formatQtyWithUnit,
+  toCostMicros,
   type Material,
+  type StockMovementKind,
 } from "../domain/types.ts";
-import { AppMessage, type AppModel } from "./model.ts";
+import {
+  AppMessage,
+  computeMaterialUnitCostMicros,
+  parsePositiveDecimal,
+  type AppModel,
+} from "./model.ts";
+import { capitalizeWord, renderSelectOptions } from "./shared.ts";
 
-const renderSelectOptions = (
-  h: Html.H<AppMessage>,
-  options: ReadonlyArray<{ readonly value: string; readonly label: string }>,
-  selectedValue: string
-) =>
-  options.map((opt) => {
-    const base = h.option.attr("value", opt.value);
-    return (
-      opt.value === selectedValue ? base.attr("selected", "") : base
-    ).children(opt.label);
-  });
+const UNIT_OPTIONS = [
+  { value: "pcs", label: "Pieces (pearls, clasps, charms)" },
+  { value: "cm", label: "Centimeters (chains, wire)" },
+  { value: "g", label: "Grams (seed beads, bulk)" },
+] as const;
+
+const MOVEMENT_LABELS: Record<StockMovementKind, string> = {
+  initial: "Starting stock",
+  purchase: "Bought more",
+  adjustment: "Count updated",
+  build: "Used in a piece",
+  build_void: "Put back (Undone)",
+};
+
+const movementLabel = (kind: StockMovementKind): string =>
+  MOVEMENT_LABELS[kind];
 
 const renderNewMaterialForm = (h: Html.H<AppMessage>, model: AppModel) => {
   const f = model.materialForm;
   if (!f.open) return null;
 
+  const previewUnitCost = computeMaterialUnitCostMicros(f);
+  const previewQty = parsePositiveDecimal(f.stockQty);
+  const showUnitPreview =
+    f.costInputMode === "total" &&
+    f.packTotalCost.trim().length > 0 &&
+    Option.isSome(previewQty) &&
+    Option.isSome(previewUnitCost);
+
   return h.section
     .class(
-      "space-y-4 rounded-2xl border border-border bg-surface p-4 shadow-xs"
+      "space-y-4 rounded-2xl border border-border bg-surface p-4 shadow-xs sm:p-5"
     )
     .children(
-      h.h2.class("text-base font-semibold").children("Add Raw Material"),
-      h.div.class("grid gap-3 sm:grid-cols-2").children(
+      h.h2.class("text-base font-semibold").children("Add a Supply"),
+      h.div.class("grid gap-3.5 sm:grid-cols-2").children(
         h.label.class("block space-y-1 text-xs font-medium").children(
-          h.span.children("Material Name"),
+          h.span.children("What is it?"),
           Input(h, {
             props: { value: f.name, disabled: model.busy },
             onUpdate: ({ value }) =>
@@ -42,28 +63,31 @@ const renderNewMaterialForm = (h: Html.H<AppMessage>, model: AppModel) => {
           })
             .attr("placeholder", "e.g. 6mm Freshwater Pearl")
             .class(
-              "min-h-10 w-full rounded-xl border border-border bg-background px-3 text-sm"
+              "min-h-11 w-full rounded-xl border border-border bg-background px-3.5 text-base"
             )
         ),
         h.label.class("block space-y-1 text-xs font-medium").children(
-          h.span.children("Category"),
+          h.span.children("Type"),
           h.select
             .on("change", ({ value }) =>
               AppMessage.UpdatedNewMaterialField({ field: "category", value })
             )
             .class(
-              "min-h-10 w-full rounded-xl border border-border bg-background px-3 text-sm capitalize"
+              "min-h-11 w-full rounded-xl border border-border bg-background px-3.5 text-base"
             )
             .children(
               ...renderSelectOptions(
                 h,
-                MATERIAL_CATEGORIES.map((c) => ({ value: c, label: c })),
+                MATERIAL_CATEGORIES.map((c) => ({
+                  value: c,
+                  label: capitalizeWord(c),
+                })),
                 f.category
               )
             )
         ),
         h.label.class("block space-y-1 text-xs font-medium").children(
-          h.span.children("Preferred Store / Supplier"),
+          h.span.children("Where do you buy it?"),
           Input(h, {
             props: { value: f.supplierName, disabled: model.busy },
             onUpdate: ({ value }) =>
@@ -72,13 +96,13 @@ const renderNewMaterialForm = (h: Html.H<AppMessage>, model: AppModel) => {
                 value,
               }),
           })
-            .attr("placeholder", "e.g. Once Beads Atelier")
+            .attr("placeholder", "e.g. Once Beads")
             .class(
-              "min-h-10 w-full rounded-xl border border-border bg-background px-3 text-sm"
+              "min-h-11 w-full rounded-xl border border-border bg-background px-3.5 text-base"
             )
         ),
         h.label.class("block space-y-1 text-xs font-medium").children(
-          h.span.children("Store Item Code"),
+          h.span.children("Store's item code (optional)"),
           Input(h, {
             props: { value: f.supplierCode, disabled: model.busy },
             onUpdate: ({ value }) =>
@@ -89,28 +113,22 @@ const renderNewMaterialForm = (h: Html.H<AppMessage>, model: AppModel) => {
           })
             .attr("placeholder", "e.g. PRL-06-WHT")
             .class(
-              "min-h-10 w-full rounded-xl border border-border bg-background px-3 text-sm"
+              "min-h-11 w-full rounded-xl border border-border bg-background px-3.5 text-base"
             )
         ),
         h.label.class("block space-y-1 text-xs font-medium").children(
-          h.span.children("Unit"),
+          h.span.children("How do you count it?"),
           h.select
             .on("change", ({ value }) =>
               AppMessage.UpdatedNewMaterialField({ field: "unit", value })
             )
             .class(
-              "min-h-10 w-full rounded-xl border border-border bg-background px-3 text-sm"
+              "min-h-11 w-full rounded-xl border border-border bg-background px-3.5 text-base"
             )
-            .children(
-              ...renderSelectOptions(
-                h,
-                MATERIAL_UNITS.map((u) => ({ value: u, label: u })),
-                f.unit
-              )
-            )
+            .children(...renderSelectOptions(h, UNIT_OPTIONS, f.unit))
         ),
         h.label.class("block space-y-1 text-xs font-medium").children(
-          h.span.children(`Opening Stock (${f.unit})`),
+          h.span.children(`How much do you have right now? (${f.unit})`),
           Input(h, {
             props: { value: f.stockQty, disabled: model.busy },
             onUpdate: ({ value }) =>
@@ -119,41 +137,107 @@ const renderNewMaterialForm = (h: Html.H<AppMessage>, model: AppModel) => {
             .attr("type", "number")
             .attr("step", "any")
             .attr("min", "0")
+            .attr("placeholder", "e.g. 100")
             .class(
-              "min-h-10 w-full rounded-xl border border-border bg-background px-3 text-sm tabular-nums"
+              "min-h-11 w-full rounded-xl border border-border bg-background px-3.5 text-base tabular-nums"
             )
         ),
-        h.label.class("block space-y-1 text-xs font-medium").children(
-          h.span.children("Unit Cost ($)"),
-          Input(h, {
-            props: { value: f.unitCost, disabled: model.busy },
-            onUpdate: ({ value }) =>
-              AppMessage.UpdatedNewMaterialField({ field: "unitCost", value }),
-          })
-            .attr("type", "number")
-            .attr("step", "any")
-            .attr("min", "0")
-            .class(
-              "min-h-10 w-full rounded-xl border border-border bg-background px-3 text-sm tabular-nums"
-            )
+        h.div.class("space-y-1.5 sm:col-span-2").children(
+          h.div
+            .class("flex flex-wrap items-center justify-between gap-2")
+            .children(
+              h.span
+                .class("text-xs font-medium")
+                .children("How much did it cost?"),
+              h.div
+                .class(
+                  "inline-flex rounded-xl border border-border bg-muted p-0.5 text-xs"
+                )
+                .children(
+                  Button(h, {
+                    props: { disabled: model.busy },
+                    onPress: AppMessage.SetMaterialCostMode({ mode: "total" }),
+                  })
+                    .class(
+                      `min-h-8 rounded-lg px-2.5 font-semibold ${
+                        f.costInputMode === "total"
+                          ? "bg-surface text-foreground shadow-xs"
+                          : "text-muted-foreground"
+                      }`
+                    )
+                    .children("Total I paid ($)"),
+                  Button(h, {
+                    props: { disabled: model.busy },
+                    onPress: AppMessage.SetMaterialCostMode({ mode: "unit" }),
+                  })
+                    .class(
+                      `min-h-8 rounded-lg px-2.5 font-semibold ${
+                        f.costInputMode === "unit"
+                          ? "bg-surface text-foreground shadow-xs"
+                          : "text-muted-foreground"
+                      }`
+                    )
+                    .children(`Price per 1 ${f.unit}`)
+                )
+            ),
+          f.costInputMode === "total"
+            ? Input(h, {
+                props: { value: f.packTotalCost, disabled: model.busy },
+                onUpdate: ({ value }) =>
+                  AppMessage.UpdatedNewMaterialField({
+                    field: "packTotalCost",
+                    value,
+                  }),
+              })
+                .attr("type", "number")
+                .attr("step", "any")
+                .attr("min", "0")
+                .attr("placeholder", "e.g. 12.00 for the whole pack or bag")
+                .class(
+                  "min-h-11 w-full rounded-xl border border-border bg-background px-3.5 text-base tabular-nums"
+                )
+            : Input(h, {
+                props: { value: f.unitCost, disabled: model.busy },
+                onUpdate: ({ value }) =>
+                  AppMessage.UpdatedNewMaterialField({
+                    field: "unitCost",
+                    value,
+                  }),
+              })
+                .attr("type", "number")
+                .attr("step", "any")
+                .attr("min", "0")
+                .attr("placeholder", `e.g. 0.14 per ${f.unit}`)
+                .class(
+                  "min-h-11 w-full rounded-xl border border-border bg-background px-3.5 text-base tabular-nums"
+                ),
+          showUnitPreview && Option.isSome(previewUnitCost)
+            ? h.p
+                .class("text-xs font-medium text-success tabular-nums")
+                .children(
+                  `= ${formatMoneyMicros(previewUnitCost.value)} per ${f.unit}`
+                )
+            : null
         ),
-        h.label.class("block space-y-1 text-xs font-medium").children(
-          h.span.children(`Low-Stock Alert (${f.unit})`),
-          Input(h, {
-            props: { value: f.lowStockThreshold, disabled: model.busy },
-            onUpdate: ({ value }) =>
-              AppMessage.UpdatedNewMaterialField({
-                field: "lowStockThreshold",
-                value,
-              }),
-          })
-            .attr("type", "number")
-            .attr("step", "any")
-            .attr("min", "0")
-            .class(
-              "min-h-10 w-full rounded-xl border border-border bg-background px-3 text-sm tabular-nums"
-            )
-        )
+        h.label
+          .class("block space-y-1 text-xs font-medium sm:col-span-2")
+          .children(
+            h.span.children(`Remind me to restock when down to (${f.unit})`),
+            Input(h, {
+              props: { value: f.lowStockThreshold, disabled: model.busy },
+              onUpdate: ({ value }) =>
+                AppMessage.UpdatedNewMaterialField({
+                  field: "lowStockThreshold",
+                  value,
+                }),
+            })
+              .attr("type", "number")
+              .attr("step", "any")
+              .attr("min", "0")
+              .class(
+                "min-h-11 w-full rounded-xl border border-border bg-background px-3.5 text-base tabular-nums"
+              )
+          )
       ),
       h.div.class("flex items-center justify-end gap-2").children(
         Button(h, {
@@ -161,7 +245,7 @@ const renderNewMaterialForm = (h: Html.H<AppMessage>, model: AppModel) => {
           onPress: AppMessage.ToggledNewMaterialForm(),
         })
           .class(
-            "min-h-10 rounded-xl border border-border px-4 text-xs font-semibold hover:bg-muted"
+            "min-h-11 rounded-xl border border-border px-4 text-sm font-semibold hover:bg-muted"
           )
           .children("Cancel"),
         Button(h, {
@@ -169,7 +253,7 @@ const renderNewMaterialForm = (h: Html.H<AppMessage>, model: AppModel) => {
           onPress: AppMessage.SubmittedNewMaterial(),
         })
           .class(
-            "min-h-10 rounded-xl bg-primary px-4 text-xs font-semibold text-primary-foreground hover:opacity-95"
+            "min-h-11 rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground hover:opacity-95"
           )
           .children("Save Material")
       )
@@ -185,6 +269,13 @@ const renderMaterialCard = (
   const isPurchasing = model.purchaseForm.materialId === m.id;
   const isAdjusting = model.adjustmentForm.materialId === m.id;
   const isHistoryOpen = model.expandedHistoryMaterialId === m.id;
+
+  const purchaseQty = parsePositiveDecimal(model.purchaseForm.quantity);
+  const purchaseTotal = parsePositiveDecimal(model.purchaseForm.totalCost);
+  const purchaseUnitCostPreview =
+    Option.isSome(purchaseQty) && Option.isSome(purchaseTotal)
+      ? formatMoneyMicros(toCostMicros(purchaseTotal.value / purchaseQty.value))
+      : null;
 
   return h.article
     .class(
@@ -203,16 +294,23 @@ const renderMaterialCard = (
                   h.h3.class("text-base font-semibold").children(m.name),
                   h.span
                     .class(
-                      "rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium capitalize text-muted-foreground"
+                      "rounded-full bg-muted px-2.5 py-0.5 text-[11px] font-medium capitalize text-muted-foreground"
                     )
                     .children(m.category)
                 ),
-              h.p
-                .class("text-xs text-muted-foreground")
+              h.div
+                .class(
+                  "flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
+                )
                 .children(
+                  h.span.children(m.supplierName),
                   m.supplierCode
-                    ? `${m.supplierName} · Code: ${m.supplierCode}`
-                    : m.supplierName
+                    ? h.span
+                        .class(
+                          "rounded-md bg-accent px-2 py-0.5 font-mono text-[11px] font-semibold text-foreground"
+                        )
+                        .children(`Code: ${m.supplierCode}`)
+                    : null
                 )
             ),
           h.div
@@ -242,9 +340,9 @@ const renderMaterialCard = (
               }),
         })
           .class(
-            "min-h-9 rounded-xl bg-accent px-3 py-1.5 text-xs font-semibold hover:opacity-90"
+            "min-h-10 rounded-xl bg-accent px-3.5 py-2 text-xs font-semibold hover:opacity-90"
           )
-          .children(isPurchasing ? "Close Restock" : "+ Restock (Purchase)"),
+          .children(isPurchasing ? "Cancel" : "+ Bought more"),
 
         Button(h, {
           props: { disabled: model.busy },
@@ -253,34 +351,32 @@ const renderMaterialCard = (
             : AppMessage.OpenedAdjustmentForm({ materialId: m.id }),
         })
           .class(
-            "min-h-9 rounded-xl border border-border px-3 py-1.5 text-xs font-semibold hover:bg-muted"
+            "min-h-10 rounded-xl border border-border px-3.5 py-2 text-xs font-semibold hover:bg-muted"
           )
-          .children(isAdjusting ? "Close Adjust" : "Adjust Count"),
+          .children(isAdjusting ? "Cancel" : "Fix count"),
 
         Button(h, {
           props: { disabled: model.busy },
           onPress: AppMessage.RequestedToggleHistory({ materialId: m.id }),
         })
           .class(
-            "min-h-9 rounded-xl border border-border px-3 py-1.5 text-xs font-semibold hover:bg-muted"
+            "min-h-10 rounded-xl border border-border px-3.5 py-2 text-xs font-semibold hover:bg-muted"
           )
-          .children(isHistoryOpen ? "Hide History" : "Price & Ledger")
+          .children(isHistoryOpen ? "Hide history" : "History")
       ),
 
       isPurchasing
         ? h.div
             .class(
-              "space-y-3 rounded-xl border border-border bg-muted/50 p-3 text-xs"
+              "space-y-3 rounded-xl border border-border bg-muted/50 p-3.5 text-xs"
             )
             .children(
               h.p
-                .class("font-semibold")
-                .children(
-                  "Log Purchase (updates stock + unit cost + price history)"
-                ),
-              h.div.class("grid gap-2 sm:grid-cols-3").children(
+                .class("text-sm font-semibold")
+                .children("Bought more of this supply"),
+              h.div.class("grid gap-2.5 sm:grid-cols-3").children(
                 h.label.class("block space-y-1").children(
-                  h.span.children(`Quantity bought (${m.unit})`),
+                  h.span.children(`How many (${m.unit})?`),
                   Input(h, {
                     props: {
                       value: model.purchaseForm.quantity,
@@ -294,8 +390,9 @@ const renderMaterialCard = (
                   })
                     .attr("type", "number")
                     .attr("step", "any")
+                    .attr("min", "0")
                     .class(
-                      "min-h-9 w-full rounded-lg border border-border bg-surface px-2.5 text-sm tabular-nums"
+                      "min-h-10 w-full rounded-xl border border-border bg-surface px-3 text-base tabular-nums"
                     )
                 ),
                 h.label.class("block space-y-1").children(
@@ -313,12 +410,13 @@ const renderMaterialCard = (
                   })
                     .attr("type", "number")
                     .attr("step", "any")
+                    .attr("min", "0")
                     .class(
-                      "min-h-9 w-full rounded-lg border border-border bg-surface px-2.5 text-sm tabular-nums"
+                      "min-h-10 w-full rounded-xl border border-border bg-surface px-3 text-base tabular-nums"
                     )
                 ),
                 h.label.class("block space-y-1").children(
-                  h.span.children("Notes"),
+                  h.span.children("Note (optional)"),
                   Input(h, {
                     props: {
                       value: model.purchaseForm.notes,
@@ -330,55 +428,91 @@ const renderMaterialCard = (
                         value,
                       }),
                   })
-                    .attr("placeholder", "Optional receipt note")
+                    .attr("placeholder", "e.g. Receipt # or store note")
                     .class(
-                      "min-h-9 w-full rounded-lg border border-border bg-surface px-2.5 text-sm"
+                      "min-h-10 w-full rounded-xl border border-border bg-surface px-3 text-base"
                     )
                 )
               ),
+              purchaseUnitCostPreview
+                ? h.p
+                    .class("text-xs font-medium text-success tabular-nums")
+                    .children(
+                      `New cost: ${purchaseUnitCostPreview} per ${m.unit}`
+                    )
+                : null,
               Button(h, {
                 props: { disabled: model.busy, focusableWhenDisabled: true },
                 onPress: AppMessage.SubmittedPurchase(),
               })
                 .class(
-                  "min-h-9 rounded-lg bg-primary px-3.5 py-1.5 text-xs font-semibold text-primary-foreground"
+                  "min-h-11 rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground"
                 )
-                .children("Record Purchase")
+                .children("Save purchase")
             )
         : null,
 
       isAdjusting
         ? h.div
             .class(
-              "space-y-3 rounded-xl border border-border bg-muted/50 p-3 text-xs"
+              "space-y-3 rounded-xl border border-border bg-muted/50 p-3.5 text-xs"
             )
             .children(
-              h.p
-                .class("font-semibold")
-                .children("Manual Stock Adjustment (+ to add, - to remove)"),
-              h.div.class("grid gap-2 sm:grid-cols-2").children(
+              h.p.class("text-sm font-semibold").children("Fix stock count"),
+              h.div.class("flex gap-2").children(
+                Button(h, {
+                  props: { disabled: model.busy },
+                  onPress: AppMessage.SetAdjustmentDirection({
+                    direction: "add",
+                  }),
+                })
+                  .class(
+                    `min-h-10 flex-1 rounded-xl border px-3 text-xs font-semibold ${
+                      model.adjustmentForm.direction === "add"
+                        ? "border-primary bg-primary text-primary-foreground"
+                        : "border-border bg-surface text-foreground"
+                    }`
+                  )
+                  .children("Add to stock"),
+                Button(h, {
+                  props: { disabled: model.busy },
+                  onPress: AppMessage.SetAdjustmentDirection({
+                    direction: "remove",
+                  }),
+                })
+                  .class(
+                    `min-h-10 flex-1 rounded-xl border px-3 text-xs font-semibold ${
+                      model.adjustmentForm.direction === "remove"
+                        ? "border-primary bg-primary text-primary-foreground"
+                        : "border-border bg-surface text-foreground"
+                    }`
+                  )
+                  .children("Remove from stock")
+              ),
+              h.div.class("grid gap-2.5 sm:grid-cols-2").children(
                 h.label.class("block space-y-1").children(
-                  h.span.children(`Change (${m.unit})`),
+                  h.span.children(`How many (${m.unit})?`),
                   Input(h, {
                     props: {
-                      value: model.adjustmentForm.deltaQty,
+                      value: model.adjustmentForm.amount,
                       disabled: model.busy,
                     },
                     onUpdate: ({ value }) =>
                       AppMessage.UpdatedAdjustmentField({
-                        field: "deltaQty",
+                        field: "amount",
                         value,
                       }),
                   })
                     .attr("type", "number")
                     .attr("step", "any")
-                    .attr("placeholder", "e.g. -5 or 10")
+                    .attr("min", "0")
+                    .attr("placeholder", "e.g. 5")
                     .class(
-                      "min-h-9 w-full rounded-lg border border-border bg-surface px-2.5 text-sm tabular-nums"
+                      "min-h-10 w-full rounded-xl border border-border bg-surface px-3 text-base tabular-nums"
                     )
                 ),
                 h.label.class("block space-y-1").children(
-                  h.span.children("Reason"),
+                  h.span.children("Note (optional)"),
                   Input(h, {
                     props: {
                       value: model.adjustmentForm.notes,
@@ -390,9 +524,9 @@ const renderMaterialCard = (
                         value,
                       }),
                   })
-                    .attr("placeholder", "e.g. Physical count correction")
+                    .attr("placeholder", "e.g. Dropped some or counted shelf")
                     .class(
-                      "min-h-9 w-full rounded-lg border border-border bg-surface px-2.5 text-sm"
+                      "min-h-10 w-full rounded-xl border border-border bg-surface px-3 text-base"
                     )
                 )
               ),
@@ -401,26 +535,26 @@ const renderMaterialCard = (
                 onPress: AppMessage.SubmittedAdjustment(),
               })
                 .class(
-                  "min-h-9 rounded-lg bg-primary px-3.5 py-1.5 text-xs font-semibold text-primary-foreground"
+                  "min-h-11 rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground"
                 )
-                .children("Apply Adjustment")
+                .children("Update count")
             )
         : null,
 
       isHistoryOpen
         ? h.div
             .class(
-              "space-y-3 rounded-xl border border-border bg-muted/40 p-3 text-xs"
+              "space-y-3 rounded-xl border border-border bg-muted/40 p-3.5 text-xs"
             )
             .children(
               h.div
                 .class("space-y-1.5")
                 .children(
-                  h.p.class("font-semibold").children("Price History"),
+                  h.p.class("font-semibold").children("Price changes"),
                   model.expandedPriceHistory.length === 0
                     ? h.p
                         .class("text-muted-foreground")
-                        .children("No price changes recorded yet.")
+                        .children("No price changes yet.")
                     : h.ul
                         .class("space-y-1")
                         .children(
@@ -445,11 +579,11 @@ const renderMaterialCard = (
               h.div
                 .class("space-y-1.5")
                 .children(
-                  h.p.class("font-semibold").children("Recent Stock Movements"),
+                  h.p.class("font-semibold").children("Stock activity"),
                   model.expandedMovements.length === 0
                     ? h.p
                         .class("text-muted-foreground")
-                        .children("No stock movements yet.")
+                        .children("No activity yet.")
                     : h.ul
                         .class("space-y-1")
                         .children(
@@ -462,7 +596,7 @@ const renderMaterialCard = (
                                 )
                                 .children(
                                   h.span.children(
-                                    `${mv.createdAt.slice(0, 10)} · ${mv.kind}${mv.notes ? ` (${mv.notes})` : ""}`
+                                    `${mv.createdAt.slice(0, 10)} · ${movementLabel(mv.kind)}${mv.notes ? ` (${mv.notes})` : ""}`
                                   ),
                                   h.span
                                     .class(
@@ -504,18 +638,16 @@ export function renderMaterialsView(h: Html.H<AppMessage>, model: AppModel) {
           .children("Materials"),
         h.p
           .class("text-xs text-muted-foreground")
-          .children(
-            "Raw supplies, store codes, stock counts, and automatic unit costs."
-          )
+          .children("Your chains, pearls, clasps, store codes, and prices.")
       ),
       Button(h, {
         props: { disabled: model.busy },
         onPress: AppMessage.ToggledNewMaterialForm(),
       })
         .class(
-          "min-h-10 rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground hover:opacity-95"
+          "min-h-11 rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground hover:opacity-95"
         )
-        .children(model.materialForm.open ? "Close Form" : "+ Add Material")
+        .children(model.materialForm.open ? "Close" : "+ Add material")
     ),
 
     renderNewMaterialForm(h, model),
@@ -526,33 +658,49 @@ export function renderMaterialsView(h: Html.H<AppMessage>, model: AppModel) {
         onUpdate: ({ value }) => AppMessage.UpdatedMaterialSearch({ value }),
       })
         .attr("type", "search")
-        .attr("placeholder", "Search name, store, or item code (e.g. PRL-06)")
+        .attr("placeholder", "Search name, store, or item code...")
         .class(
-          "min-h-10 min-w-52 flex-1 rounded-xl border border-border bg-surface px-3.5 text-sm"
+          "min-h-11 min-w-52 flex-1 rounded-xl border border-border bg-surface px-3.5 text-base"
         ),
       Button(h, {
         props: { disabled: false },
         onPress: AppMessage.ToggledLowStockFilter(),
       })
         .class(
-          `min-h-10 rounded-xl border px-3.5 text-xs font-semibold ${
+          `min-h-11 rounded-xl border px-3.5 text-xs font-semibold ${
             model.materialLowStockOnly
               ? "border-warning bg-warning/15 text-warning"
               : "border-border bg-surface hover:bg-muted"
           }`
         )
-        .children(model.materialLowStockOnly ? "Low Stock Only ✓" : "Low Stock")
+        .children(
+          model.materialLowStockOnly ? "Running low only ✓" : "Running low"
+        )
     ),
 
     filtered.length === 0
       ? h.div
           .class(
-            "rounded-2xl border border-dashed border-border bg-surface p-6 text-center text-sm text-muted-foreground"
+            "space-y-3 rounded-2xl border border-dashed border-border bg-surface p-6 text-center"
           )
           .children(
-            model.workspace.materials.length === 0
-              ? "No materials yet. Tap + Add Material to log your first chain, pearl, or clasp."
-              : "No materials match your search."
+            h.p
+              .class("text-sm text-muted-foreground")
+              .children(
+                model.workspace.materials.length === 0
+                  ? "No supplies yet. Add your first chain, pearl, or clasp to begin."
+                  : "No supplies match your search."
+              ),
+            model.workspace.materials.length === 0 && !model.materialForm.open
+              ? Button(h, {
+                  props: { disabled: model.busy },
+                  onPress: AppMessage.ToggledNewMaterialForm(),
+                })
+                  .class(
+                    "min-h-11 rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground"
+                  )
+                  .children("+ Add your first supply")
+              : null
           )
       : h.div
           .class("space-y-3")

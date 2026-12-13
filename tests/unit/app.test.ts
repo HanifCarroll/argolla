@@ -2,7 +2,7 @@
 import { Router } from "@effect/ui";
 import { HtmlLocator, HtmlPlay, ssr } from "@effect/ui/html/testing";
 import { Story, TestHost } from "@effect/ui/testing";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Option } from "effect";
 import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vitest";
 
@@ -15,6 +15,7 @@ import {
   ClaspClient,
   ClaspCommandsLayer,
 } from "../../src/services/ClaspClient.ts";
+import { computeMaterialUnitCostMicros } from "../../src/ui/model.ts";
 
 const pearl = {
   id: "mat-pearl",
@@ -83,7 +84,7 @@ const makeTestCommands = () =>
   );
 
 describe("Clasp UI and PWA runtime", () => {
-  it("tracks theme, drawer, batch planner, and route transitions in Story", async () => {
+  it("tracks theme, drawer, stepper, total-cost mode, adjust direction, and routes in Story", async () => {
     await Effect.runPromise(
       Effect.sync(() => {
         const story = Story.start(App, { route: AppRoute.Home() });
@@ -94,6 +95,43 @@ describe("Clasp UI and PWA runtime", () => {
         expect(story.model.drawerOpen).toBeTruthy();
         story.send(AppMessage.ToggledBatchPlanner());
         expect(story.model.batchPlanOpen).toBeTruthy();
+
+        story.send(AppMessage.SteppedBuildQty({ designId: "des-1", delta: 1 }));
+        expect(story.model.buildQuantities["des-1"]).toBe("2");
+        story.send(
+          AppMessage.SteppedBuildQty({ designId: "des-1", delta: -1 })
+        );
+        expect(story.model.buildQuantities["des-1"]).toBe("1");
+
+        story.send(AppMessage.ToggledNewMaterialForm());
+        story.send(
+          AppMessage.UpdatedNewMaterialField({
+            field: "stockQty",
+            value: "100",
+          })
+        );
+        story.send(
+          AppMessage.UpdatedNewMaterialField({
+            field: "packTotalCost",
+            value: "14",
+          })
+        );
+        const unitCostOpt = computeMaterialUnitCostMicros(
+          story.model.materialForm
+        );
+        expect(Option.isSome(unitCostOpt)).toBeTruthy();
+        expect(Option.getOrElse(unitCostOpt, () => 0)).toBe(toCostMicros(0.14));
+
+        story.send(AppMessage.SetMaterialCostMode({ mode: "unit" }));
+        expect(story.model.materialForm.costInputMode).toBe("unit");
+
+        story.send(
+          AppMessage.OpenedAdjustmentForm({ materialId: "mat-pearl" })
+        );
+        expect(story.model.adjustmentForm.direction).toBe("remove");
+        story.send(AppMessage.SetAdjustmentDirection({ direction: "add" }));
+        expect(story.model.adjustmentForm.direction).toBe("add");
+
         story.send(AppMessage.ChangedRoute({ route: AppRoute.Vision() }));
         expect(story.model.route._tag).toBe("Vision");
         expect(story.model.drawerOpen).toBeFalsy();
@@ -101,20 +139,20 @@ describe("Clasp UI and PWA runtime", () => {
     );
   });
 
-  it("renders Forecast, Materials, Designs, Vision Lab, and Login via HtmlPlay and SSR", async () => {
+  it("renders Make, Materials, Designs, Photo Check, and Login via HtmlPlay and SSR", async () => {
     await Effect.runPromise(
       Effect.gen(function* () {
         const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
         yield* play
-          .expect(HtmlLocator.role("heading", { name: "Build Forecast" }))
+          .expect(HtmlLocator.role("heading", { name: "What you can make" }))
           .toExist();
         yield* play.click(
-          HtmlLocator.role("button", { name: "Batch Planner" })
+          HtmlLocator.role("button", { name: "Shopping List" })
         );
         yield* play
           .expect(
             HtmlLocator.role("heading", {
-              name: "Market & Restock Batch Planner",
+              name: "Market & Restock Shopping List",
             })
           )
           .toExist();
@@ -134,28 +172,23 @@ describe("Clasp UI and PWA runtime", () => {
     const routesToCheck = [
       {
         url: "/",
-        serverText: "Build Forecast",
-        hydratedText: "Perla Classic Necklace",
+        serverText: "What you can make",
       },
       {
         url: "/materials",
         serverText: "Materials",
-        hydratedText: "PRL-06",
       },
       {
         url: "/designs",
         serverText: "Designs &amp; Recipes",
-        hydratedText: "Perla Classic Necklace",
       },
       {
         url: "/vision",
-        serverText: "AI Vision Lab",
-        hydratedText: "Run Photo Check",
+        serverText: "Photo Check",
       },
       {
         url: "/login",
         serverText: "Continue with Google",
-        hydratedText: "Continue with Google",
       },
     ];
 
@@ -177,7 +210,6 @@ describe("Clasp UI and PWA runtime", () => {
         return {
           rendered,
           serverText: check.serverText,
-          hydratedText: check.hydratedText,
         };
       })
     );

@@ -116,7 +116,7 @@ jobs:
           VISION_MODEL: ${{ vars.VISION_MODEL }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: bunx alchemy deploy --stage staging --no-input
+        run: bunx alchemy deploy --stage staging --yes --no-input
 
   deploy-production:
     needs: [gate-fast, gate-full]
@@ -148,7 +148,7 @@ jobs:
           VISION_MODEL: ${{ vars.VISION_MODEL }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: bunx alchemy deploy --stage production --no-input
+        run: bunx alchemy deploy --stage production --yes --no-input
       - env:
           SITE_ORIGIN: ${{ vars.SITE_ORIGIN }}
         run: bun run verify:deploy -- "$SITE_ORIGIN"

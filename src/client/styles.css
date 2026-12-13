@@ -5,14 +5,14 @@
   --color-surface: oklch(1 0.002 80);
   --color-foreground: oklch(0.2 0.02 45);
   --color-muted: oklch(0.945 0.012 72);
-  --color-muted-foreground: oklch(0.47 0.025 48);
+  --color-muted-foreground: oklch(0.45 0.025 48);
   --color-border: oklch(0.88 0.018 68);
   --color-primary: oklch(0.45 0.095 45);
   --color-primary-foreground: oklch(0.99 0.004 80);
   --color-accent: oklch(0.92 0.032 68);
-  --color-success: oklch(0.46 0.115 155);
-  --color-warning: oklch(0.58 0.145 62);
-  --color-danger: oklch(0.53 0.185 27);
+  --color-success: oklch(0.44 0.12 155);
+  --color-warning: oklch(0.56 0.145 62);
+  --color-danger: oklch(0.52 0.185 27);
 }
 
 :root[data-theme="dark"] {
@@ -20,7 +20,7 @@
   --color-surface: oklch(0.21 0.016 45);
   --color-foreground: oklch(0.95 0.01 75);
   --color-muted: oklch(0.26 0.016 45);
-  --color-muted-foreground: oklch(0.72 0.02 65);
+  --color-muted-foreground: oklch(0.74 0.02 65);
   --color-border: oklch(0.32 0.018 45);
   --color-primary: oklch(0.73 0.1 55);
   --color-primary-foreground: oklch(0.16 0.015 45);
@@ -36,6 +36,12 @@
     color: var(--color-foreground);
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
     -webkit-tap-highlight-color: transparent;
+  }
+
+  input,
+  select,
+  textarea {
+    font-size: 16px;
   }
 
   .tabular-nums {

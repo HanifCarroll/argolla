@@ -1,6 +1,7 @@
 import type { Html } from "@effect/ui/html";
 
 import { AppRoute } from "../routes.ts";
+import { makeGoogleGIcon } from "./icons.ts";
 import type { AppMessage, AppModel } from "./model.ts";
 
 export function renderLoginView(h: Html.H<AppMessage>, model: AppModel) {
@@ -12,20 +13,20 @@ export function renderLoginView(h: Html.H<AppMessage>, model: AppModel) {
     )
     .children(
       h.div
-        .class("mb-5 flex items-center gap-3")
+        .class("mb-5 flex items-center gap-3.5")
         .children(
           h.div
             .class(
-              "flex h-11 w-11 items-center justify-center rounded-xl bg-primary text-lg font-bold text-primary-foreground"
+              "flex h-12 w-12 items-center justify-center rounded-2xl bg-primary text-xl font-bold text-primary-foreground"
             )
             .children("C"),
           h.div.children(
             h.h1
               .class("text-xl font-semibold tracking-tight")
-              .children("Clasp"),
+              .children("Welcome to Clasp"),
             h.p
-              .class("text-xs text-muted-foreground")
-              .children("Accessories studio inventory & costing")
+              .class("text-sm text-muted-foreground")
+              .children("Your jewelry supplies, costs & piece counts")
           )
         ),
 
@@ -39,9 +40,9 @@ export function renderLoginView(h: Html.H<AppMessage>, model: AppModel) {
               h.a
                 .attr("href", AppRoute.Home.href())
                 .class(
-                  "flex min-h-11 w-full items-center justify-center rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-primary-foreground transition hover:opacity-95"
+                  "flex min-h-12 w-full items-center justify-center rounded-xl bg-primary px-4 py-3 text-base font-semibold text-primary-foreground transition hover:opacity-95"
                 )
-                .children("Open Forecast Dashboard")
+                .children("Open My Shop")
             )
         : h.div
             .class("space-y-4")
@@ -49,18 +50,21 @@ export function renderLoginView(h: Html.H<AppMessage>, model: AppModel) {
               h.p
                 .class("text-sm leading-relaxed text-muted-foreground")
                 .children(
-                  "Sign in with an approved Google account to track raw materials, update supplier costs, log finished builds, and run AI photo checks."
+                  "Keep track of your chains, pearls, store item codes, and how many pieces you can make right now."
                 ),
               h.a
                 .attr("href", "/auth/google")
                 .class(
-                  "flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 py-3 text-sm font-semibold text-primary-foreground shadow-sm transition hover:opacity-95"
+                  "flex min-h-12 w-full items-center justify-center gap-3 rounded-xl border border-border bg-background px-4 py-3 text-base font-semibold text-foreground shadow-xs transition hover:bg-muted"
                 )
-                .children("Continue with Google"),
+                .children(
+                  makeGoogleGIcon(h, "h-5 w-5 shrink-0"),
+                  h.span.children("Continue with Google")
+                ),
               h.p
                 .class("text-center text-xs text-muted-foreground")
                 .children(
-                  "Private shop workspace. Sessions stay signed in for 1 year with regular use."
+                  "Private shop space. You stay signed in on this phone."
                 )
             )
     );

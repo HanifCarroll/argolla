@@ -44,6 +44,12 @@ import {
 } from "./services/ClaspClient.ts";
 import { renderDashboardView } from "./ui/DashboardView.ts";
 import { renderDesignsView } from "./ui/DesignsView.ts";
+import {
+  makeCameraIcon,
+  makeDesignsIcon,
+  makeHomeIcon,
+  makeMaterialsIcon,
+} from "./ui/icons.ts";
 import { renderLoginView } from "./ui/LoginView.ts";
 import { renderMaterialsView } from "./ui/MaterialsView.ts";
 import {
@@ -55,10 +61,10 @@ import {
   EMPTY_PURCHASE_FORM,
   EMPTY_RECIPE_EDITOR,
   EMPTY_VISION_LAB,
+  computeMaterialUnitCostMicros,
   formatInputQty,
   parseNonNegativeDecimal,
   parsePositiveDecimal,
-  parseSignedDecimal,
   toCostMicrosChecked,
   toNonNegQtyMillisChecked,
   toQtyMillisChecked,
@@ -162,17 +168,18 @@ const mapVisionEstimate = (res: VisionEstimateCommandResult): AppMessage =>
 
 const routeTitle = (route: AppRoute): string =>
   AppRoute.match(route, {
-    Home: () => "Forecast — Clasp",
+    Home: () => "What to Make — Clasp",
     Materials: () => "Materials — Clasp",
     Designs: () => "Designs & Recipes — Clasp",
-    Vision: () => "AI Vision Lab — Clasp",
+    Vision: () => "Photo Check — Clasp",
     Login: () => "Sign In — Clasp",
     NotFound: () => "Page Not Found — Clasp",
   });
 
 const navItems = (route: AppRoute) => [
   {
-    label: "Forecast",
+    key: "home" as const,
+    label: "Make",
     href: AppRoute.Home.href(),
     active: AppRoute.match(route, {
       Home: () => true,
@@ -184,6 +191,7 @@ const navItems = (route: AppRoute) => [
     }),
   },
   {
+    key: "materials" as const,
     label: "Materials",
     href: AppRoute.Materials.href(),
     active: AppRoute.match(route, {
@@ -196,6 +204,7 @@ const navItems = (route: AppRoute) => [
     }),
   },
   {
+    key: "designs" as const,
     label: "Designs",
     href: AppRoute.Designs.href(),
     active: AppRoute.match(route, {
@@ -208,7 +217,8 @@ const navItems = (route: AppRoute) => [
     }),
   },
   {
-    label: "Vision Lab",
+    key: "vision" as const,
+    label: "Photo Check",
     href: AppRoute.Vision.href(),
     active: AppRoute.match(route, {
       Home: () => false,
@@ -220,6 +230,18 @@ const navItems = (route: AppRoute) => [
     }),
   },
 ];
+
+const NAV_ICON_RENDERERS = {
+  home: makeHomeIcon,
+  materials: makeMaterialsIcon,
+  designs: makeDesignsIcon,
+  vision: makeCameraIcon,
+} as const;
+
+const renderNavIcon = (
+  h: Html.H<AppMessage>,
+  key: keyof typeof NAV_ICON_RENDERERS
+) => NAV_ICON_RENDERERS[key](h, "h-5 w-5");
 
 const parseMaterialCategory = (value: string): MaterialCategory =>
   (MATERIAL_CATEGORIES as ReadonlyArray<string>).includes(value)
@@ -305,7 +327,7 @@ export const App = Html.component({
         : $.evolve({
             loading: false,
             statusBanner: Option.match(error, {
-              onNone: () => failBanner("Failed to load workspace."),
+              onNone: () => failBanner("Could not load your shop data."),
               onSome: failBanner,
             }),
           }),
@@ -314,6 +336,25 @@ export const App = Html.component({
       $.evolve({
         buildQuantities: { ...$.model.buildQuantities, [designId]: value },
       }),
+
+    SteppedBuildQty: ($, { designId, delta }) => {
+      const forecast = $.model.workspace.forecasts.find(
+        (f) => f.designId === designId
+      );
+      const maxAllowed = forecast ? Math.max(1, forecast.canBuild) : 999;
+      const currentRaw = Number($.model.buildQuantities[designId] ?? "1");
+      const current =
+        Number.isFinite(currentRaw) && currentRaw >= 1
+          ? Math.floor(currentRaw)
+          : 1;
+      const next = Math.min(maxAllowed, Math.max(1, current + delta));
+      return $.evolve({
+        buildQuantities: {
+          ...$.model.buildQuantities,
+          [designId]: String(next),
+        },
+      });
+    },
 
     RequestedLogBuild: ($, { designId, quantityBuilt }) =>
       $.model.busy
@@ -353,7 +394,7 @@ export const App = Html.component({
       if (targets.length === 0) {
         return $.evolve({
           statusBanner: failBanner(
-            "Enter at least 1 unit for a Design in the Batch Planner."
+            "Enter at least 1 piece above to see your shopping list."
           ),
         });
       }
@@ -370,7 +411,7 @@ export const App = Html.component({
         : $.evolve({
             busy: false,
             statusBanner: Option.match(error, {
-              onNone: () => failBanner("Failed to compute batch plan."),
+              onNone: () => failBanner("Could not create the shopping list."),
               onSome: failBanner,
             }),
           }),
@@ -389,6 +430,11 @@ export const App = Html.component({
         },
       }),
 
+    SetMaterialCostMode: ($, { mode }) =>
+      $.evolve({
+        materialForm: { ...$.model.materialForm, costInputMode: mode },
+      }),
+
     UpdatedNewMaterialField: ($, { field, value }) => {
       const prev = $.model.materialForm;
       let next = prev;
@@ -404,6 +450,8 @@ export const App = Html.component({
       else if (field === "stockQty") next = { ...prev, stockQty: value };
       else if (field === "lowStockThreshold")
         next = { ...prev, lowStockThreshold: value };
+      else if (field === "packTotalCost")
+        next = { ...prev, packTotalCost: value };
       else if (field === "unitCost") next = { ...prev, unitCost: value };
       else if (field === "notes") next = { ...prev, notes: value };
       return $.evolve({ materialForm: next });
@@ -411,25 +459,34 @@ export const App = Html.component({
 
     SubmittedNewMaterial: ($) => {
       const f = $.model.materialForm;
-      const stockOpt = toNonNegQtyMillisChecked(f.stockQty);
-      const thresholdOpt = toNonNegQtyMillisChecked(f.lowStockThreshold);
-      const costOpt = toCostMicrosChecked(f.unitCost);
-
       if (f.name.trim().length === 0 || f.supplierName.trim().length === 0) {
         return $.evolve({
           statusBanner: failBanner(
-            "Material name and preferred supplier are required."
+            "Enter what the supply is and where you buy it."
           ),
         });
       }
-      if (
-        Option.isNone(stockOpt) ||
-        Option.isNone(thresholdOpt) ||
-        Option.isNone(costOpt)
-      ) {
+
+      const rawStock = f.stockQty.trim() === "" ? "0" : f.stockQty;
+      const rawThreshold =
+        f.lowStockThreshold.trim() === "" ? "0" : f.lowStockThreshold;
+      const stockOpt = toNonNegQtyMillisChecked(rawStock);
+      const thresholdOpt = toNonNegQtyMillisChecked(rawThreshold);
+      const costOpt = computeMaterialUnitCostMicros(f);
+
+      if (Option.isNone(stockOpt) || Option.isNone(thresholdOpt)) {
         return $.evolve({
           statusBanner: failBanner(
-            "Opening stock, threshold, and unit cost must be non-negative numbers."
+            "Stock count and low-stock reminder must be 0 or higher."
+          ),
+        });
+      }
+      if (Option.isNone(costOpt)) {
+        return $.evolve({
+          statusBanner: failBanner(
+            f.costInputMode === "total"
+              ? "Enter how much you have right now so Clasp can figure out the cost per unit."
+              : "Enter a valid price (0 or higher)."
           ),
         });
       }
@@ -480,7 +537,7 @@ export const App = Html.component({
       if (Option.isNone(qtyOpt) || Option.isNone(costOpt)) {
         return $.evolve({
           statusBanner: failBanner(
-            "Enter a positive purchase quantity and valid total paid."
+            "Enter how many you bought and the total you paid."
           ),
         });
       }
@@ -504,10 +561,15 @@ export const App = Html.component({
     ClosedAdjustmentForm: ($) =>
       $.evolve({ adjustmentForm: EMPTY_ADJUSTMENT_FORM }),
 
+    SetAdjustmentDirection: ($, { direction }) =>
+      $.evolve({
+        adjustmentForm: { ...$.model.adjustmentForm, direction },
+      }),
+
     UpdatedAdjustmentField: ($, { field, value }) => {
       const prev = $.model.adjustmentForm;
       let next = prev;
-      if (field === "deltaQty") next = { ...prev, deltaQty: value };
+      if (field === "amount") next = { ...prev, amount: value };
       else if (field === "notes") next = { ...prev, notes: value };
       return $.evolve({ adjustmentForm: next });
     },
@@ -515,19 +577,19 @@ export const App = Html.component({
     SubmittedAdjustment: ($) => {
       const f = $.model.adjustmentForm;
       if (!f.materialId) return $.model;
-      const deltaOpt = parseSignedDecimal(f.deltaQty);
-      if (Option.isNone(deltaOpt) || f.notes.trim().length === 0) {
+      const amountOpt = parsePositiveDecimal(f.amount);
+      if (Option.isNone(amountOpt)) {
         return $.evolve({
-          statusBanner: failBanner(
-            "Enter a non-zero quantity change and a short reason."
-          ),
+          statusBanner: failBanner("Enter how much to add or remove."),
         });
       }
+      const signedDelta =
+        f.direction === "remove" ? -amountOpt.value : amountOpt.value;
       return $.evolve({ busy: true, statusBanner: Option.none() }).run(
         RecordAdjustmentCommand.make({
           materialId: f.materialId,
-          deltaQtyMillis: toQtyMillis(deltaOpt.value),
-          notes: f.notes.trim(),
+          deltaQtyMillis: toQtyMillis(signedDelta),
+          notes: f.notes.trim() || "Counted by hand",
         }).pipe(Command.map((res) => mapMutation(res)))
       );
     },
@@ -561,7 +623,7 @@ export const App = Html.component({
         : $.evolve({
             busy: false,
             statusBanner: Option.match(error, {
-              onNone: () => failBanner("Failed to load material history."),
+              onNone: () => failBanner("Could not load history right now."),
               onSome: failBanner,
             }),
           }),
@@ -590,7 +652,7 @@ export const App = Html.component({
       const f = $.model.designForm;
       if (f.name.trim().length === 0) {
         return $.evolve({
-          statusBanner: failBanner("Design name is required."),
+          statusBanner: failBanner("Enter a name for this piece."),
         });
       }
       const retailStr = f.retailPrice.trim();
@@ -600,7 +662,7 @@ export const App = Html.component({
         if (Option.isNone(retailOpt)) {
           return $.evolve({
             statusBanner: failBanner(
-              "Retail price must be a non-negative number."
+              "Sell price must be a valid number (or leave it blank)."
             ),
           });
         }
@@ -657,13 +719,13 @@ export const App = Html.component({
       const qtyOpt = parsePositiveDecimal(ed.addQty);
       if (Option.isNone(qtyOpt)) {
         return $.evolve({
-          statusBanner: failBanner("Recipe quantity must be greater than 0."),
+          statusBanner: failBanner("Enter an amount greater than 0."),
         });
       }
       if (ed.lines.some((l) => l.materialId === matId)) {
         return $.evolve({
           statusBanner: failBanner(
-            "That Material is already in the Recipe. Edit its quantity above."
+            "That supply is already listed above. Change its number right there."
           ),
         });
       }
@@ -711,7 +773,7 @@ export const App = Html.component({
         if (Option.isNone(qtyOpt)) {
           return $.evolve({
             statusBanner: failBanner(
-              "Every Recipe line must have a quantity greater than 0."
+              "Every supply in the recipe needs a number above 0."
             ),
           });
         }
@@ -757,7 +819,7 @@ export const App = Html.component({
 
     RejectedVisionPhoto: ($, { reason }) =>
       $.evolve({
-        statusBanner: failBanner(`Photo rejected (${reason}).`),
+        statusBanner: failBanner(`Please pick an image file (${reason}).`),
       }),
 
     CompletedPreparePhoto: (
@@ -775,7 +837,7 @@ export const App = Html.component({
           })
         : $.evolve({
             statusBanner: Option.match(error, {
-              onNone: () => failBanner("Could not load image."),
+              onNone: () => failBanner("Could not load that photo."),
               onSome: failBanner,
             }),
           }),
@@ -784,7 +846,7 @@ export const App = Html.component({
       const lab = $.model.visionLab;
       if (!lab.photoDataUrl || !lab.photoMimeType) {
         return $.evolve({
-          statusBanner: failBanner("Choose or snap a photo first."),
+          statusBanner: failBanner("Take or pick a photo first."),
         });
       }
       return $.evolve({
@@ -805,7 +867,8 @@ export const App = Html.component({
         return $.evolve({
           visionLab: { ...lab, estimating: false },
           statusBanner: Option.match(error, {
-            onNone: () => failBanner("AI Vision check failed."),
+            onNone: () =>
+              failBanner("Could not read that photo. Try brighter lighting."),
             onSome: failBanner,
           }),
         });
@@ -853,7 +916,7 @@ export const App = Html.component({
                 estimatedQtyMillis: 0,
                 actualQtyInput: formatInputQty(r.qtyPerUnitMillis),
                 confidence: 0,
-                reasoning: "Not detected by vision model",
+                reasoning: "Not spotted in the photo",
               });
             }
           }
@@ -869,7 +932,9 @@ export const App = Html.component({
           estimateNotes: estimate.notes,
           lines: draftLines,
         },
-        statusBanner: okBanner("Vision check complete. Review actuals below."),
+        statusBanner: okBanner(
+          "Photo checked! Enter your real counts below to see how accurate AI was."
+        ),
       });
     },
 
@@ -890,7 +955,7 @@ export const App = Html.component({
       );
       const designName =
         selectedDesign?.design.name ??
-        (lab.customDesignName.trim() || "Untitled Prototype");
+        (lab.customDesignName.trim() || "New Piece");
 
       const lines = lab.lines.map((line) => {
         const parsed = parseNonNegativeDecimal(line.actualQtyInput);
@@ -909,7 +974,7 @@ export const App = Html.component({
 
       if (lines.length === 0) {
         return $.evolve({
-          statusBanner: failBanner("Run a Vision Check before saving."),
+          statusBanner: failBanner("Check a photo first before saving."),
         });
       }
 
@@ -946,14 +1011,14 @@ export const App = Html.component({
           lines.push({
             materialId: l.materialId,
             qtyPerUnitMillis: qtyMillis,
-            notes: "Applied from Vision Check",
+            notes: "Applied from Photo Check",
           });
         }
       }
       if (lines.length === 0) {
         return $.evolve({
           statusBanner: failBanner(
-            "No catalog-matched lines with positive quantities to apply."
+            "Match at least one supply with an amount above 0."
           ),
         });
       }
@@ -1022,7 +1087,7 @@ export const App = Html.component({
     });
 
     return h.div
-      .class("min-h-screen bg-background pb-24 text-foreground sm:pb-10")
+      .class("min-h-screen bg-background pb-28 text-foreground sm:pb-12")
       .children(
         h.header
           .class(
@@ -1058,9 +1123,9 @@ export const App = Html.component({
                               .trigger(
                                 h.button
                                   .attr("type", "button")
-                                  .attr("aria-label", "Open navigation")
+                                  .attr("aria-label", "Open menu")
                                   .class(
-                                    "min-h-9 rounded-lg border border-border px-2.5 py-1.5 text-xs font-semibold hover:bg-muted"
+                                    "min-h-10 rounded-xl border border-border px-3 py-1.5 text-xs font-semibold hover:bg-muted"
                                   )
                               )
                               .children("Menu"),
@@ -1076,7 +1141,7 @@ export const App = Html.component({
                                   drawer
                                     .popup(
                                       h.div.class(
-                                        "flex h-full w-64 flex-col gap-3 border-r border-border bg-surface p-5 shadow-xl"
+                                        "flex h-full w-72 flex-col gap-4 border-r border-border bg-surface p-5 shadow-xl"
                                       )
                                     )
                                     .children(
@@ -1087,18 +1152,18 @@ export const App = Html.component({
                                         .children(
                                           drawer
                                             .title(
-                                              h.h2.class("text-sm font-bold")
+                                              h.h2.class("text-base font-bold")
                                             )
-                                            .children("Clasp Studio"),
+                                            .children("Clasp Shop"),
                                           drawer
                                             .close(
                                               h.button
                                                 .attr("type", "button")
                                                 .class(
-                                                  "rounded-md px-2 py-1 text-xs text-muted-foreground hover:text-foreground"
+                                                  "min-h-9 rounded-lg px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
                                                 )
                                             )
-                                            .children("Close")
+                                            .children("Done")
                                         ),
                                       h.nav
                                         .attr("aria-label", "Drawer navigation")
@@ -1108,19 +1173,38 @@ export const App = Html.component({
                                             h.a
                                               .attr("href", item.href)
                                               .class(
-                                                `rounded-xl px-3 py-2.5 text-sm font-medium ${
+                                                `flex items-center gap-3 rounded-xl px-3.5 py-3 text-sm font-semibold ${
                                                   item.active
                                                     ? "bg-primary text-primary-foreground"
                                                     : "hover:bg-muted"
                                                 }`
                                               )
-                                              .children(item.label)
+                                              .children(
+                                                renderNavIcon(h, item.key),
+                                                h.span.children(item.label)
+                                              )
                                           )
+                                        ),
+                                      h.div
+                                        .class(
+                                          "rounded-xl border border-border bg-muted/50 p-3.5 text-xs leading-relaxed text-muted-foreground"
+                                        )
+                                        .children(
+                                          h.p
+                                            .class(
+                                              "font-semibold text-foreground"
+                                            )
+                                            .children("Add to your phone"),
+                                          h.p
+                                            .class("mt-1")
+                                            .children(
+                                              "In Chrome, tap the ⋮ menu in the top corner and tap Add to Home screen."
+                                            )
                                         ),
                                       model.workspace.user
                                         ? h.div
                                             .class(
-                                              "mt-auto space-y-2 border-t border-border pt-3"
+                                              "mt-auto space-y-2.5 border-t border-border pt-3"
                                             )
                                             .children(
                                               h.p
@@ -1128,7 +1212,7 @@ export const App = Html.component({
                                                   "truncate text-xs text-muted-foreground"
                                                 )
                                                 .children(
-                                                  model.workspace.user.email
+                                                  `Signed in as ${model.workspace.user.email}`
                                                 ),
                                               Button(h, {
                                                 props: { disabled: model.busy },
@@ -1136,7 +1220,7 @@ export const App = Html.component({
                                                   AppMessage.RequestedSignOut(),
                                               })
                                                 .class(
-                                                  "min-h-9 w-full rounded-xl border border-border px-3 text-xs font-semibold hover:bg-muted"
+                                                  "min-h-10 w-full rounded-xl border border-border px-3 text-xs font-semibold hover:bg-muted"
                                                 )
                                                 .children("Sign Out")
                                             )
@@ -1155,10 +1239,10 @@ export const App = Html.component({
                     .children(
                       h.span
                         .class(
-                          "flex h-7 w-7 items-center justify-center rounded-lg bg-primary text-xs font-bold text-primary-foreground"
+                          "flex h-8 w-8 items-center justify-center rounded-xl bg-primary text-sm font-bold text-primary-foreground"
                         )
                         .children("C"),
-                      h.span.children("Clasp")
+                      h.span.class("text-base").children("Clasp")
                     ),
 
                   isLogin
@@ -1188,7 +1272,7 @@ export const App = Html.component({
                                             element: h.a
                                               .attr("href", href)
                                               .class(
-                                                `rounded-lg px-3 py-1.5 text-sm font-medium transition ${
+                                                `rounded-xl px-3.5 py-2 text-sm font-medium transition ${
                                                   active
                                                     ? "bg-accent font-semibold text-foreground"
                                                     : "text-muted-foreground hover:bg-muted hover:text-foreground"
@@ -1243,7 +1327,7 @@ export const App = Html.component({
                         onPress: AppMessage.RequestedSignOut(),
                       })
                         .class(
-                          "hidden min-h-9 rounded-lg border border-border px-2.5 text-xs font-medium hover:bg-muted sm:inline-flex sm:items-center"
+                          "hidden min-h-9 rounded-xl border border-border px-3 text-xs font-medium hover:bg-muted sm:inline-flex sm:items-center"
                         )
                         .children("Sign Out")
                     : null
@@ -1252,14 +1336,14 @@ export const App = Html.component({
           ),
 
         h.main
-          .class("mx-auto max-w-4xl space-y-5 px-4 py-5 sm:px-6 sm:py-7")
+          .class("mx-auto max-w-4xl space-y-6 px-4 py-5 sm:px-6 sm:py-7")
           .children(
             Option.match(model.statusBanner, {
               onNone: () => null,
               onSome: (banner) =>
                 h.div
                   .class(
-                    `flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-xs font-medium ${
+                    `flex items-center justify-between gap-3 rounded-2xl border px-4 py-3.5 text-sm font-medium ${
                       banner.tone === "error"
                         ? "border-danger/40 bg-danger/10 text-danger"
                         : "border-success/40 bg-success/10 text-success"
@@ -1272,9 +1356,9 @@ export const App = Html.component({
                       onPress: AppMessage.DismissedBanner(),
                     })
                       .class(
-                        "rounded-md px-2 py-0.5 text-xs font-semibold hover:bg-black/5"
+                        "min-h-8 shrink-0 rounded-lg px-2.5 py-1 text-xs font-semibold hover:bg-black/5"
                       )
-                      .children("Dismiss")
+                      .children("OK")
                   ),
             }),
 
@@ -1297,13 +1381,13 @@ export const App = Html.component({
                       .children("Page not found"),
                     h.p
                       .class("text-sm text-muted-foreground")
-                      .children("The requested page does not exist."),
+                      .children("That page does not exist."),
                     h.a
                       .attr("href", AppRoute.Home.href())
                       .class(
-                        "inline-flex min-h-10 items-center rounded-xl bg-primary px-4 text-xs font-semibold text-primary-foreground"
+                        "inline-flex min-h-11 items-center rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground"
                       )
-                      .children("Back to Forecast")
+                      .children("Back to Make")
                   ),
             })
           ),
@@ -1313,20 +1397,23 @@ export const App = Html.component({
           : h.nav
               .attr("aria-label", "Mobile navigation")
               .class(
-                "fixed inset-x-0 bottom-0 z-20 grid grid-cols-4 border-t border-border bg-surface/95 px-2 py-1.5 backdrop-blur-sm sm:hidden"
+                "fixed inset-x-0 bottom-0 z-20 grid grid-cols-4 border-t border-border bg-surface/95 px-2 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] backdrop-blur-sm sm:hidden"
               )
               .children(
                 ...items.map((item) =>
                   h.a
                     .attr("href", item.href)
                     .class(
-                      `flex min-h-11 flex-col items-center justify-center rounded-xl text-[11px] font-semibold ${
+                      `flex min-h-14 flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-[11px] font-semibold transition ${
                         item.active
                           ? "bg-accent text-primary"
-                          : "text-muted-foreground"
+                          : "text-muted-foreground hover:text-foreground"
                       }`
                     )
-                    .children(item.label)
+                    .children(
+                      renderNavIcon(h, item.key),
+                      h.span.class("leading-tight").children(item.label)
+                    )
                 )
               )
       );

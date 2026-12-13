@@ -10,7 +10,6 @@ import {
   StockMovementSchema,
   VisionEstimateResultSchema,
   VisionProviderSchema,
-  type MaterialUnit,
   toCostMicros,
   toQtyMillis,
 } from "../domain/types.ts";
@@ -26,6 +25,8 @@ export const MaterialFormStateSchema = Schema.Struct({
   unit: MaterialUnitSchema,
   stockQty: Schema.String,
   lowStockThreshold: Schema.String,
+  costInputMode: Schema.Literals(["total", "unit"]),
+  packTotalCost: Schema.String,
   unitCost: Schema.String,
   notes: Schema.String,
 });
@@ -42,7 +43,8 @@ export type PurchaseFormState = typeof PurchaseFormStateSchema.Type;
 
 export const AdjustmentFormStateSchema = Schema.Struct({
   materialId: Schema.NullOr(Schema.String),
-  deltaQty: Schema.String,
+  direction: Schema.Literals(["add", "remove"]),
+  amount: Schema.String,
   notes: Schema.String,
 });
 export type AdjustmentFormState = typeof AdjustmentFormStateSchema.Type;
@@ -148,6 +150,7 @@ export const AppMessage = UiSchema.TaggedEnum({
   },
 
   UpdatedBuildQty: { designId: Schema.String, value: Schema.String },
+  SteppedBuildQty: { designId: Schema.String, delta: Schema.Finite },
   RequestedLogBuild: { designId: Schema.String, quantityBuilt: Schema.Finite },
   RequestedVoidBuild: { buildId: Schema.String },
   ToggledBatchPlanner: {},
@@ -162,6 +165,7 @@ export const AppMessage = UiSchema.TaggedEnum({
   UpdatedMaterialSearch: { value: Schema.String },
   ToggledLowStockFilter: {},
   ToggledNewMaterialForm: {},
+  SetMaterialCostMode: { mode: Schema.Literals(["total", "unit"]) },
   UpdatedNewMaterialField: { field: Schema.String, value: Schema.String },
   SubmittedNewMaterial: {},
 
@@ -175,6 +179,7 @@ export const AppMessage = UiSchema.TaggedEnum({
 
   OpenedAdjustmentForm: { materialId: Schema.String },
   ClosedAdjustmentForm: {},
+  SetAdjustmentDirection: { direction: Schema.Literals(["add", "remove"]) },
   UpdatedAdjustmentField: { field: Schema.String, value: Schema.String },
   SubmittedAdjustment: {},
 
@@ -239,9 +244,11 @@ export const EMPTY_MATERIAL_FORM: MaterialFormState = {
   supplierName: "",
   supplierCode: "",
   unit: "pcs",
-  stockQty: "0",
+  stockQty: "",
   lowStockThreshold: "10",
-  unitCost: "0.00",
+  costInputMode: "total",
+  packTotalCost: "",
+  unitCost: "",
   notes: "",
 };
 
@@ -255,7 +262,8 @@ export const EMPTY_PURCHASE_FORM: PurchaseFormState = {
 
 export const EMPTY_ADJUSTMENT_FORM: AdjustmentFormState = {
   materialId: null,
-  deltaQty: "",
+  direction: "remove",
+  amount: "",
   notes: "",
 };
 
@@ -317,6 +325,24 @@ export const toNonNegQtyMillisChecked = (raw: string): Option.Option<number> =>
 export const toCostMicrosChecked = (raw: string): Option.Option<number> =>
   Option.map(parseNonNegativeDecimal(raw), toCostMicros);
 
+export const computeMaterialUnitCostMicros = (
+  form: MaterialFormState
+): Option.Option<number> => {
+  if (form.costInputMode === "unit") {
+    const raw = form.unitCost.trim();
+    if (raw === "") return Option.some(0);
+    return toCostMicrosChecked(raw);
+  }
+  const rawTotal = form.packTotalCost.trim();
+  if (rawTotal === "") return Option.some(0);
+  const totalOpt = parseNonNegativeDecimal(rawTotal);
+  if (Option.isNone(totalOpt)) return Option.none();
+  if (totalOpt.value === 0) return Option.some(0);
+  const qtyOpt = parsePositiveDecimal(form.stockQty);
+  if (Option.isNone(qtyOpt)) return Option.none();
+  return Option.some(toCostMicros(totalOpt.value / qtyOpt.value));
+};
+
 export const formatInputQty = (millis: number): string => {
   const value = millis / 1000;
   return Number.isInteger(value)
@@ -338,5 +364,3 @@ export const computeDraftRecipeCostMicros = (
   }
   return total;
 };
-
-export const formatUnitLabel = (unit: MaterialUnit): string => unit;
