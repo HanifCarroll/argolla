@@ -53,6 +53,7 @@ export default Alchemy.Stack(
           "!/manifest.webmanifest",
           "!/sw.js",
           "!/icons/*",
+          "!/favicon.ico",
         ],
       },
       workersDev: { enabled: !isProduction, previewsEnabled: false },
