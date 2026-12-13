@@ -15,7 +15,7 @@ import { Auth } from "../../src/services/Auth.ts";
 import { Db } from "../../src/services/Db.ts";
 import { VisionEstimator } from "../../src/services/VisionEstimator.ts";
 
-const ORIGIN = "https://clasp.hanifcarroll.com";
+const ORIGIN = "https://argolla.hanifcarroll.com";
 
 const runMigrations = async (db: D1Database): Promise<void> => {
   const dir = path.resolve(process.cwd(), "migrations");
@@ -42,7 +42,7 @@ describe("Clasp D1 persistence and end-to-end HTTP workflows via Miniflare", () 
       workers: [
         {
           config: {
-            name: "clasp-d1-test",
+            name: "argolla-d1-test",
             compatibilityDate: "2026-08-25",
             manifest: {
               mainModule: "index.js",
@@ -55,7 +55,7 @@ describe("Clasp D1 persistence and end-to-end HTTP workflows via Miniflare", () 
               },
             },
             env: {
-              DB: { type: "d1", id: "clasp-test-db" },
+              DB: { type: "d1", id: "argolla-test-db" },
             },
           },
         },

@@ -19,15 +19,15 @@ import { computeMaterialUnitCostMicros } from "../../src/ui/model.ts";
 
 const pearl = {
   id: "mat-pearl",
-  name: "6mm Freshwater Pearl",
+  name: "Perla de río 6 mm",
   category: "pearl" as const,
-  supplierName: "Once Beads",
+  supplierName: "Once Perlas",
   supplierCode: "PRL-06",
   unit: "pcs" as const,
   stockQtyMillis: toQtyMillis(84),
   lowStockThresholdMillis: toQtyMillis(20),
-  currentUnitCostMicros: toCostMicros(0.14),
-  currency: "USD",
+  currentUnitCostMicros: toCostMicros(150),
+  currency: "ARS",
   notes: "",
   createdAt: "2026-12-13T00:00:00.000Z",
   updatedAt: "2026-12-13T00:00:00.000Z",
@@ -36,15 +36,15 @@ const pearl = {
 
 const sampleForecast = {
   designId: "des-1",
-  designName: "Perla Classic Necklace",
-  sku: "NCK-PRL-01",
+  designName: "Collar Perla Clásico",
+  sku: "COL-PRL-01",
   category: "necklace" as const,
   recipeLineCount: 1,
   canBuild: 2,
-  unitCostMicros: toCostMicros(5.88),
-  retailPriceMicros: toCostMicros(38),
-  grossMarginPct: 84.5,
-  bottleneckMaterialNames: ["6mm Freshwater Pearl"],
+  unitCostMicros: toCostMicros(6300),
+  retailPriceMicros: toCostMicros(28_000),
+  grossMarginPct: 77.5,
+  bottleneckMaterialNames: ["Perla de río 6 mm"],
   lines: [],
 };
 
@@ -58,10 +58,10 @@ const makeTestCommands = () =>
           {
             design: {
               id: "des-1",
-              name: "Perla Classic Necklace",
-              sku: "NCK-PRL-01",
+              name: "Collar Perla Clásico",
+              sku: "COL-PRL-01",
               category: "necklace",
-              retailPriceMicros: toCostMicros(38),
+              retailPriceMicros: toCostMicros(28_000),
               notes: "",
               createdAt: "2026-12-13T00:00:00.000Z",
               updatedAt: "2026-12-13T00:00:00.000Z",
@@ -75,7 +75,7 @@ const makeTestCommands = () =>
                 notes: "",
               },
             ],
-            unitCostMicros: toCostMicros(5.88),
+            unitCostMicros: toCostMicros(6300),
             canBuild: 2,
           },
         ],
@@ -83,16 +83,14 @@ const makeTestCommands = () =>
     )
   );
 
-describe("Clasp UI and PWA runtime", () => {
-  it("tracks theme, drawer, stepper, total-cost mode, adjust direction, and routes in Story", async () => {
+describe("Argolla UI and PWA runtime", () => {
+  it("tracks theme, stepper, total-cost mode with Argentine comma, adjust direction, and routes in Story", async () => {
     await Effect.runPromise(
       Effect.sync(() => {
         const story = Story.start(App, { route: AppRoute.Home() });
         expect(story.model.darkMode).toBeFalsy();
         story.send(AppMessage.ToggledTheme({ darkMode: true }));
         expect(story.model.darkMode).toBeTruthy();
-        story.send(AppMessage.SetDrawerOpen({ open: true }));
-        expect(story.model.drawerOpen).toBeTruthy();
         story.send(AppMessage.ToggledBatchPlanner());
         expect(story.model.batchPlanOpen).toBeTruthy();
 
@@ -113,14 +111,16 @@ describe("Clasp UI and PWA runtime", () => {
         story.send(
           AppMessage.UpdatedNewMaterialField({
             field: "packTotalCost",
-            value: "14",
+            value: "15000,50",
           })
         );
         const unitCostOpt = computeMaterialUnitCostMicros(
           story.model.materialForm
         );
         expect(Option.isSome(unitCostOpt)).toBeTruthy();
-        expect(Option.getOrElse(unitCostOpt, () => 0)).toBe(toCostMicros(0.14));
+        expect(Option.getOrElse(unitCostOpt, () => 0)).toBe(
+          toCostMicros(150.005)
+        );
 
         story.send(AppMessage.SetMaterialCostMode({ mode: "unit" }));
         expect(story.model.materialForm.costInputMode).toBe("unit");
@@ -134,25 +134,24 @@ describe("Clasp UI and PWA runtime", () => {
 
         story.send(AppMessage.ChangedRoute({ route: AppRoute.Vision() }));
         expect(story.model.route._tag).toBe("Vision");
-        expect(story.model.drawerOpen).toBeFalsy();
       }).pipe(Effect.provide(Router.memory({ routes: AppRoute, url: "/" })))
     );
   });
 
-  it("renders Make, Materials, Designs, Photo Check, and Login via HtmlPlay and SSR", async () => {
+  it("renders Hacer, Insumos, Modelos, Foto IA, and Ingresar via HtmlPlay and SSR", async () => {
     await Effect.runPromise(
       Effect.gen(function* () {
         const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
         yield* play
-          .expect(HtmlLocator.role("heading", { name: "What you can make" }))
+          .expect(HtmlLocator.role("heading", { name: "Qué podés armar" }))
           .toExist();
         yield* play.click(
-          HtmlLocator.role("button", { name: "Shopping List" })
+          HtmlLocator.role("button", { name: "Lista de compras" })
         );
         yield* play
           .expect(
             HtmlLocator.role("heading", {
-              name: "Market & Restock Shopping List",
+              name: "Lista de compras para reponer",
             })
           )
           .toExist();
@@ -172,23 +171,23 @@ describe("Clasp UI and PWA runtime", () => {
     const routesToCheck = [
       {
         url: "/",
-        serverText: "What you can make",
+        serverText: "Qué podés armar",
       },
       {
         url: "/materials",
-        serverText: "Materials",
+        serverText: "Insumos",
       },
       {
         url: "/designs",
-        serverText: "Designs &amp; Recipes",
+        serverText: "Modelos y recetas",
       },
       {
         url: "/vision",
-        serverText: "Photo Check",
+        serverText: "Foto IA",
       },
       {
         url: "/login",
-        serverText: "Continue with Google",
+        serverText: "Continuar con Google",
       },
     ];
 
@@ -221,12 +220,12 @@ describe("Clasp UI and PWA runtime", () => {
 
   it("injects #app-config safely and keeps strict camera-safe CSP", () => {
     const html =
-      '<!doctype html><html><head><title>Clasp</title></head><body><div id="app"></div></body></html>';
+      '<!doctype html><html><head><title>Argolla</title></head><body><div id="app"></div></body></html>';
     const injected = injectRuntimeIntoHtml(html, {
-      siteOrigin: "https://clasp.hanifcarroll.com",
+      siteOrigin: "https://argolla.hanifcarroll.com",
     });
     expect(injected).toContain('id="app-config"');
-    expect(injected).toContain("clasp.hanifcarroll.com");
+    expect(injected).toContain("argolla.hanifcarroll.com");
     expect(EFFECT_UI_CSP).toContain("script-src 'self'");
     expect(EFFECT_UI_CSP).toContain("img-src 'self' data: blob: https:");
     expect(EFFECT_UI_CSP).toContain("frame-ancestors 'none'");

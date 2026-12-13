@@ -1,4 +1,4 @@
-# Product Requirements Document (PRD): Clasp
+# Product Requirements Document (PRD): Argolla
 
 ## 1. Purpose & Problem Statement
 
@@ -9,7 +9,7 @@ Without a dedicated system:
 - Supplier prices shift over time, silently eroding margins unless unit costs update automatically when supplies are restocked.
 - Measuring and counting every Material in a finished Design is tedious, and there is no way to test whether an AI vision model is accurate enough to estimate Material usage from a photo alone.
 
-**Clasp** solves this with a mobile-first, private PWA designed for a non-technical shop owner on Android (with full desktop support), combining exact inventory and Recipe accounting with an experimental AI Vision estimator and accuracy benchmark suite.
+**Argolla** solves this with a mobile-first, private PWA designed for a non-technical shop owner on Android (with full desktop support), combining exact inventory and Recipe accounting with an experimental AI Vision estimator and accuracy benchmark suite.
 
 ---
 
@@ -46,16 +46,16 @@ See [GLOSSARY.md](./GLOSSARY.md): **Material**, **Design**, **Recipe**, **Build*
 
 ### FR-3: Designs & Once-Per-Design Recipes
 - A Design represents a finished accessory (`name`, `category`, optional `sku`, optional `retailPrice`, `notes`).
-- The maker builds a sample once and records its **Recipe** (e.g., `42 pcs` Pearl + `38 cm` Box Chain + `1 pcs` Clasp + `2 pcs` Jump Ring).
+- The maker builds a sample once and records its **Recipe** (e.g., `42 pcs` Pearl + `38 cm` Box Chain + `1 pcs` Argolla + `2 pcs` Jump Ring).
 - Recipes reject duplicate Materials and zero/negative quantities.
 - Live Recipe editor previews the exact **Material Cost per Unit** and **Gross Margin** before saving.
 
 ### FR-4: Live Build-Capacity Forecasting & Batch Planner
-- **Per-Design Forecast:** For every Design with a non-empty Recipe, Clasp computes in real time:
+- **Per-Design Forecast:** For every Design with a non-empty Recipe, Argolla computes in real time:
   - `canBuild`: `min(floor(material.stockQty / line.quantityPerUnit))` across all Recipe lines.
   - **Bottleneck Material(s):** Which Material(s) limit `canBuild` right now (highlighting `0` buildable Designs or low-runway items).
   - **Unit Cost & Margin:** Sum of `line.quantityPerUnit * material.currentUnitCost` compared to `retailPrice`.
-- **Multi-Design Batch Planner:** The user can enter desired quantities across multiple Designs (e.g., `5 × Perla Necklace` + `8 × Sol Bracelet`) when preparing for a market or restock trip. Clasp aggregates shared Material demand across all selected Designs and outputs a **Supplier Shopping List** grouped by `supplierName` with `supplierCode`, `deficit`, and `estimatedRestockCost`.
+- **Multi-Design Batch Planner:** The user can enter desired quantities across multiple Designs (e.g., `5 × Perla Necklace` + `8 × Sol Bracelet`) when preparing for a market or restock trip. Argolla aggregates shared Material demand across all selected Designs and outputs a **Supplier Shopping List** grouped by `supplierName` with `supplierCode`, `deficit`, and `estimatedRestockCost`.
 
 ### FR-5: One-Tap Build Deduction & Safe Undo
 - Tapping **Log Build** (default `1` unit, or custom batch quantity `N`) atomically:
@@ -71,7 +71,7 @@ See [GLOSSARY.md](./GLOSSARY.md): **Material**, **Design**, **Recipe**, **Build*
   1. Upload or capture a photo on mobile (`<input accept="image/*" capture="environment">` / drag-and-drop), compressed client-side to a bounded JPEG payload.
   2. Optionally select an existing Design (whose verified Recipe serves as ground truth) or enter a Design name.
   3. Server sends the image + compact Material catalog (IDs, names, categories, units, store codes) to the configured `VisionEstimator` provider (Cloudflare Workers AI `@cf/meta/llama-3.2-11b-vision-instruct` by default, or optional OpenAI/Gemini API keys for comparison).
-  4. Clasp displays the estimated Materials, quantities, confidence score (`0–1`), and brief reasoning.
+  4. Argolla displays the estimated Materials, quantities, confidence score (`0–1`), and brief reasoning.
   5. With one tap, the user can **Apply Estimate to Recipe** (pre-filling a new or existing Recipe) OR **Verify & Save Benchmark** after confirming/editing the actual quantities.
 - **Accuracy Metrics Computed & Stored:**
   - **Exact Match %:** Share of Materials where AI estimate matches actual count (exact for `pcs`, within `±5%` for continuous `cm`/`g` supplies).
@@ -86,7 +86,7 @@ See [GLOSSARY.md](./GLOSSARY.md): **Material**, **Design**, **Recipe**, **Build*
   - Single `"Continue with Google"` button on `/login`.
   - OAuth 2.0 Authorization Code flow with PKCE (`S256`) and `HttpOnly` `state` validation.
   - Server checks `email_verified === true` AND `email.toLowerCase()` is in `ALLOWED_EMAILS`. Non-allowlisted Google accounts receive `403 Access Denied` with no session created.
-  - **1-Year Rolling Session:** D1 `sessions` table stores SHA-256 hash of a 32-byte CSPRNG token (`clasp_session` cookie: `HttpOnly; SameSite=Lax; Path=/; Max-Age=31536000`, `Secure` on HTTPS). Sessions older than 24h since `last_seen_at` automatically extend `expires_at` by another 365 days so regular use never forces re-login.
+  - **1-Year Rolling Session:** D1 `sessions` table stores SHA-256 hash of a 32-byte CSPRNG token (`argolla_session` cookie: `HttpOnly; SameSite=Lax; Path=/; Max-Age=31536000`, `Secure` on HTTPS). Sessions older than 24h since `last_seen_at` automatically extend `expires_at` by another 365 days so regular use never forces re-login.
   - **Fail Closed:** If `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET`, or `ALLOWED_EMAILS` is missing, the server refuses access (`403`) unless `DEV_ALLOW_INSECURE=true` on explicit `localhost` / `127.0.0.1`.
   - **Private SEO posture:** `/robots.txt` returns `Disallow: /`, `/sitemap.xml` returns `404`, and `workers.dev` / preview URLs are disabled in production.
 

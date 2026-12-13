@@ -1,6 +1,6 @@
 # HTTP API Contract
 
-All `/api/*` endpoints (except `GET /api/health`) require a valid `clasp_session` cookie (or explicit localhost `DEV_ALLOW_INSECURE=true`). Mutating endpoints (`POST`, `PUT`, `PATCH`, `DELETE`) enforce same-origin checks (`Sec-Fetch-Site` / `Origin` / `Referer`).
+All `/api/*` endpoints (except `GET /api/health`) require a valid `argolla_session` cookie (or explicit localhost `DEV_ALLOW_INSECURE=true`). Mutating endpoints (`POST`, `PUT`, `PATCH`, `DELETE`) enforce same-origin checks (`Sec-Fetch-Site` / `Origin` / `Referer`).
 
 Quantities on the wire use integer `qtyMillis` (`1000 = 1.000` unit) and costs use integer `costMicros` (`10000 = $1.0000`) to guarantee zero floating-point drift end to end.
 
@@ -10,8 +10,8 @@ Quantities on the wire use integer `qtyMillis` (`1000 = 1.000` unit) and costs u
 - `GET /api/me` → `200 { email, displayName, expiresAt } | null`
 - `GET /api/workspace` → `200 { user, materials, designs, forecasts, lowStockMaterials, recentBuilds, benchmarkSummary, benchmarks }`
 - `GET /auth/google` → `302` redirect to Google OAuth consent with PKCE `S256` + `HttpOnly` `clasp_oauth_tx` cookie
-- `GET /auth/google/callback` → verifies `state` + PKCE, checks `email_verified && ALLOWED_EMAILS`, creates D1 session, sets 1-year `clasp_session` cookie, redirects `302` to `/`
-- `POST /auth/logout` → deletes D1 session, clears `clasp_session` cookie, redirects `302` to `/login` (or `200 { ok: true }` for JSON `Accept`)
+- `GET /auth/google/callback` → verifies `state` + PKCE, checks `email_verified && ALLOWED_EMAILS`, creates D1 session, sets 1-year `argolla_session` cookie, redirects `302` to `/`
+- `POST /auth/logout` → deletes D1 session, clears `argolla_session` cookie, redirects `302` to `/login` (or `200 { ok: true }` for JSON `Accept`)
 
 ## Materials & Purchasing
 

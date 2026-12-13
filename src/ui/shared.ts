@@ -16,6 +16,3 @@ export const renderSelectOptions = <M>(
       opt.value === selectedValue ? base.attr("selected", "") : base
     ).children(opt.label);
   });
-
-export const capitalizeWord = (raw: string): string =>
-  raw.length === 0 ? raw : raw.charAt(0).toUpperCase() + raw.slice(1);

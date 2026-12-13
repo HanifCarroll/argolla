@@ -6,6 +6,8 @@ import {
   computeLineCostMicros,
   formatMoneyMicros,
   formatQtyWithUnit,
+  formatUnitShort,
+  type DesignCategory,
   type DesignWithRecipe,
   type Material,
 } from "../domain/types.ts";
@@ -15,7 +17,17 @@ import {
   computeDraftRecipeCostMicros,
   type AppModel,
 } from "./model.ts";
-import { capitalizeWord, renderSelectOptions } from "./shared.ts";
+import { renderSelectOptions } from "./shared.ts";
+
+const CATEGORY_LABELS: Record<DesignCategory, string> = {
+  necklace: "Collar",
+  bracelet: "Pulsera",
+  earrings: "Aros",
+  ring: "Anillo",
+  anklet: "Tobillera",
+  charm: "Dije",
+  other: "Otro",
+};
 
 const renderNewDesignForm = (h: Html.H<AppMessage>, model: AppModel) => {
   const f = model.designForm;
@@ -26,22 +38,22 @@ const renderNewDesignForm = (h: Html.H<AppMessage>, model: AppModel) => {
       "space-y-4 rounded-2xl border border-border bg-surface p-4 shadow-xs sm:p-5"
     )
     .children(
-      h.h2.class("text-base font-semibold").children("New Jewelry Piece"),
+      h.h2.class("text-base font-semibold").children("Nuevo modelo"),
       h.div.class("grid gap-3.5 sm:grid-cols-2").children(
         h.label.class("block space-y-1 text-xs font-medium").children(
-          h.span.children("Piece name"),
+          h.span.children("Nombre del modelo"),
           Input(h, {
             props: { value: f.name, disabled: model.busy },
             onUpdate: ({ value }) =>
               AppMessage.UpdatedNewDesignField({ field: "name", value }),
           })
-            .attr("placeholder", "e.g. Perla Classic Necklace")
+            .attr("placeholder", "Ej: Collar Perla Clásico")
             .class(
               "min-h-11 w-full rounded-xl border border-border bg-background px-3.5 text-base"
             )
         ),
         h.label.class("block space-y-1 text-xs font-medium").children(
-          h.span.children("Type"),
+          h.span.children("Tipo"),
           h.select
             .on("change", ({ value }) =>
               AppMessage.UpdatedNewDesignField({ field: "category", value })
@@ -54,26 +66,26 @@ const renderNewDesignForm = (h: Html.H<AppMessage>, model: AppModel) => {
                 h,
                 DESIGN_CATEGORIES.map((c) => ({
                   value: c,
-                  label: capitalizeWord(c),
+                  label: CATEGORY_LABELS[c],
                 })),
                 f.category
               )
             )
         ),
         h.label.class("block space-y-1 text-xs font-medium").children(
-          h.span.children("Your code (optional)"),
+          h.span.children("Tu código (opcional)"),
           Input(h, {
             props: { value: f.sku, disabled: model.busy },
             onUpdate: ({ value }) =>
               AppMessage.UpdatedNewDesignField({ field: "sku", value }),
           })
-            .attr("placeholder", "e.g. NCK-PRL-01")
+            .attr("placeholder", "Ej: COL-PRL-01")
             .class(
               "min-h-11 w-full rounded-xl border border-border bg-background px-3.5 text-base"
             )
         ),
         h.label.class("block space-y-1 text-xs font-medium").children(
-          h.span.children("Sell price ($, optional)"),
+          h.span.children("Precio de venta en pesos ($, opcional)"),
           Input(h, {
             props: { value: f.retailPrice, disabled: model.busy },
             onUpdate: ({ value }) =>
@@ -85,7 +97,7 @@ const renderNewDesignForm = (h: Html.H<AppMessage>, model: AppModel) => {
             .attr("type", "number")
             .attr("step", "any")
             .attr("min", "0")
-            .attr("placeholder", "e.g. 38.00")
+            .attr("placeholder", "Ej: 28000")
             .class(
               "min-h-11 w-full rounded-xl border border-border bg-background px-3.5 text-base tabular-nums"
             )
@@ -99,7 +111,7 @@ const renderNewDesignForm = (h: Html.H<AppMessage>, model: AppModel) => {
           .class(
             "min-h-11 rounded-xl border border-border px-4 text-sm font-semibold hover:bg-muted"
           )
-          .children("Cancel"),
+          .children("Cancelar"),
         Button(h, {
           props: { disabled: model.busy, focusableWhenDisabled: true },
           onPress: AppMessage.SubmittedNewDesign(),
@@ -107,7 +119,7 @@ const renderNewDesignForm = (h: Html.H<AppMessage>, model: AppModel) => {
           .class(
             "min-h-11 rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground hover:opacity-95"
           )
-          .children("Save Design")
+          .children("Guardar modelo")
       )
     );
 };
@@ -124,6 +136,8 @@ const renderDesignCard = (
     ? computeDraftRecipeCostMicros(model.recipeEditor.lines, materialsById)
     : entry.unitCostMicros;
 
+  const catLabel = CATEGORY_LABELS[entry.design.category];
+
   return h.article
     .class(
       "space-y-3 rounded-2xl border border-border bg-surface p-4 shadow-xs"
@@ -137,11 +151,11 @@ const renderDesignCard = (
             .children(
               h.h3.class("text-base font-semibold").children(entry.design.name),
               h.p
-                .class("text-xs capitalize text-muted-foreground")
+                .class("text-xs text-muted-foreground")
                 .children(
                   entry.design.sku
-                    ? `${entry.design.category} · ${entry.design.sku}`
-                    : entry.design.category
+                    ? `${catLabel} · ${entry.design.sku}`
+                    : catLabel
                 )
             ),
           h.div
@@ -149,15 +163,13 @@ const renderDesignCard = (
             .children(
               h.p
                 .class("text-sm font-bold")
-                .children(
-                  `Cost to make: ${formatMoneyMicros(entry.unitCostMicros)}`
-                ),
+                .children(`Costo: ${formatMoneyMicros(entry.unitCostMicros)}`),
               h.p
                 .class("text-xs text-muted-foreground")
                 .children(
                   entry.design.retailPriceMicros === null
-                    ? `Can make ${entry.canBuild}`
-                    : `Sell ${formatMoneyMicros(entry.design.retailPriceMicros)} · Can make ${entry.canBuild}`
+                    ? `Podés armar ${entry.canBuild}`
+                    : `Venta ${formatMoneyMicros(entry.design.retailPriceMicros)} · Armás ${entry.canBuild}`
                 )
             )
         ),
@@ -165,7 +177,7 @@ const renderDesignCard = (
       entry.recipe.length === 0
         ? h.p
             .class("text-xs text-muted-foreground")
-            .children("No supplies added yet.")
+            .children("Todavía no cargaste los insumos.")
         : h.ul
             .class("space-y-1.5 rounded-xl bg-muted/50 px-3.5 py-2.5 text-xs")
             .children(
@@ -183,7 +195,7 @@ const renderDesignCard = (
                     h.span.children(
                       mat
                         ? `${formatQtyWithUnit(line.qtyPerUnitMillis, mat.unit)} · ${mat.name}`
-                        : `Removed supply (${line.materialId})`
+                        : `Insumo borrado (${line.materialId})`
                     ),
                     h.span
                       .class("font-medium text-muted-foreground")
@@ -204,10 +216,10 @@ const renderDesignCard = (
           )
           .children(
             (() => {
-              if (isEditing) return "Close";
+              if (isEditing) return "Cerrar";
               return entry.recipe.length === 0
-                ? "Add supplies used"
-                : "Edit recipe";
+                ? "Cargar insumos usados"
+                : "Editar receta";
             })()
           )
       ),
@@ -223,10 +235,10 @@ const renderDesignCard = (
                 .children(
                   h.p
                     .class("text-sm font-semibold")
-                    .children("What 1 piece uses"),
+                    .children("Qué lleva 1 pieza"),
                   h.p
                     .class("text-sm font-semibold tabular-nums")
-                    .children(`Cost: ${formatMoneyMicros(draftCostMicros)}`)
+                    .children(`Costo: ${formatMoneyMicros(draftCostMicros)}`)
                 ),
               ...model.recipeEditor.lines.map((line) => {
                 const mat = materialsById.get(line.materialId);
@@ -238,7 +250,9 @@ const renderDesignCard = (
                     h.span
                       .class("min-w-0 flex-1 truncate text-sm font-medium")
                       .children(
-                        mat ? `${mat.name} (${mat.unit})` : line.materialId
+                        mat
+                          ? `${mat.name} (${formatUnitShort(mat.unit)})`
+                          : line.materialId
                       ),
                     Input(h, {
                       props: { value: line.qty, disabled: model.busy },
@@ -262,7 +276,7 @@ const renderDesignCard = (
                       .class(
                         "min-h-10 rounded-lg border border-border px-2.5 text-xs text-danger hover:bg-muted"
                       )
-                      .children("Remove")
+                      .children("Quitar")
                   );
               }),
 
@@ -275,14 +289,14 @@ const renderDesignCard = (
                       h.span
                         .class("text-muted-foreground")
                         .children(
-                          "Add your supplies first so you can pick them here."
+                          "Primero cargá tus insumos para poder elegirlos acá."
                         ),
                       h.a
                         .attr("href", AppRoute.Materials.href())
                         .class(
                           "font-semibold text-primary underline underline-offset-2"
                         )
-                        .children("Go to Materials →")
+                        .children("Ir a Insumos →")
                     )
                 : h.div.class("flex flex-wrap items-center gap-2").children(
                     h.select
@@ -300,7 +314,7 @@ const renderDesignCard = (
                           h,
                           allMaterials.map((m) => ({
                             value: m.id,
-                            label: `${m.name} (${m.unit})`,
+                            label: `${m.name} (${formatUnitShort(m.unit)})`,
                           })),
                           model.recipeEditor.addMaterialId
                         )
@@ -328,7 +342,7 @@ const renderDesignCard = (
                       .class(
                         "min-h-10 rounded-xl border border-border bg-surface px-3.5 text-xs font-semibold hover:bg-muted"
                       )
-                      .children("+ Add supply")
+                      .children("+ Agregar")
                   ),
 
               h.div.class("flex justify-end").children(
@@ -339,7 +353,7 @@ const renderDesignCard = (
                   .class(
                     "min-h-11 rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground"
                   )
-                  .children("Save recipe")
+                  .children("Guardar receta")
               )
             )
         : null
@@ -356,11 +370,11 @@ export function renderDesignsView(h: Html.H<AppMessage>, model: AppModel) {
       h.div.children(
         h.h1
           .class("text-lg font-semibold tracking-tight sm:text-xl")
-          .children("Designs & Recipes"),
+          .children("Modelos y recetas"),
         h.p
           .class("text-xs text-muted-foreground")
           .children(
-            "Build each piece once and save what 1 uses. Clasp tracks stock and cost from there."
+            "Armá cada modelo una vez y guardá qué lleva. Argolla calcula stock y costos solo."
           )
       ),
       Button(h, {
@@ -370,7 +384,7 @@ export function renderDesignsView(h: Html.H<AppMessage>, model: AppModel) {
         .class(
           "min-h-11 rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground hover:opacity-95"
         )
-        .children(model.designForm.open ? "Close" : "+ New design")
+        .children(model.designForm.open ? "Cerrar" : "+ Nuevo modelo")
     ),
 
     renderNewDesignForm(h, model),
@@ -384,7 +398,7 @@ export function renderDesignsView(h: Html.H<AppMessage>, model: AppModel) {
             h.p
               .class("text-sm text-muted-foreground")
               .children(
-                "No designs yet. Add your first necklace, bracelet, or pair of earrings."
+                "Todavía no hay modelos. Creá tu primer collar, pulsera o par de aros."
               ),
             model.designForm.open
               ? null
@@ -395,7 +409,7 @@ export function renderDesignsView(h: Html.H<AppMessage>, model: AppModel) {
                   .class(
                     "min-h-11 rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground"
                   )
-                  .children("+ Create your first design")
+                  .children("+ Crear primer modelo")
           )
       : h.div
           .class("space-y-3")

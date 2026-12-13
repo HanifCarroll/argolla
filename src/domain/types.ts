@@ -309,26 +309,60 @@ export const computeLineCostMicros = (
   unitCostMicros: number
 ): number => Math.round((qtyMillis * unitCostMicros) / QTY_SCALE);
 
+const groupThousands = (intStr: string): string =>
+  intStr.replaceAll(/\B(?=(?:\d{3})+(?!\d))/gu, ".");
+
+const formatArgentineDecimal = (
+  absValue: number,
+  fractionDigits: number
+): string => {
+  const fixed = absValue.toFixed(fractionDigits);
+  const dotIdx = fixed.indexOf(".");
+  if (dotIdx === -1) return groupThousands(fixed);
+  const intPart = groupThousands(fixed.slice(0, dotIdx));
+  const fracPart = fixed.slice(dotIdx + 1);
+  return `${intPart},${fracPart}`;
+};
+
+const UNIT_SHORT_LABELS: Record<MaterialUnit, string> = {
+  pcs: "u.",
+  cm: "cm",
+  g: "g",
+};
+
+export const formatUnitShort = (unit: MaterialUnit): string =>
+  UNIT_SHORT_LABELS[unit];
+
 export const formatQtyNumber = (millis: number): string => {
   const num = fromQtyMillis(millis);
   if (Number.isInteger(num)) {
-    return String(num);
+    return groupThousands(String(num));
   }
-  return num.toFixed(2).replace(/\.?0+$/u, "");
+  const trimmed = num.toFixed(2).replace(/\.?0+$/u, "");
+  const parts = trimmed.split(".");
+  const intStr = groupThousands(parts[0] ?? "0");
+  return parts[1] ? `${intStr},${parts[1]}` : intStr;
 };
 
 export const formatQtyWithUnit = (millis: number, unit: MaterialUnit): string =>
-  `${formatQtyNumber(millis)} ${unit}`;
+  `${formatQtyNumber(millis)} ${formatUnitShort(unit)}`;
 
 export const formatMoneyMicros = (micros: number): string => {
-  const dollars = fromCostMicros(micros);
-  const abs = Math.abs(dollars);
-  const sign = dollars < 0 ? "-" : "";
-  if (abs > 0 && abs < 0.01) {
-    return `${sign}$${abs.toFixed(4)}`;
+  const pesos = fromCostMicros(micros);
+  const abs = Math.abs(pesos);
+  const sign = pesos < 0 ? "-" : "";
+  if (abs === 0) {
+    return "$0";
+  }
+  if (abs < 0.01) {
+    return `${sign}$${formatArgentineDecimal(abs, 4)}`;
+  }
+  const roundedWhole = Math.round(abs);
+  if (Math.abs(abs - roundedWhole) < 0.0001) {
+    return `${sign}$${groupThousands(String(roundedWhole))}`;
   }
   if (Math.round(abs * 100) !== Math.round(abs * 10_000) / 100) {
-    return `${sign}$${abs.toFixed(3)}`;
+    return `${sign}$${formatArgentineDecimal(abs, 3)}`;
   }
-  return `${sign}$${abs.toFixed(2)}`;
+  return `${sign}$${formatArgentineDecimal(abs, 2)}`;
 };

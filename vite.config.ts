@@ -6,11 +6,11 @@ import { defineConfig, type Plugin } from "vite";
 const isAlchemyCloudflare =
   process.env.ALCHEMY_CLOUDFLARE_VITE_INJECTED === "1";
 
-const VIRTUAL_WORKER_ID = "virtual:clasp/effect-ui-worker";
+const VIRTUAL_WORKER_ID = "virtual:argolla/effect-ui-worker";
 const RESOLVED_VIRTUAL_WORKER_ID = `\0${VIRTUAL_WORKER_ID}`;
 
 const alchemyEffectUiWorkerFix = (): Plugin => ({
-  name: "clasp:alchemy-effect-ui-worker-fix",
+  name: "argolla:alchemy-effect-ui-worker-fix",
   config(config) {
     const input = config.environments?.ssr?.build?.rolldownOptions?.input;
     if (

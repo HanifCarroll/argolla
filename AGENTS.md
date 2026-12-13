@@ -1,4 +1,4 @@
-# Clasp
+# Argolla
 
 Open-source handmade accessories inventory, costing, forecasting, and AI vision recipe estimator PWA (`Effect 4.2.1` + `@effect/ui` + `@effect/ui-kit` + Cloudflare Workers + D1 + Workers AI + Alchemy + Tear).
 

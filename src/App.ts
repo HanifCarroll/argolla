@@ -1,11 +1,5 @@
 import { Command, Head, Router, Subscription } from "@effect/ui";
-import {
-  Button,
-  Drawer,
-  NavigationLinks,
-  Separator,
-  Switch,
-} from "@effect/ui-kit";
+import { Button, NavigationLinks, Separator, Switch } from "@effect/ui-kit";
 import { Html, HtmlHead } from "@effect/ui/html";
 import { Option, Schema, Stream } from "effect";
 
@@ -168,18 +162,18 @@ const mapVisionEstimate = (res: VisionEstimateCommandResult): AppMessage =>
 
 const routeTitle = (route: AppRoute): string =>
   AppRoute.match(route, {
-    Home: () => "What to Make — Clasp",
-    Materials: () => "Materials — Clasp",
-    Designs: () => "Designs & Recipes — Clasp",
-    Vision: () => "Photo Check — Clasp",
-    Login: () => "Sign In — Clasp",
-    NotFound: () => "Page Not Found — Clasp",
+    Home: () => "Qué podés armar — Argolla",
+    Materials: () => "Insumos — Argolla",
+    Designs: () => "Modelos y recetas — Argolla",
+    Vision: () => "Foto IA — Argolla",
+    Login: () => "Ingresar — Argolla",
+    NotFound: () => "Página no encontrada — Argolla",
   });
 
 const navItems = (route: AppRoute) => [
   {
     key: "home" as const,
-    label: "Make",
+    label: "Hacer",
     href: AppRoute.Home.href(),
     active: AppRoute.match(route, {
       Home: () => true,
@@ -192,7 +186,7 @@ const navItems = (route: AppRoute) => [
   },
   {
     key: "materials" as const,
-    label: "Materials",
+    label: "Insumos",
     href: AppRoute.Materials.href(),
     active: AppRoute.match(route, {
       Home: () => false,
@@ -205,7 +199,7 @@ const navItems = (route: AppRoute) => [
   },
   {
     key: "designs" as const,
-    label: "Designs",
+    label: "Modelos",
     href: AppRoute.Designs.href(),
     active: AppRoute.match(route, {
       Home: () => false,
@@ -218,7 +212,7 @@ const navItems = (route: AppRoute) => [
   },
   {
     key: "vision" as const,
-    label: "Photo Check",
+    label: "Foto IA",
     href: AppRoute.Vision.href(),
     active: AppRoute.match(route, {
       Home: () => false,
@@ -265,7 +259,7 @@ const okBanner = (message: string) =>
   Option.some({ tone: "success" as const, message });
 
 export const App = Html.component({
-  name: "ClaspApp",
+  name: "ArgollaApp",
   props: Schema.Struct({ route: AppRoute }),
   model: AppModel,
   message: AppMessage,
@@ -274,7 +268,6 @@ export const App = Html.component({
     const baseModel: AppModel = {
       route: $.props.route,
       darkMode: false,
-      drawerOpen: false,
       loading: shouldLoadWorkspaceForRoute($.props.route),
       busy: false,
       workspace: EMPTY_WORKSPACE,
@@ -302,14 +295,12 @@ export const App = Html.component({
   update: {
     ChangedRoute: ($, { route }) =>
       shouldLoadWorkspaceForRoute(route)
-        ? $.evolve({ route, drawerOpen: false, loading: true }).run(
+        ? $.evolve({ route, loading: true }).run(
             LoadWorkspaceCommand.make({}).pipe(Command.map(mapWorkspace))
           )
-        : $.evolve({ route, drawerOpen: false }),
+        : $.evolve({ route }),
 
     ToggledTheme: ($, { darkMode }) => $.evolve({ darkMode }),
-
-    SetDrawerOpen: ($, { open }) => $.evolve({ drawerOpen: open }),
 
     DismissedBanner: ($) => $.evolve({ statusBanner: Option.none() }),
 
@@ -327,7 +318,8 @@ export const App = Html.component({
         : $.evolve({
             loading: false,
             statusBanner: Option.match(error, {
-              onNone: () => failBanner("Could not load your shop data."),
+              onNone: () =>
+                failBanner("No pudimos cargar los datos de tu taller."),
               onSome: failBanner,
             }),
           }),
@@ -394,7 +386,7 @@ export const App = Html.component({
       if (targets.length === 0) {
         return $.evolve({
           statusBanner: failBanner(
-            "Enter at least 1 piece above to see your shopping list."
+            "Escribí al menos 1 pieza arriba para armar la lista de compras."
           ),
         });
       }
@@ -411,7 +403,8 @@ export const App = Html.component({
         : $.evolve({
             busy: false,
             statusBanner: Option.match(error, {
-              onNone: () => failBanner("Could not create the shopping list."),
+              onNone: () =>
+                failBanner("No pudimos calcular la lista de compras."),
               onSome: failBanner,
             }),
           }),
@@ -462,7 +455,7 @@ export const App = Html.component({
       if (f.name.trim().length === 0 || f.supplierName.trim().length === 0) {
         return $.evolve({
           statusBanner: failBanner(
-            "Enter what the supply is and where you buy it."
+            "Escribí qué insumo es y en qué local lo comprás."
           ),
         });
       }
@@ -477,7 +470,7 @@ export const App = Html.component({
       if (Option.isNone(stockOpt) || Option.isNone(thresholdOpt)) {
         return $.evolve({
           statusBanner: failBanner(
-            "Stock count and low-stock reminder must be 0 or higher."
+            "El stock y el aviso de stock bajo tienen que ser 0 o más."
           ),
         });
       }
@@ -485,8 +478,8 @@ export const App = Html.component({
         return $.evolve({
           statusBanner: failBanner(
             f.costInputMode === "total"
-              ? "Enter how much you have right now so Clasp can figure out the cost per unit."
-              : "Enter a valid price (0 or higher)."
+              ? "Ingresá cuánto tenés ahora para que podamos calcular el costo por unidad."
+              : "Ingresá un precio válido (0 o más)."
           ),
         });
       }
@@ -537,7 +530,7 @@ export const App = Html.component({
       if (Option.isNone(qtyOpt) || Option.isNone(costOpt)) {
         return $.evolve({
           statusBanner: failBanner(
-            "Enter how many you bought and the total you paid."
+            "Ingresá cuánto compraste y el total que pagaste."
           ),
         });
       }
@@ -580,7 +573,7 @@ export const App = Html.component({
       const amountOpt = parsePositiveDecimal(f.amount);
       if (Option.isNone(amountOpt)) {
         return $.evolve({
-          statusBanner: failBanner("Enter how much to add or remove."),
+          statusBanner: failBanner("Ingresá cuánto querés sumar o restar."),
         });
       }
       const signedDelta =
@@ -589,7 +582,7 @@ export const App = Html.component({
         RecordAdjustmentCommand.make({
           materialId: f.materialId,
           deltaQtyMillis: toQtyMillis(signedDelta),
-          notes: f.notes.trim() || "Counted by hand",
+          notes: f.notes.trim() || "Conteo a mano",
         }).pipe(Command.map((res) => mapMutation(res)))
       );
     },
@@ -623,7 +616,7 @@ export const App = Html.component({
         : $.evolve({
             busy: false,
             statusBanner: Option.match(error, {
-              onNone: () => failBanner("Could not load history right now."),
+              onNone: () => failBanner("No pudimos cargar el historial ahora."),
               onSome: failBanner,
             }),
           }),
@@ -652,7 +645,7 @@ export const App = Html.component({
       const f = $.model.designForm;
       if (f.name.trim().length === 0) {
         return $.evolve({
-          statusBanner: failBanner("Enter a name for this piece."),
+          statusBanner: failBanner("Escribí un nombre para este modelo."),
         });
       }
       const retailStr = f.retailPrice.trim();
@@ -662,7 +655,7 @@ export const App = Html.component({
         if (Option.isNone(retailOpt)) {
           return $.evolve({
             statusBanner: failBanner(
-              "Sell price must be a valid number (or leave it blank)."
+              "El precio de venta tiene que ser un número válido (o dejalo vacío)."
             ),
           });
         }
@@ -719,13 +712,13 @@ export const App = Html.component({
       const qtyOpt = parsePositiveDecimal(ed.addQty);
       if (Option.isNone(qtyOpt)) {
         return $.evolve({
-          statusBanner: failBanner("Enter an amount greater than 0."),
+          statusBanner: failBanner("Ingresá una cantidad mayor a 0."),
         });
       }
       if (ed.lines.some((l) => l.materialId === matId)) {
         return $.evolve({
           statusBanner: failBanner(
-            "That supply is already listed above. Change its number right there."
+            "Ese insumo ya está en la lista. Cambiale el número ahí arriba."
           ),
         });
       }
@@ -773,7 +766,7 @@ export const App = Html.component({
         if (Option.isNone(qtyOpt)) {
           return $.evolve({
             statusBanner: failBanner(
-              "Every supply in the recipe needs a number above 0."
+              "Cada insumo de la receta necesita una cantidad mayor a 0."
             ),
           });
         }
@@ -819,7 +812,7 @@ export const App = Html.component({
 
     RejectedVisionPhoto: ($, { reason }) =>
       $.evolve({
-        statusBanner: failBanner(`Please pick an image file (${reason}).`),
+        statusBanner: failBanner(`Elegí un archivo de foto (${reason}).`),
       }),
 
     CompletedPreparePhoto: (
@@ -837,7 +830,7 @@ export const App = Html.component({
           })
         : $.evolve({
             statusBanner: Option.match(error, {
-              onNone: () => failBanner("Could not load that photo."),
+              onNone: () => failBanner("No pudimos cargar esa foto."),
               onSome: failBanner,
             }),
           }),
@@ -846,7 +839,7 @@ export const App = Html.component({
       const lab = $.model.visionLab;
       if (!lab.photoDataUrl || !lab.photoMimeType) {
         return $.evolve({
-          statusBanner: failBanner("Take or pick a photo first."),
+          statusBanner: failBanner("Sacá o elegí una foto primero."),
         });
       }
       return $.evolve({
@@ -868,7 +861,7 @@ export const App = Html.component({
           visionLab: { ...lab, estimating: false },
           statusBanner: Option.match(error, {
             onNone: () =>
-              failBanner("Could not read that photo. Try brighter lighting."),
+              failBanner("No pudimos analizar esa foto. Probá con mejor luz."),
             onSome: failBanner,
           }),
         });
@@ -916,7 +909,7 @@ export const App = Html.component({
                 estimatedQtyMillis: 0,
                 actualQtyInput: formatInputQty(r.qtyPerUnitMillis),
                 confidence: 0,
-                reasoning: "Not spotted in the photo",
+                reasoning: "No se distinguió en la foto",
               });
             }
           }
@@ -933,7 +926,7 @@ export const App = Html.component({
           lines: draftLines,
         },
         statusBanner: okBanner(
-          "Photo checked! Enter your real counts below to see how accurate AI was."
+          "¡Foto analizada! Revisá las cantidades reales abajo."
         ),
       });
     },
@@ -955,7 +948,7 @@ export const App = Html.component({
       );
       const designName =
         selectedDesign?.design.name ??
-        (lab.customDesignName.trim() || "New Piece");
+        (lab.customDesignName.trim() || "Pieza nueva");
 
       const lines = lab.lines.map((line) => {
         const parsed = parseNonNegativeDecimal(line.actualQtyInput);
@@ -974,7 +967,7 @@ export const App = Html.component({
 
       if (lines.length === 0) {
         return $.evolve({
-          statusBanner: failBanner("Check a photo first before saving."),
+          statusBanner: failBanner("Primero analizá una foto para guardar."),
         });
       }
 
@@ -1011,14 +1004,14 @@ export const App = Html.component({
           lines.push({
             materialId: l.materialId,
             qtyPerUnitMillis: qtyMillis,
-            notes: "Applied from Photo Check",
+            notes: "Cargado desde Foto IA",
           });
         }
       }
       if (lines.length === 0) {
         return $.evolve({
           statusBanner: failBanner(
-            "Match at least one supply with an amount above 0."
+            "Tiene que haber al menos un insumo del taller con cantidad mayor a 0."
           ),
         });
       }
@@ -1070,7 +1063,7 @@ export const App = Html.component({
   ],
 
   head: ({ model }) => [
-    HtmlHead.lang("en"),
+    HtmlHead.lang("es-AR"),
     HtmlHead.htmlData("data-theme", model.darkMode ? "dark" : "light"),
     Head.title(routeTitle(model.route)),
   ],
@@ -1100,149 +1093,19 @@ export const App = Html.component({
               )
               .children(
                 h.div.class("flex items-center gap-3").children(
-                  isLogin
-                    ? null
-                    : Drawer(h, {
-                        key: "mobile-nav-drawer",
-                        props: {
-                          open: model.drawerOpen,
-                          swipeDirection: "left",
-                        },
-                        onEmit: (event) => {
-                          let msg: AppMessage | undefined;
-                          if (event._tag === "RequestedOpen") {
-                            msg = AppMessage.SetDrawerOpen({ open: true });
-                          } else if (event._tag === "RequestedClose") {
-                            msg = AppMessage.SetDrawerOpen({ open: false });
-                          }
-                          return msg;
-                        },
-                        view: (drawer) =>
-                          h.div.class("sm:hidden").children(
-                            drawer
-                              .trigger(
-                                h.button
-                                  .attr("type", "button")
-                                  .attr("aria-label", "Open menu")
-                                  .class(
-                                    "min-h-10 rounded-xl border border-border px-3 py-1.5 text-xs font-semibold hover:bg-muted"
-                                  )
-                              )
-                              .children("Menu"),
-                            drawer.portal(h.div)?.children(
-                              drawer.backdrop(
-                                h.div.class("fixed inset-0 z-40 bg-black/40")
-                              ),
-                              drawer
-                                .viewport(
-                                  h.div.class("fixed inset-0 z-50 flex")
-                                )
-                                .children(
-                                  drawer
-                                    .popup(
-                                      h.div.class(
-                                        "flex h-full w-72 flex-col gap-4 border-r border-border bg-surface p-5 shadow-xl"
-                                      )
-                                    )
-                                    .children(
-                                      h.div
-                                        .class(
-                                          "flex items-center justify-between"
-                                        )
-                                        .children(
-                                          drawer
-                                            .title(
-                                              h.h2.class("text-base font-bold")
-                                            )
-                                            .children("Clasp Shop"),
-                                          drawer
-                                            .close(
-                                              h.button
-                                                .attr("type", "button")
-                                                .class(
-                                                  "min-h-9 rounded-lg px-2.5 py-1 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
-                                                )
-                                            )
-                                            .children("Done")
-                                        ),
-                                      h.nav
-                                        .attr("aria-label", "Drawer navigation")
-                                        .class("flex flex-col gap-1.5")
-                                        .children(
-                                          ...items.map((item) =>
-                                            h.a
-                                              .attr("href", item.href)
-                                              .class(
-                                                `flex items-center gap-3 rounded-xl px-3.5 py-3 text-sm font-semibold ${
-                                                  item.active
-                                                    ? "bg-primary text-primary-foreground"
-                                                    : "hover:bg-muted"
-                                                }`
-                                              )
-                                              .children(
-                                                renderNavIcon(h, item.key),
-                                                h.span.children(item.label)
-                                              )
-                                          )
-                                        ),
-                                      h.div
-                                        .class(
-                                          "rounded-xl border border-border bg-muted/50 p-3.5 text-xs leading-relaxed text-muted-foreground"
-                                        )
-                                        .children(
-                                          h.p
-                                            .class(
-                                              "font-semibold text-foreground"
-                                            )
-                                            .children("Add to your phone"),
-                                          h.p
-                                            .class("mt-1")
-                                            .children(
-                                              "In Chrome, tap the ⋮ menu in the top corner and tap Add to Home screen."
-                                            )
-                                        ),
-                                      model.workspace.user
-                                        ? h.div
-                                            .class(
-                                              "mt-auto space-y-2.5 border-t border-border pt-3"
-                                            )
-                                            .children(
-                                              h.p
-                                                .class(
-                                                  "truncate text-xs text-muted-foreground"
-                                                )
-                                                .children(
-                                                  `Signed in as ${model.workspace.user.email}`
-                                                ),
-                                              Button(h, {
-                                                props: { disabled: model.busy },
-                                                onPress:
-                                                  AppMessage.RequestedSignOut(),
-                                              })
-                                                .class(
-                                                  "min-h-10 w-full rounded-xl border border-border px-3 text-xs font-semibold hover:bg-muted"
-                                                )
-                                                .children("Sign Out")
-                                            )
-                                        : null
-                                    )
-                                )
-                            )
-                          ),
-                      }),
-
                   h.a
                     .attr("href", AppRoute.Home.href())
                     .class(
-                      "flex items-center gap-2 font-semibold tracking-tight"
+                      "flex items-center gap-2.5 font-semibold tracking-tight"
                     )
                     .children(
-                      h.span
+                      h.img
+                        .attr("src", "/icons/icon-192.png")
+                        .attr("alt", "Argolla")
                         .class(
-                          "flex h-8 w-8 items-center justify-center rounded-xl bg-primary text-sm font-bold text-primary-foreground"
-                        )
-                        .children("C"),
-                      h.span.class("text-base").children("Clasp")
+                          "h-8 w-8 rounded-xl border border-border object-cover"
+                        ),
+                      h.span.class("text-base").children("Argolla")
                     ),
 
                   isLogin
@@ -1252,7 +1115,7 @@ export const App = Html.component({
                           navigationLinks
                             .root(
                               h.nav
-                                .attr("aria-label", "Primary")
+                                .attr("aria-label", "Navegación principal")
                                 .class("ml-3 hidden sm:block")
                             )
                             .children(
@@ -1303,7 +1166,7 @@ export const App = Html.component({
                           parts
                             .root(
                               h.button
-                                .attr("aria-label", "Toggle dark theme")
+                                .attr("aria-label", "Cambiar tema oscuro")
                                 .class(
                                   "inline-flex h-6 w-10 items-center rounded-full border border-border bg-muted p-0.5 transition-colors data-[checked]:bg-primary"
                                 )
@@ -1317,7 +1180,7 @@ export const App = Html.component({
                             ),
                           h.span
                             .class("hidden text-muted-foreground sm:inline")
-                            .children(model.darkMode ? "Dark" : "Light")
+                            .children(model.darkMode ? "Oscuro" : "Claro")
                         ),
                   }),
 
@@ -1327,9 +1190,9 @@ export const App = Html.component({
                         onPress: AppMessage.RequestedSignOut(),
                       })
                         .class(
-                          "hidden min-h-9 rounded-xl border border-border px-3 text-xs font-medium hover:bg-muted sm:inline-flex sm:items-center"
+                          "min-h-9 rounded-xl border border-border px-3 text-xs font-medium hover:bg-muted"
                         )
-                        .children("Sign Out")
+                        .children("Salir")
                     : null
                 )
               )
@@ -1358,7 +1221,7 @@ export const App = Html.component({
                       .class(
                         "min-h-8 shrink-0 rounded-lg px-2.5 py-1 text-xs font-semibold hover:bg-black/5"
                       )
-                      .children("OK")
+                      .children("Cerrar")
                   ),
             }),
 
@@ -1378,16 +1241,16 @@ export const App = Html.component({
                   .children(
                     h.h1
                       .class("text-2xl font-semibold")
-                      .children("Page not found"),
+                      .children("Página no encontrada"),
                     h.p
                       .class("text-sm text-muted-foreground")
-                      .children("That page does not exist."),
+                      .children("Esa pantalla no existe."),
                     h.a
                       .attr("href", AppRoute.Home.href())
                       .class(
                         "inline-flex min-h-11 items-center rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground"
                       )
-                      .children("Back to Make")
+                      .children("Volver a Hacer")
                   ),
             })
           ),
@@ -1395,7 +1258,7 @@ export const App = Html.component({
         isLogin
           ? null
           : h.nav
-              .attr("aria-label", "Mobile navigation")
+              .attr("aria-label", "Navegación móvil")
               .class(
                 "fixed inset-x-0 bottom-0 z-20 grid grid-cols-4 border-t border-border bg-surface/95 px-2 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] backdrop-blur-sm sm:hidden"
               )

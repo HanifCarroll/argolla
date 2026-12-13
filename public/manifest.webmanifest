@@ -1,31 +1,26 @@
 {
-  "name": "Clasp Atelier",
-  "short_name": "Clasp",
-  "description": "Handmade accessories inventory, material costing, build forecasting, and AI vision recipe estimator.",
+  "name": "Argolla",
+  "short_name": "Argolla",
+  "lang": "es-AR",
+  "description": "Control de insumos, precios en pesos, recetas y armado de bijouterie artesanal.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "orientation": "portrait-primary",
   "background_color": "#FAF7F2",
-  "theme_color": "#7C4A2D",
+  "theme_color": "#FAF7F2",
   "icons": [
     {
       "src": "/icons/icon-192.png",
       "sizes": "192x192",
       "type": "image/png",
-      "purpose": "any"
+      "purpose": "any maskable"
     },
     {
       "src": "/icons/icon-512.png",
       "sizes": "512x512",
       "type": "image/png",
-      "purpose": "any"
-    },
-    {
-      "src": "/icons/icon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
-      "purpose": "maskable"
+      "purpose": "any maskable"
     }
   ]
 }

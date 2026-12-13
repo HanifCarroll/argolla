@@ -1,4 +1,4 @@
-# Contributing to Clasp
+# Contributing to Argolla
 
 Contributions are welcome. Before opening a pull request, please verify that your changes respect the domain vocabulary in `docs/GLOSSARY.md` and pass the full verification suite.
 

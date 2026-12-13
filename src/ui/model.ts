@@ -104,7 +104,6 @@ export type VisionLabState = typeof VisionLabStateSchema.Type;
 export const AppModel = Schema.Struct({
   route: AppRoute,
   darkMode: Schema.Boolean,
-  drawerOpen: Schema.Boolean,
   loading: Schema.Boolean,
   busy: Schema.Boolean,
   workspace: WorkspaceSnapshotSchema,
@@ -139,7 +138,6 @@ export type AppModel = typeof AppModel.Type;
 export const AppMessage = UiSchema.TaggedEnum({
   ChangedRoute: { route: AppRoute },
   ToggledTheme: { darkMode: Schema.Boolean },
-  SetDrawerOpen: { open: Schema.Boolean },
   DismissedBanner: {},
 
   RequestedLoadWorkspace: {},
@@ -298,20 +296,29 @@ export const EMPTY_VISION_LAB: VisionLabState = {
   benchmarkNotes: "",
 };
 
+const normalizeDecimalInput = (raw: string): string =>
+  raw.trim().replace(",", ".");
+
 export const parsePositiveDecimal = (raw: string): Option.Option<number> => {
-  const num = Number(raw.trim());
+  const normalized = normalizeDecimalInput(raw);
+  if (normalized.length === 0) return Option.none();
+  const num = Number(normalized);
   if (!Number.isFinite(num) || num <= 0) return Option.none();
   return Option.some(num);
 };
 
 export const parseNonNegativeDecimal = (raw: string): Option.Option<number> => {
-  const num = Number(raw.trim());
+  const normalized = normalizeDecimalInput(raw);
+  if (normalized.length === 0) return Option.none();
+  const num = Number(normalized);
   if (!Number.isFinite(num) || num < 0) return Option.none();
   return Option.some(num);
 };
 
 export const parseSignedDecimal = (raw: string): Option.Option<number> => {
-  const num = Number(raw.trim());
+  const normalized = normalizeDecimalInput(raw);
+  if (normalized.length === 0) return Option.none();
+  const num = Number(normalized);
   if (!Number.isFinite(num) || num === 0) return Option.none();
   return Option.some(num);
 };

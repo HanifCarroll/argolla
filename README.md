@@ -1,6 +1,6 @@
-# Clasp
+# Argolla
 
-**Clasp** is an open-source, mobile-first PWA for handmade accessories inventory, automatic material cost tracking, once-per-design Recipes, live build-capacity forecasting, and AI Vision recipe estimation with accuracy benchmarking.
+**Argolla** is an open-source, mobile-first PWA for handmade accessories inventory, automatic material cost tracking, once-per-design Recipes, live build-capacity forecasting, and AI Vision recipe estimation with accuracy benchmarking.
 
 Built with **Effect 4**, **@effect/ui**, **@effect/ui-kit**, **Tailwind CSS v4**, **Cloudflare Workers**, **D1**, **Workers AI**, and **Alchemy**.
 

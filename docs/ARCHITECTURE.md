@@ -1,6 +1,6 @@
 # Architecture
 
-Clasp is built on Effect 4 (`4.2.1`), `@effect/ui` / `@effect/ui-kit`, Tailwind CSS v4, `@effect/sql-d1`, and Alchemy (`@alchemy.run/cloudflare`) targeting a single pure-`fetch` Cloudflare Worker backed by D1 and Workers AI.
+Argolla is built on Effect 4 (`4.2.1`), `@effect/ui` / `@effect/ui-kit`, Tailwind CSS v4, `@effect/sql-d1`, and Alchemy (`@alchemy.run/cloudflare`) targeting a single pure-`fetch` Cloudflare Worker backed by D1 and Workers AI.
 
 ## 1. Layered Effect 4 Design
 
@@ -10,7 +10,7 @@ Every I/O boundary is modeled as an Effect `Context.Service` with explicit `.clo
 - `Db`: `@effect/sql-d1` (`D1Client.make({ db })` scoped per operation with `Reactivity.layer`), atomic `sql.batch` writes, parameterized queries, and tagged errors (`DbUnavailableError`, `DbQueryError`, `ValidationError`, `NotFoundError`, `InsufficientStockError`, `BuildAlreadyVoidedError`, `ConflictError`).
 - `Auth`: Google OAuth 2.0 Authorization Code + PKCE (`S256`) flow, email allowlist check, CSPRNG session issuance, SHA-256 token hashing in D1 `sessions`, 1-year `HttpOnly` cookie, and 24-hour rolling renewal. Fails closed (`403`) whenever auth secrets are missing outside explicit localhost dev mode.
 - `VisionEstimator`: Pluggable photo estimation service supporting Cloudflare Workers AI (`env.AI` with `@cf/meta/llama-3.2-11b-vision-instruct`), optional `gemini` / `openai` adapters, and a deterministic `mock` / `testLayer`.
-- `ClaspClient` / `ClaspServerLayer`: `@effect/ui` `Command.Service` boundary decoupling UI actions from HTTP vs. direct server rendering.
+- `ArgollaClient` / `ArgollaServerLayer`: `@effect/ui` `Command.Service` boundary decoupling UI actions from HTTP vs. direct server rendering.
 
 ## 2. Transactional & Data Invariants
 

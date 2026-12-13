@@ -17,7 +17,7 @@ export const DEMO_MATERIALS = [
     unit: "pcs" as const,
     stockQtyMillis: toQtyMillis(240),
     lowStockThresholdMillis: toQtyMillis(60),
-    currentUnitCostMicros: toCostMicros(0.14),
+    currentUnitCostMicros: toCostMicros(150),
     notes: "Grade AA cream-white oval pearls",
   },
   {
@@ -28,7 +28,7 @@ export const DEMO_MATERIALS = [
     unit: "cm" as const,
     stockQtyMillis: toQtyMillis(320),
     lowStockThresholdMillis: toQtyMillis(100),
-    currentUnitCostMicros: toCostMicros(0.09),
+    currentUnitCostMicros: toCostMicros(95),
     notes: "Tarnish-resistant PVD stainless base",
   },
   {
@@ -39,7 +39,7 @@ export const DEMO_MATERIALS = [
     unit: "pcs" as const,
     stockQtyMillis: toQtyMillis(45),
     lowStockThresholdMillis: toQtyMillis(15),
-    currentUnitCostMicros: toCostMicros(0.32),
+    currentUnitCostMicros: toCostMicros(350),
     notes: "Standard necklace & bracelet clasp",
   },
   {
@@ -50,7 +50,7 @@ export const DEMO_MATERIALS = [
     unit: "pcs" as const,
     stockQtyMillis: toQtyMillis(180),
     lowStockThresholdMillis: toQtyMillis(40),
-    currentUnitCostMicros: toCostMicros(0.015),
+    currentUnitCostMicros: toCostMicros(25),
     notes: "20 gauge open jump rings",
   },
   {
@@ -61,7 +61,7 @@ export const DEMO_MATERIALS = [
     unit: "cm" as const,
     stockQtyMillis: toQtyMillis(500),
     lowStockThresholdMillis: toQtyMillis(120),
-    currentUnitCostMicros: toCostMicros(0.02),
+    currentUnitCostMicros: toCostMicros(20),
     notes: "7-strand coated nylon wire",
   },
 ] as const;
@@ -86,7 +86,7 @@ export const runSyntheticSeed = (db: D1Database) =>
         name: "Perla Classic Necklace",
         sku: "NCK-PRL-01",
         category: "necklace",
-        retailPriceMicros: toCostMicros(38),
+        retailPriceMicros: toCostMicros(28_000),
         notes: "Signature 40cm pearl strand",
         recipe: [
           { materialId: pearl.id, qtyPerUnitMillis: toQtyMillis(42) },
@@ -100,7 +100,7 @@ export const runSyntheticSeed = (db: D1Database) =>
         name: "Sol Minimal Chain Bracelet",
         sku: "BRC-SOL-01",
         category: "bracelet",
-        retailPriceMicros: toCostMicros(24),
+        retailPriceMicros: toCostMicros(18_000),
         notes: "Everyday 17cm gold box chain bracelet",
         recipe: [
           { materialId: chain.id, qtyPerUnitMillis: toQtyMillis(17) },
@@ -133,7 +133,7 @@ if (import.meta.main) {
             },
           },
           env: {
-            DB: { type: "d1", id: "clasp-demo" },
+            DB: { type: "d1", id: "argolla-demo" },
           },
         },
       },

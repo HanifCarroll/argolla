@@ -13,8 +13,8 @@ import type { SessionUser } from "../domain/types.ts";
 import { AppConfig, type AppConfigShape } from "./AppConfig.ts";
 import { Db, type DbError } from "./Db.ts";
 
-export const SESSION_COOKIE_NAME = "clasp_session";
-const OAUTH_TX_COOKIE_NAME = "clasp_oauth_tx";
+export const SESSION_COOKIE_NAME = "argolla_session";
+const OAUTH_TX_COOKIE_NAME = "argolla_oauth_tx";
 const SESSION_TTL_MS = 365 * 24 * 60 * 60 * 1000;
 const SESSION_TTL_SECONDS = 365 * 24 * 60 * 60;
 const SESSION_ROLL_THRESHOLD_MS = 24 * 60 * 60 * 1000;
@@ -514,7 +514,7 @@ const makeLiveAuthService = Effect.gen(function* () {
         const state = url.searchParams.get("state") ?? "";
         if (!code || !state) {
           return yield* new AuthDeniedError({
-            message: "Missing OAuth authorization code or state.",
+            message: "Faltó el código o estado de inicio de sesión.",
           });
         }
 
@@ -522,8 +522,7 @@ const makeLiveAuthService = Effect.gen(function* () {
         const rawTx = cookies.get(OAUTH_TX_COOKIE_NAME);
         if (!rawTx || !rawTx.includes(".")) {
           return yield* new AuthDeniedError({
-            message:
-              "Missing OAuth session cookie. Please try signing in again.",
+            message: "Faltó la cookie de sesión. Probá entrar otra vez.",
           });
         }
         const dotIdx = rawTx.indexOf(".");
@@ -558,7 +557,7 @@ const makeLiveAuthService = Effect.gen(function* () {
           !timingSafeEqual(state, txPayload.state)
         ) {
           return yield* new AuthDeniedError({
-            message: "Expired or mismatched OAuth state. Please try again.",
+            message: "La sesión de ingreso venció. Probá entrar de nuevo.",
           });
         }
 
@@ -579,7 +578,7 @@ const makeLiveAuthService = Effect.gen(function* () {
         ) {
           return yield* new AuthDeniedError({
             message:
-              "This Google account is not on the shop allowlist. Ask the shop owner to add your email.",
+              "Esta cuenta de Google no está autorizada para entrar a este taller.",
           });
         }
 

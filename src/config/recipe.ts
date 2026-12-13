@@ -36,11 +36,11 @@ export const AppRecipeSchema = Schema.Struct({
 export type AppRecipe = typeof AppRecipeSchema.Type;
 
 export const APP_RECIPE: AppRecipe = {
-  slug: "clasp",
-  title: "Clasp",
+  slug: "argolla",
+  title: "Argolla",
   description:
-    "Handmade accessories inventory, costing, build forecasting, and AI vision recipe estimator PWA.",
-  origin: "https://clasp.hanifcarroll.com",
+    "Control de insumos, precios en pesos, recetas y armado de bijouterie artesanal.",
+  origin: "https://argolla.hanifcarroll.com",
   visibility: "private",
   auth: "none",
   agentApi: false,

@@ -1,8 +1,8 @@
 {
-  "slug": "clasp",
-  "title": "Clasp",
-  "description": "Handmade accessories inventory, costing, build forecasting, and AI vision recipe estimator PWA.",
-  "origin": "https://clasp.hanifcarroll.com",
+  "slug": "argolla",
+  "title": "Argolla",
+  "description": "Control de insumos, precios en pesos, recetas y armado de bijouterie artesanal.",
+  "origin": "https://argolla.hanifcarroll.com",
   "visibility": "private",
   "auth": "none",
   "agentApi": false,

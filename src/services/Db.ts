@@ -1052,7 +1052,7 @@ const makeD1Service = (
         );
         const trimmedCurr = input.currency?.trim() ?? "";
         const currency = (
-          trimmedCurr.length > 0 ? trimmedCurr : "USD"
+          trimmedCurr.length > 0 ? trimmedCurr : "ARS"
         ).toUpperCase();
         const id = yield* makeId("mat");
         const movId = yield* makeId("mov");
@@ -1292,12 +1292,12 @@ const makeD1Service = (
           input.deltaQtyMillis === 0
         ) {
           return yield* new ValidationError({
-            message: "Adjustment quantity must be a non-zero integer",
+            message: "El cambio de stock no puede ser cero",
           });
         }
         if (existing.stockQtyMillis + input.deltaQtyMillis < 0) {
           return yield* new ValidationError({
-            message: "Adjustment would make stock negative",
+            message: "No alcanza el stock para restar esa cantidad",
           });
         }
         const notes = yield* requireTrimmed(
@@ -1586,7 +1586,7 @@ const makeD1Service = (
         const designWrap = yield* getDesignWithRecipeEffect(input.designId);
         if (designWrap.recipe.length === 0) {
           return yield* new ValidationError({
-            message: `Design "${designWrap.design.name}" has no recipe materials yet`,
+            message: `El modelo «${designWrap.design.name}» todavía no tiene receta`,
           });
         }
 
@@ -1642,7 +1642,7 @@ const makeD1Service = (
 
         if (shortages.length > 0) {
           return yield* new InsufficientStockError({
-            message: `Not enough stock to build ${quantityBuilt} × ${designWrap.design.name}`,
+            message: `No alcanza el stock para armar ${quantityBuilt} × ${designWrap.design.name}`,
             shortages,
           });
         }
@@ -1718,7 +1718,7 @@ const makeD1Service = (
                 }
               }
               return yield* new InsufficientStockError({
-                message: `Insufficient stock after concurrent update for ${designWrap.design.name}`,
+                message: `No alcanzó el stock para armar ${designWrap.design.name}`,
                 shortages: raceShortages,
               });
             });

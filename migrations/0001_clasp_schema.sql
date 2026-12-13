@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS materials (
   stock_qty_millis INTEGER NOT NULL CHECK(stock_qty_millis >= 0),
   low_stock_threshold_millis INTEGER NOT NULL DEFAULT 0 CHECK(low_stock_threshold_millis >= 0),
   current_unit_cost_micros INTEGER NOT NULL DEFAULT 0 CHECK(current_unit_cost_micros >= 0),
-  currency TEXT NOT NULL DEFAULT 'USD',
+  currency TEXT NOT NULL DEFAULT 'ARS',
   notes TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,

@@ -2,7 +2,7 @@
 
 ## Authentication & Access Control
 
-Clasp is a single-shop private web application protected by:
+Argolla is a single-shop private web application protected by:
 
 1. **Google OAuth 2.0 + PKCE (`S256`)** with a signed/HttpOnly CSRF `state` and PKCE transaction cookie (`clasp_oauth_tx`).
 2. **Strict Email Allowlist:** Only verified Google accounts (`email_verified === true`) matching an address in `ALLOWED_EMAILS` can create a session.
@@ -12,4 +12,4 @@ Clasp is a single-shop private web application protected by:
 
 ## Reporting a Vulnerability
 
-If you discover a security vulnerability, please avoid posting live exploits in public issues. Report it privately through GitHub Security Advisories for `HanifCarroll/clasp`.
+If you discover a security vulnerability, please avoid posting live exploits in public issues. Report it privately through GitHub Security Advisories for `HanifCarroll/argolla`.

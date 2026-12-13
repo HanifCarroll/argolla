@@ -1,9 +1,11 @@
-const CACHE_NAME = "clasp-shell-v1";
+const CACHE_NAME = "argolla-shell-v1";
 const STATIC_ASSETS = [
   "/manifest.webmanifest",
+  "/favicon.ico",
+  "/icons/favicon-32.png",
+  "/icons/apple-touch-icon.png",
   "/icons/icon-192.png",
   "/icons/icon-512.png",
-  "/icons/icon.svg",
 ];
 
 self.addEventListener("install", (event) => {
@@ -35,7 +37,8 @@ self.addEventListener("fetch", (event) => {
   }
   if (
     url.pathname.startsWith("/icons/") ||
-    url.pathname === "/manifest.webmanifest"
+    url.pathname === "/manifest.webmanifest" ||
+    url.pathname === "/favicon.ico"
   ) {
     event.respondWith(
       caches

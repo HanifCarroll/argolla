@@ -588,7 +588,7 @@ export class ClaspClient extends Context.Service<
           stockQtyMillis: payload.stockQtyMillis,
           lowStockThresholdMillis: payload.lowStockThresholdMillis,
           currentUnitCostMicros: payload.currentUnitCostMicros,
-          currency: "USD",
+          currency: "ARS",
           notes: payload.notes,
           createdAt: "2026-12-13T00:00:00.000Z",
           updatedAt: "2026-12-13T00:00:00.000Z",
@@ -705,7 +705,7 @@ export class ClaspClient extends Context.Service<
 }
 
 export class LoadWorkspaceCommand extends Command.Service<LoadWorkspaceCommand>()(
-  "clasp/LoadWorkspace",
+  "argolla/LoadWorkspace",
   { args: {}, success: WorkspaceCommandResultSchema }
 ) {
   static readonly layer = this.toLayer(
@@ -721,7 +721,7 @@ export class LoadWorkspaceCommand extends Command.Service<LoadWorkspaceCommand>(
 }
 
 export class LoadMaterialHistoryCommand extends Command.Service<LoadMaterialHistoryCommand>()(
-  "clasp/LoadMaterialHistory",
+  "argolla/LoadMaterialHistory",
   {
     args: { materialId: Schema.String },
     success: MaterialHistoryResultSchema,
@@ -745,7 +745,7 @@ export class LoadMaterialHistoryCommand extends Command.Service<LoadMaterialHist
 }
 
 export class CreateMaterialCommand extends Command.Service<CreateMaterialCommand>()(
-  "clasp/CreateMaterial",
+  "argolla/CreateMaterial",
   {
     args: {
       name: Schema.String,
@@ -768,7 +768,7 @@ export class CreateMaterialCommand extends Command.Service<CreateMaterialCommand
         Effect.match(client.createMaterial(payload), {
           onSuccess: (m) => ({
             ok: true as const,
-            message: `Saved material "${m.name}".`,
+            message: `Insumo «${m.name}» guardado.`,
           }),
           onFailure: (err) => ({ ok: false as const, message: err.message }),
         });
@@ -777,7 +777,7 @@ export class CreateMaterialCommand extends Command.Service<CreateMaterialCommand
 }
 
 export class RecordPurchaseCommand extends Command.Service<RecordPurchaseCommand>()(
-  "clasp/RecordPurchase",
+  "argolla/RecordPurchase",
   {
     args: {
       materialId: Schema.String,
@@ -796,7 +796,7 @@ export class RecordPurchaseCommand extends Command.Service<RecordPurchaseCommand
         Effect.match(client.recordPurchase(payload), {
           onSuccess: () => ({
             ok: true as const,
-            message: "Purchase logged and unit cost updated.",
+            message: "¡Compra guardada! Stock y precio actualizados.",
           }),
           onFailure: (err) => ({ ok: false as const, message: err.message }),
         });
@@ -805,7 +805,7 @@ export class RecordPurchaseCommand extends Command.Service<RecordPurchaseCommand
 }
 
 export class RecordAdjustmentCommand extends Command.Service<RecordAdjustmentCommand>()(
-  "clasp/RecordAdjustment",
+  "argolla/RecordAdjustment",
   {
     args: {
       materialId: Schema.String,
@@ -822,7 +822,7 @@ export class RecordAdjustmentCommand extends Command.Service<RecordAdjustmentCom
         Effect.match(client.recordAdjustment(payload), {
           onSuccess: () => ({
             ok: true as const,
-            message: "Stock adjusted.",
+            message: "Stock actualizado.",
           }),
           onFailure: (err) => ({ ok: false as const, message: err.message }),
         });
@@ -831,7 +831,7 @@ export class RecordAdjustmentCommand extends Command.Service<RecordAdjustmentCom
 }
 
 export class CreateDesignCommand extends Command.Service<CreateDesignCommand>()(
-  "clasp/CreateDesign",
+  "argolla/CreateDesign",
   {
     args: {
       name: Schema.String,
@@ -850,7 +850,7 @@ export class CreateDesignCommand extends Command.Service<CreateDesignCommand>()(
         Effect.match(client.createDesign(payload), {
           onSuccess: (d) => ({
             ok: true as const,
-            message: `Created design "${d.design.name}".`,
+            message: `Modelo «${d.design.name}» guardado.`,
           }),
           onFailure: (err) => ({ ok: false as const, message: err.message }),
         });
@@ -859,7 +859,7 @@ export class CreateDesignCommand extends Command.Service<CreateDesignCommand>()(
 }
 
 export class SaveRecipeCommand extends Command.Service<SaveRecipeCommand>()(
-  "clasp/SaveRecipe",
+  "argolla/SaveRecipe",
   {
     args: {
       designId: Schema.String,
@@ -881,7 +881,7 @@ export class SaveRecipeCommand extends Command.Service<SaveRecipeCommand>()(
         Effect.match(client.saveRecipe(payload), {
           onSuccess: (d) => ({
             ok: true as const,
-            message: `Saved recipe for "${d.design.name}".`,
+            message: `Receta de «${d.design.name}» guardada.`,
           }),
           onFailure: (err) => ({ ok: false as const, message: err.message }),
         });
@@ -890,7 +890,7 @@ export class SaveRecipeCommand extends Command.Service<SaveRecipeCommand>()(
 }
 
 export class ComputeBatchPlanCommand extends Command.Service<ComputeBatchPlanCommand>()(
-  "clasp/ComputeBatchPlan",
+  "argolla/ComputeBatchPlan",
   {
     args: {
       targets: Schema.Array(
@@ -916,7 +916,7 @@ export class ComputeBatchPlanCommand extends Command.Service<ComputeBatchPlanCom
 }
 
 export class LogBuildCommand extends Command.Service<LogBuildCommand>()(
-  "clasp/LogBuild",
+  "argolla/LogBuild",
   {
     args: {
       designId: Schema.String,
@@ -933,7 +933,7 @@ export class LogBuildCommand extends Command.Service<LogBuildCommand>()(
         Effect.match(client.logBuild(payload), {
           onSuccess: (build) => ({
             ok: true as const,
-            message: `Built ${build.quantityBuilt} × ${build.designName}.`,
+            message: `¡Listo! Descontamos ${build.quantityBuilt} × ${build.designName}.`,
           }),
           onFailure: (err) => ({ ok: false as const, message: err.message }),
         });
@@ -942,7 +942,7 @@ export class LogBuildCommand extends Command.Service<LogBuildCommand>()(
 }
 
 export class VoidBuildCommand extends Command.Service<VoidBuildCommand>()(
-  "clasp/VoidBuild",
+  "argolla/VoidBuild",
   {
     args: { buildId: Schema.String },
     success: SimpleMutationResultSchema,
@@ -955,7 +955,7 @@ export class VoidBuildCommand extends Command.Service<VoidBuildCommand>()(
         Effect.match(client.voidBuild(buildId), {
           onSuccess: (build) => ({
             ok: true as const,
-            message: `Undid build of ${build.designName} and restored materials.`,
+            message: `Deshecho: devolvimos los insumos de «${build.designName}» al stock.`,
           }),
           onFailure: (err) => ({ ok: false as const, message: err.message }),
         });
@@ -964,7 +964,7 @@ export class VoidBuildCommand extends Command.Service<VoidBuildCommand>()(
 }
 
 export class PreparePhotoFileCommand extends Command.Service<PreparePhotoFileCommand>()(
-  "clasp/PreparePhotoFile",
+  "argolla/PreparePhotoFile",
   {
     args: {
       file: Schema.declare((input): input is File => input instanceof File),
@@ -985,7 +985,7 @@ export class PreparePhotoFileCommand extends Command.Service<PreparePhotoFileCom
 }
 
 export class EstimateVisionCommand extends Command.Service<EstimateVisionCommand>()(
-  "clasp/EstimateVision",
+  "argolla/EstimateVision",
   {
     args: {
       imageBase64: Schema.String,
@@ -1008,7 +1008,7 @@ export class EstimateVisionCommand extends Command.Service<EstimateVisionCommand
 }
 
 export class SaveVisionBenchmarkCommand extends Command.Service<SaveVisionBenchmarkCommand>()(
-  "clasp/SaveVisionBenchmark",
+  "argolla/SaveVisionBenchmark",
   {
     args: {
       designId: Schema.NullOr(Schema.String),
@@ -1038,7 +1038,7 @@ export class SaveVisionBenchmarkCommand extends Command.Service<SaveVisionBenchm
         Effect.match(client.saveVisionBenchmark(payload), {
           onSuccess: (bench) => ({
             ok: true as const,
-            message: `Saved benchmark for "${bench.designName}".`,
+            message: `Prueba de «${bench.designName}» guardada.`,
           }),
           onFailure: (err) => ({ ok: false as const, message: err.message }),
         });
@@ -1047,7 +1047,7 @@ export class SaveVisionBenchmarkCommand extends Command.Service<SaveVisionBenchm
 }
 
 export class SignOutCommand extends Command.Service<SignOutCommand>()(
-  "clasp/SignOut",
+  "argolla/SignOut",
   {
     args: {},
     success: SimpleMutationResultSchema,
@@ -1058,7 +1058,7 @@ export class SignOutCommand extends Command.Service<SignOutCommand>()(
       const client = yield* ClaspClient;
       return () =>
         Effect.match(client.signOut, {
-          onSuccess: () => ({ ok: true as const, message: "Signed out." }),
+          onSuccess: () => ({ ok: true as const, message: "Cerraste sesión." }),
           onFailure: (err) => ({ ok: false as const, message: err.message }),
         });
     })

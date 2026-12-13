@@ -59,7 +59,7 @@ interface InventoryState {
   voidedBuildIds: Array<string>;
 }
 
-const ORIGIN = "https://clasp.hanifcarroll.com";
+const ORIGIN = "https://argolla.hanifcarroll.com";
 
 const createAppHandler = (d1: D1Database) => {
   const layer = makeServerRouterLayer({
@@ -128,7 +128,7 @@ const inventoryHost = host<
   InventorySnapshot
 >({
   open: async () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "tear-clasp-"));
+    const dir = mkdtempSync(path.join(tmpdir(), "tear-argolla-"));
     const store = new D1Store("DB", path.join(dir, "db.sqlite"));
     const ctx: BindingContext = {
       node: "web",
@@ -293,7 +293,7 @@ export default test<
   InventoryState,
   { inventory: typeof inventoryHost }
 >({
-  id: "clasp-inventory-d1",
+  id: "argolla-inventory-d1",
   maxSteps: 14,
   concurrency: 2,
   hosts: { inventory: inventoryHost },

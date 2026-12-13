@@ -15,18 +15,17 @@ export function renderLoginView(h: Html.H<AppMessage>, model: AppModel) {
       h.div
         .class("mb-5 flex items-center gap-3.5")
         .children(
-          h.div
-            .class(
-              "flex h-12 w-12 items-center justify-center rounded-2xl bg-primary text-xl font-bold text-primary-foreground"
-            )
-            .children("C"),
+          h.img
+            .attr("src", "/icons/icon-192.png")
+            .attr("alt", "Argolla")
+            .class("h-12 w-12 rounded-2xl border border-border object-cover"),
           h.div.children(
             h.h1
               .class("text-xl font-semibold tracking-tight")
-              .children("Welcome to Clasp"),
+              .children("Te damos la bienvenida a Argolla"),
             h.p
               .class("text-sm text-muted-foreground")
-              .children("Your jewelry supplies, costs & piece counts")
+              .children("Tus insumos, costos en pesos y piezas por armar")
           )
         ),
 
@@ -36,13 +35,13 @@ export function renderLoginView(h: Html.H<AppMessage>, model: AppModel) {
             .children(
               h.p
                 .class("text-sm text-muted-foreground")
-                .children(`Signed in as ${user.email}.`),
+                .children(`Ingresaste como ${user.email}.`),
               h.a
                 .attr("href", AppRoute.Home.href())
                 .class(
                   "flex min-h-12 w-full items-center justify-center rounded-xl bg-primary px-4 py-3 text-base font-semibold text-primary-foreground transition hover:opacity-95"
                 )
-                .children("Open My Shop")
+                .children("Abrir mi taller")
             )
         : h.div
             .class("space-y-4")
@@ -50,7 +49,7 @@ export function renderLoginView(h: Html.H<AppMessage>, model: AppModel) {
               h.p
                 .class("text-sm leading-relaxed text-muted-foreground")
                 .children(
-                  "Keep track of your chains, pearls, store item codes, and how many pieces you can make right now."
+                  "Llevá el control de tus cadenas, perlas, códigos del local y cuántas piezas podés armar en cualquier momento."
                 ),
               h.a
                 .attr("href", "/auth/google")
@@ -59,12 +58,12 @@ export function renderLoginView(h: Html.H<AppMessage>, model: AppModel) {
                 )
                 .children(
                   makeGoogleGIcon(h, "h-5 w-5 shrink-0"),
-                  h.span.children("Continue with Google")
+                  h.span.children("Continuar con Google")
                 ),
               h.p
                 .class("text-center text-xs text-muted-foreground")
                 .children(
-                  "Private shop space. You stay signed in on this phone."
+                  "Espacio privado de tu taller. Tu sesión queda abierta en este celular."
                 )
             )
     );

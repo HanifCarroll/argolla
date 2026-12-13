@@ -5,11 +5,22 @@ import {
   formatMoneyMicros,
   formatQtyWithUnit,
   type BuildRecord,
+  type DesignCategory,
   type DesignForecast,
 } from "../domain/types.ts";
 import { AppRoute } from "../routes.ts";
 import { makeCheckCircleIcon } from "./icons.ts";
 import { AppMessage, type AppModel } from "./model.ts";
+
+const DESIGN_CATEGORY_LABELS: Record<DesignCategory, string> = {
+  necklace: "Collar",
+  bracelet: "Pulsera",
+  earrings: "Aros",
+  ring: "Anillo",
+  anklet: "Tobillera",
+  charm: "Dije",
+  other: "Otro",
+};
 
 const stepClass = (done: boolean): string =>
   `flex items-center justify-between gap-3 rounded-xl border p-3.5 ${
@@ -29,11 +40,11 @@ const renderGettingStartedCard = (
       h.div.children(
         h.h2
           .class("text-base font-semibold")
-          .children("Get started in 3 quick steps"),
+          .children("Empezá en 3 pasos simples"),
         h.p
           .class("text-xs text-muted-foreground")
           .children(
-            "Set up your supplies and recipes once. Clasp does the math after that."
+            "Cargá tus insumos y recetas una sola vez. Después Argolla hace las cuentas por vos."
           )
       ),
       h.div.class("space-y-2.5").children(
@@ -51,11 +62,11 @@ const renderGettingStartedCard = (
               h.div.children(
                 h.p
                   .class("text-sm font-semibold")
-                  .children("Add your supplies"),
+                  .children("Cargá tus insumos"),
                 h.p
                   .class("text-xs text-muted-foreground")
                   .children(
-                    "Chains, pearls, clasps, where you buy them, and what you paid."
+                    "Cadenas, perlas, broches, dónde los comprás y cuánto pagaste."
                   )
               )
             ),
@@ -64,7 +75,7 @@ const renderGettingStartedCard = (
             .class(
               "inline-flex min-h-10 shrink-0 items-center rounded-xl bg-primary px-3.5 text-xs font-semibold text-primary-foreground"
             )
-            .children(hasMaterials ? "View supplies" : "Add supply")
+            .children(hasMaterials ? "Ver insumos" : "Agregar insumo")
         ),
         h.div.class(stepClass(hasReadyRecipe)).children(
           h.div
@@ -80,12 +91,10 @@ const renderGettingStartedCard = (
               h.div.children(
                 h.p
                   .class("text-sm font-semibold")
-                  .children("Add a piece you make & its recipe"),
+                  .children("Creá un modelo y su receta"),
                 h.p
                   .class("text-xs text-muted-foreground")
-                  .children(
-                    "Measure 1 finished piece once so we know which supplies it uses."
-                  )
+                  .children("Anotá una vez qué lleva armar 1 pieza terminada.")
               )
             ),
           h.a
@@ -93,7 +102,7 @@ const renderGettingStartedCard = (
             .class(
               "inline-flex min-h-10 shrink-0 items-center rounded-xl border border-border bg-surface px-3.5 text-xs font-semibold hover:bg-muted"
             )
-            .children(hasReadyRecipe ? "View designs" : "Add design")
+            .children(hasReadyRecipe ? "Ver modelos" : "Agregar modelo")
         ),
         h.div
           .class(stepClass(false))
@@ -109,11 +118,11 @@ const renderGettingStartedCard = (
                 h.div.children(
                   h.p
                     .class("text-sm font-semibold")
-                    .children('Tap "I made 1" whenever you finish a piece'),
+                    .children("Tocá «Hice 1» cada vez que terminés una pieza"),
                   h.p
                     .class("text-xs text-muted-foreground")
                     .children(
-                      "Your stock updates automatically, and you can always tap Undo."
+                      "Se descuenta todo del stock automáticamente, y siempre podés tocar Deshacer."
                     )
                 )
               )
@@ -133,17 +142,19 @@ const renderForecastCard = (
   const canLog = hasRecipe && forecast.canBuild >= validQty && !model.busy;
 
   let badgeClass = "bg-success/15 text-success";
-  let badgeText = `Can make ${forecast.canBuild}`;
+  let badgeText = `Podés armar ${forecast.canBuild}`;
   if (!hasRecipe) {
     badgeClass = "bg-muted text-muted-foreground";
-    badgeText = "Add recipe first";
+    badgeText = "Falta la receta";
   } else if (forecast.canBuild === 0) {
     badgeClass = "bg-danger/15 text-danger";
-    badgeText = "Need supplies";
+    badgeText = "Faltan insumos";
   } else if (forecast.canBuild <= 3) {
     badgeClass = "bg-warning/15 text-warning";
-    badgeText = `Only ${forecast.canBuild} left`;
+    badgeText = `Quedan solo ${forecast.canBuild}`;
   }
+
+  const catLabel = DESIGN_CATEGORY_LABELS[forecast.category];
 
   return h.article
     .class(
@@ -161,11 +172,9 @@ const renderForecastCard = (
                   .class("truncate text-base font-semibold tracking-tight")
                   .children(forecast.designName),
                 h.p
-                  .class("text-xs capitalize text-muted-foreground")
+                  .class("text-xs text-muted-foreground")
                   .children(
-                    forecast.sku
-                      ? `${forecast.category} · ${forecast.sku}`
-                      : forecast.category
+                    forecast.sku ? `${catLabel} · ${forecast.sku}` : catLabel
                   )
               ),
             h.span
@@ -181,9 +190,7 @@ const renderForecastCard = (
           )
           .children(
             h.div.children(
-              h.span
-                .class("block text-muted-foreground")
-                .children("Cost to make"),
+              h.span.class("block text-muted-foreground").children("Costo"),
               h.span
                 .class("text-sm font-semibold tabular-nums")
                 .children(formatMoneyMicros(forecast.unitCostMicros))
@@ -191,7 +198,7 @@ const renderForecastCard = (
             h.div.children(
               h.span
                 .class("block text-muted-foreground")
-                .children("Sell price"),
+                .children("Precio venta"),
               h.span
                 .class("text-sm font-semibold tabular-nums")
                 .children(
@@ -201,13 +208,13 @@ const renderForecastCard = (
                 )
             ),
             h.div.children(
-              h.span.class("block text-muted-foreground").children("Profit"),
+              h.span.class("block text-muted-foreground").children("Ganancia"),
               h.span
                 .class("text-sm font-semibold tabular-nums")
                 .children(
                   forecast.grossMarginPct === null
                     ? "—"
-                    : `${forecast.grossMarginPct}%`
+                    : `${String(forecast.grossMarginPct).replace(".", ",")}%`
                 )
             )
           ),
@@ -216,12 +223,12 @@ const renderForecastCard = (
           ? h.p
               .class("text-xs text-muted-foreground")
               .children(
-                `Runs out first: ${forecast.bottleneckMaterialNames.join(", ")}`
+                `Se acaba primero: ${forecast.bottleneckMaterialNames.join(", ")}`
               )
           : h.p
               .class("text-xs text-muted-foreground")
               .children(
-                "Add its supplies in Designs to see how many you can make."
+                "Cargá su receta en Modelos para ver cuántas podés armar."
               )
       ),
 
@@ -241,7 +248,7 @@ const renderForecastCard = (
                 })
                   .attr(
                     "aria-label",
-                    `Decrease count for ${forecast.designName}`
+                    `Restar cantidad de ${forecast.designName}`
                   )
                   .class(
                     "min-h-11 min-w-11 text-base font-bold hover:bg-muted disabled:opacity-40"
@@ -257,7 +264,7 @@ const renderForecastCard = (
                 })
                   .attr("type", "number")
                   .attr("min", "1")
-                  .attr("aria-label", `How many ${forecast.designName} made`)
+                  .attr("aria-label", `Cuántos ${forecast.designName} hiciste`)
                   .class(
                     "min-h-11 w-12 bg-transparent text-center text-base font-semibold tabular-nums"
                   ),
@@ -273,7 +280,7 @@ const renderForecastCard = (
                 })
                   .attr(
                     "aria-label",
-                    `Increase count for ${forecast.designName}`
+                    `Sumar cantidad de ${forecast.designName}`
                   )
                   .class(
                     "min-h-11 min-w-11 text-base font-bold hover:bg-muted disabled:opacity-40"
@@ -295,9 +302,7 @@ const renderForecastCard = (
                 }`
               )
               .children(
-                forecast.canBuild === 0
-                  ? "Out of supplies"
-                  : `I made ${validQty}`
+                forecast.canBuild === 0 ? "Sin insumos" : `Hice ${validQty}`
               )
           )
         : h.a
@@ -305,7 +310,7 @@ const renderForecastCard = (
             .class(
               "inline-flex min-h-11 items-center justify-center rounded-xl border border-border px-4 text-sm font-semibold hover:bg-muted"
             )
-            .children("Add Recipe")
+            .children("Armar receta")
     );
 };
 
@@ -336,13 +341,13 @@ const renderBuildRow = (
                     .class(
                       "rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground"
                     )
-                    .children("Undone")
+                    .children("Deshecho")
                 : null
             ),
           h.p
             .class("text-xs text-muted-foreground tabular-nums")
             .children(
-              `${formatMoneyMicros(build.totalCostMicros)} supplies · ${build.builtAt.slice(0, 10)}`
+              `${formatMoneyMicros(build.totalCostMicros)} en insumos · ${build.builtAt.slice(0, 10)}`
             )
         ),
       isVoided
@@ -354,7 +359,7 @@ const renderBuildRow = (
             .class(
               "min-h-10 shrink-0 rounded-xl border border-border px-3.5 py-2 text-xs font-semibold hover:bg-muted"
             )
-            .children("Undo")
+            .children("Deshacer")
     );
 };
 
@@ -381,7 +386,7 @@ export function renderDashboardView(h: Html.H<AppMessage>, model: AppModel) {
               .children(
                 h.p
                   .class("text-xs text-muted-foreground")
-                  .children("Ready to make"),
+                  .children("Listos para armar"),
                 h.p
                   .class("mt-1 text-2xl font-bold tabular-nums")
                   .children(`${readyDesigns}/${forecasts.length}`)
@@ -391,7 +396,7 @@ export function renderDashboardView(h: Html.H<AppMessage>, model: AppModel) {
               .children(
                 h.p
                   .class("text-xs text-muted-foreground")
-                  .children("Running low"),
+                  .children("Stock bajo"),
                 h.p
                   .class(
                     `mt-1 text-2xl font-bold tabular-nums ${lowStock.length > 0 ? "text-warning" : ""}`
@@ -403,7 +408,7 @@ export function renderDashboardView(h: Html.H<AppMessage>, model: AppModel) {
               .children(
                 h.p
                   .class("text-xs text-muted-foreground")
-                  .children("Made recently"),
+                  .children("Hechos hace poco"),
                 h.p
                   .class("mt-1 text-2xl font-bold tabular-nums")
                   .children(
@@ -418,11 +423,11 @@ export function renderDashboardView(h: Html.H<AppMessage>, model: AppModel) {
         h.div.children(
           h.h1
             .class("text-lg font-semibold tracking-tight sm:text-xl")
-            .children("What you can make"),
+            .children("Qué podés armar"),
           h.p
             .class("text-xs text-muted-foreground")
             .children(
-              'Tap "I made 1" when you finish a piece to take its supplies out of stock automatically.'
+              "Tocá «Hice 1» cuando terminés una pieza para descontar sus insumos automáticamente."
             )
         ),
         hasReadyRecipe
@@ -433,7 +438,9 @@ export function renderDashboardView(h: Html.H<AppMessage>, model: AppModel) {
               .class(
                 "min-h-10 shrink-0 rounded-xl border border-border bg-surface px-3.5 py-2 text-xs font-semibold hover:bg-muted"
               )
-              .children(model.batchPlanOpen ? "Hide list" : "Shopping List")
+              .children(
+                model.batchPlanOpen ? "Ocultar lista" : "Lista de compras"
+              )
           : null
       ),
 
@@ -444,17 +451,17 @@ export function renderDashboardView(h: Html.H<AppMessage>, model: AppModel) {
               h.div.children(
                 h.h2
                   .class("text-sm font-semibold")
-                  .children("Market & Restock Shopping List"),
+                  .children("Lista de compras para reponer"),
                 h.p
                   .class("text-xs text-muted-foreground")
                   .children(
-                    "Type how many of each piece you want to make and we'll list everything you need to buy by store."
+                    "Escribí cuántas piezas de cada modelo querés armar y te mostramos qué comprar en cada local."
                   )
               ),
               forecasts.length === 0
                 ? h.p
                     .class("text-xs text-muted-foreground")
-                    .children("Add a design and its recipe first.")
+                    .children("Primero creá un modelo y su receta.")
                 : h.div.class("grid gap-2 sm:grid-cols-2").children(
                     ...forecasts.map((f) =>
                       h.div
@@ -491,7 +498,7 @@ export function renderDashboardView(h: Html.H<AppMessage>, model: AppModel) {
                 .class(
                   "min-h-11 rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground hover:opacity-95"
                 )
-                .children("Show what to buy"),
+                .children("Ver qué comprar"),
 
               model.batchPlanResult
                 ? h.div
@@ -501,8 +508,8 @@ export function renderDashboardView(h: Html.H<AppMessage>, model: AppModel) {
                         .class("text-sm font-semibold tabular-nums")
                         .children(
                           model.batchPlanResult.canFulfillAll
-                            ? `You already have everything in stock! Material cost: ${formatMoneyMicros(model.batchPlanResult.totalBuildCostMicros)}`
-                            : `Need to buy ${model.batchPlanResult.shortfalls.length} items · About ${formatMoneyMicros(model.batchPlanResult.totalEstimatedRestockCostMicros)}`
+                            ? `¡Ya tenés todo en stock! Costo de materiales: ${formatMoneyMicros(model.batchPlanResult.totalBuildCostMicros)}`
+                            : `Faltan comprar ${model.batchPlanResult.shortfalls.length} insumos · Aprox. ${formatMoneyMicros(model.batchPlanResult.totalEstimatedRestockCostMicros)}`
                         ),
                       ...model.batchPlanResult.shortfalls.map((s) =>
                         h.div
@@ -513,12 +520,12 @@ export function renderDashboardView(h: Html.H<AppMessage>, model: AppModel) {
                             h.span
                               .class("font-medium")
                               .children(
-                                `${s.supplierName}${s.supplierCode ? ` (Code: ${s.supplierCode})` : ""} — ${s.materialName}`
+                                `${s.supplierName}${s.supplierCode ? ` (Cód: ${s.supplierCode})` : ""} — ${s.materialName}`
                               ),
                             h.span
                               .class("font-semibold text-danger tabular-nums")
                               .children(
-                                `Buy ${formatQtyWithUnit(s.deficitMillis, s.unit)} (~${formatMoneyMicros(s.estimatedRestockCostMicros)})`
+                                `Comprar ${formatQtyWithUnit(s.deficitMillis, s.unit)} (~${formatMoneyMicros(s.estimatedRestockCostMicros)})`
                               )
                           )
                       )
@@ -540,7 +547,7 @@ export function renderDashboardView(h: Html.H<AppMessage>, model: AppModel) {
           .children(
             h.h2
               .class("text-base font-semibold tracking-tight")
-              .children("Running low — restock soon"),
+              .children("Stock bajo — reponer pronto"),
             h.ul
               .class("grid gap-2 sm:grid-cols-2")
               .children(
@@ -558,7 +565,7 @@ export function renderDashboardView(h: Html.H<AppMessage>, model: AppModel) {
                             .class("text-xs text-muted-foreground")
                             .children(
                               m.supplierCode
-                                ? `${m.supplierName} · Code: ${m.supplierCode}`
+                                ? `${m.supplierName} · Cód: ${m.supplierCode}`
                                 : m.supplierName
                             )
                         ),
@@ -579,7 +586,7 @@ export function renderDashboardView(h: Html.H<AppMessage>, model: AppModel) {
           .children(
             h.h2
               .class("text-base font-semibold tracking-tight")
-              .children("Recently made"),
+              .children("Hechos hace poco"),
             h.ul
               .class("space-y-2")
               .children(...builds.map((b) => renderBuildRow(h, b, model.busy)))

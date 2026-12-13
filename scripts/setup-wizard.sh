@@ -201,13 +201,13 @@ finish() {
 
 run_wizard() {
 
-local origin="https://clasp.hanifcarroll.com"
+local origin="https://argolla.hanifcarroll.com"
 if [[ -f "app.recipe.json" ]] && command -v python3 >/dev/null 2>&1; then
-  origin=$(python3 -c "import json; d=json.load(open('app.recipe.json')); print(d.get('origin','https://clasp.hanifcarroll.com'))")
+  origin=$(python3 -c "import json; d=json.load(open('app.recipe.json')); print(d.get('origin','https://argolla.hanifcarroll.com'))")
 fi
 
 TOTAL_STAGES=5
-banner "Clasp (clasp.hanifcarroll.com) setup"
+banner "Argolla (argolla.hanifcarroll.com) setup"
 
 stage "GitHub workflow scope"
 say "GitHub Actions workflows require the 'workflow' token scope on gh."

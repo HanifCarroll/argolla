@@ -4,6 +4,7 @@ import type { Html } from "@effect/ui/html";
 import {
   formatMoneyMicros,
   formatQtyWithUnit,
+  formatUnitShort,
   toQtyMillis,
 } from "../domain/types.ts";
 import { scoreVisionBenchmark } from "../domain/vision-accuracy.ts";
@@ -13,12 +14,12 @@ const confidenceBadge = (
   confidence: number
 ): { readonly label: string; readonly cls: string } => {
   if (confidence >= 0.8) {
-    return { label: "Sure", cls: "bg-success/15 text-success" };
+    return { label: "Segura", cls: "bg-success/15 text-success" };
   }
   if (confidence >= 0.5) {
-    return { label: "Pretty sure", cls: "bg-warning/15 text-warning" };
+    return { label: "Bastante segura", cls: "bg-warning/15 text-warning" };
   }
-  return { label: "Guess", cls: "bg-muted text-muted-foreground" };
+  return { label: "Estimado", cls: "bg-muted text-muted-foreground" };
 };
 
 export function renderVisionView(h: Html.H<AppMessage>, model: AppModel) {
@@ -51,11 +52,11 @@ export function renderVisionView(h: Html.H<AppMessage>, model: AppModel) {
       h.div.children(
         h.h1
           .class("text-lg font-semibold tracking-tight sm:text-xl")
-          .children("Photo Check"),
+          .children("Foto IA"),
         h.p
           .class("text-xs text-muted-foreground")
           .children(
-            "Take a photo of a finished piece. AI will try to count the supplies it used so you can compare against your real count."
+            "Sacale una foto a una pieza terminada. La IA intenta contar qué insumos usaste para comparar con tu cuenta real."
           )
       ),
 
@@ -68,7 +69,7 @@ export function renderVisionView(h: Html.H<AppMessage>, model: AppModel) {
                 .children(
                   h.p
                     .class("text-xs text-muted-foreground")
-                    .children("Photos checked"),
+                    .children("Fotos probadas"),
                   h.p
                     .class("mt-1 text-xl font-bold tabular-nums")
                     .children(String(summary.verifiedCount))
@@ -78,7 +79,7 @@ export function renderVisionView(h: Html.H<AppMessage>, model: AppModel) {
                 .children(
                   h.p
                     .class("text-xs text-muted-foreground")
-                    .children("Exact matches"),
+                    .children("Aciertos exactos"),
                   h.p
                     .class("mt-1 text-xl font-bold tabular-nums")
                     .children(
@@ -92,13 +93,13 @@ export function renderVisionView(h: Html.H<AppMessage>, model: AppModel) {
                 .children(
                   h.p
                     .class("text-xs text-muted-foreground")
-                    .children("Avg. difference"),
+                    .children("Diferencia prom."),
                   h.p
                     .class("mt-1 text-xl font-bold tabular-nums")
                     .children(
                       summary.avgMapePct === null
                         ? "—"
-                        : `±${summary.avgMapePct}%`
+                        : `±${String(summary.avgMapePct).replace(".", ",")}%`
                     )
                 ),
               h.div
@@ -106,7 +107,7 @@ export function renderVisionView(h: Html.H<AppMessage>, model: AppModel) {
                 .children(
                   h.p
                     .class("text-xs text-muted-foreground")
-                    .children("Supplies spotted"),
+                    .children("Insumos detectados"),
                   h.p
                     .class("mt-1 text-xl font-bold tabular-nums")
                     .children(
@@ -124,12 +125,10 @@ export function renderVisionView(h: Html.H<AppMessage>, model: AppModel) {
         "space-y-4 rounded-2xl border border-border bg-surface p-4 shadow-xs sm:p-5"
       )
       .children(
-        h.h2
-          .class("text-base font-semibold")
-          .children("Check a finished piece"),
+        h.h2.class("text-base font-semibold").children("Probar con una foto"),
         h.div.class("grid gap-3.5 sm:grid-cols-2").children(
           h.label.class("block space-y-1 text-xs font-medium").children(
-            h.span.children("Which piece is this?"),
+            h.span.children("¿Qué modelo es?"),
             h.select
               .on("change", ({ value }) =>
                 AppMessage.SelectedVisionDesign({ designId: value })
@@ -144,7 +143,7 @@ export function renderVisionView(h: Html.H<AppMessage>, model: AppModel) {
                     "selected",
                     lab.selectedDesignId === "" ? "" : undefined
                   )
-                  .children("A new piece"),
+                  .children("Una pieza nueva"),
                 ...model.workspace.designs.map((d) => {
                   const opt = h.option.attr("value", d.design.id);
                   return (
@@ -157,7 +156,7 @@ export function renderVisionView(h: Html.H<AppMessage>, model: AppModel) {
           ),
           lab.selectedDesignId === ""
             ? h.label.class("block space-y-1 text-xs font-medium").children(
-                h.span.children("Piece name"),
+                h.span.children("Nombre de la pieza"),
                 Input(h, {
                   props: {
                     value: lab.customDesignName,
@@ -166,7 +165,7 @@ export function renderVisionView(h: Html.H<AppMessage>, model: AppModel) {
                   onUpdate: ({ value }) =>
                     AppMessage.UpdatedVisionCustomName({ value }),
                 })
-                  .attr("placeholder", "e.g. Pearl Drop Necklace")
+                  .attr("placeholder", "Ej: Collar con perla y dije")
                   .class(
                     "min-h-11 w-full rounded-xl border border-border bg-background px-3.5 text-base"
                   )
@@ -203,13 +202,13 @@ export function renderVisionView(h: Html.H<AppMessage>, model: AppModel) {
                     )
                   )
                   .children(
-                    lab.photoName
-                      ? "Pick a different photo"
-                      : "Take or choose a photo"
+                    lab.photoName ? "Elegir otra foto" : "Sacar o elegir foto"
                   ),
                 h.p
                   .class("text-xs text-muted-foreground")
-                  .children("Photos stay private and are never saved.")
+                  .children(
+                    "Las fotos quedan privadas y no se guardan en ningún lado."
+                  )
               ),
         }),
 
@@ -217,7 +216,7 @@ export function renderVisionView(h: Html.H<AppMessage>, model: AppModel) {
           ? h.div.class("flex flex-wrap items-center gap-4").children(
               h.img
                 .attr("src", lab.photoDataUrl)
-                .attr("alt", "Selected jewelry photo")
+                .attr("alt", "Foto de la pieza elegida")
                 .class(
                   "h-32 w-32 rounded-2xl border border-border object-cover"
                 ),
@@ -233,8 +232,8 @@ export function renderVisionView(h: Html.H<AppMessage>, model: AppModel) {
                 )
                 .children(
                   lab.estimating
-                    ? "Looking at photo..."
-                    : "Count materials from photo"
+                    ? "Analizando foto..."
+                    : "Contar insumos en la foto"
                 )
             )
           : null,
@@ -247,7 +246,7 @@ export function renderVisionView(h: Html.H<AppMessage>, model: AppModel) {
                   h.div.children(
                     h.h3
                       .class("text-sm font-semibold")
-                      .children("AI guesses vs. your real count"),
+                      .children("Estimación IA vs. tu cuenta real"),
                     lab.estimateNotes
                       ? h.p
                           .class("text-xs text-muted-foreground")
@@ -260,7 +259,7 @@ export function renderVisionView(h: Html.H<AppMessage>, model: AppModel) {
                           "rounded-full bg-accent px-3 py-1 text-xs font-semibold tabular-nums"
                         )
                         .children(
-                          `Exact match: ${liveScore.exactMatchPct ?? "—"}% · Est. ${formatMoneyMicros(liveScore.estimatedCostMicros)} vs. Real ${formatMoneyMicros(liveScore.actualCostMicros)}`
+                          `Acierto: ${liveScore.exactMatchPct ?? "—"}% · Est. ${formatMoneyMicros(liveScore.estimatedCostMicros)} vs. Real ${formatMoneyMicros(liveScore.actualCostMicros)}`
                         )
                     : null
                 ),
@@ -268,6 +267,7 @@ export function renderVisionView(h: Html.H<AppMessage>, model: AppModel) {
               h.div.class("space-y-2").children(
                 ...lab.lines.map((line, index) => {
                   const badge = confidenceBadge(line.confidence);
+                  const unitLabel = formatUnitShort(line.unit);
                   return h.div
                     .class(
                       "flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-background px-3.5 py-2.5 text-xs"
@@ -291,13 +291,13 @@ export function renderVisionView(h: Html.H<AppMessage>, model: AppModel) {
                           h.p
                             .class("text-muted-foreground tabular-nums")
                             .children(
-                              `AI guessed: ${formatQtyWithUnit(line.estimatedQtyMillis, line.unit)}${line.reasoning ? ` · ${line.reasoning}` : ""}`
+                              `La IA estimó: ${formatQtyWithUnit(line.estimatedQtyMillis, line.unit)}${line.reasoning ? ` · ${line.reasoning}` : ""}`
                             )
                         ),
                       h.label.class("flex items-center gap-2").children(
                         h.span
                           .class("text-muted-foreground")
-                          .children(`Your count (${line.unit}):`),
+                          .children(`Tu cuenta (${unitLabel}):`),
                         Input(h, {
                           props: {
                             value: line.actualQtyInput,
@@ -329,7 +329,7 @@ export function renderVisionView(h: Html.H<AppMessage>, model: AppModel) {
               })
                 .attr(
                   "placeholder",
-                  "Note about lighting or photo angle (optional)"
+                  "Nota sobre la luz o el ángulo de la foto (opcional)"
                 )
                 .class(
                   "min-h-11 w-full rounded-xl border border-border bg-background px-3.5 text-base"
@@ -346,7 +346,7 @@ export function renderVisionView(h: Html.H<AppMessage>, model: AppModel) {
                   .class(
                     "min-h-11 rounded-xl bg-primary px-4 text-sm font-semibold text-primary-foreground"
                   )
-                  .children("Save comparison"),
+                  .children("Guardar prueba"),
 
                 lab.selectedDesignId.length > 0
                   ? Button(h, {
@@ -359,7 +359,7 @@ export function renderVisionView(h: Html.H<AppMessage>, model: AppModel) {
                       .class(
                         "min-h-11 rounded-xl border border-border px-4 text-sm font-semibold hover:bg-muted"
                       )
-                      .children("Use these counts as the recipe")
+                      .children("Usar estas cantidades como receta")
                   : null
               )
             )
@@ -371,11 +371,11 @@ export function renderVisionView(h: Html.H<AppMessage>, model: AppModel) {
       .children(
         h.h2
           .class("text-base font-semibold tracking-tight")
-          .children("Past photo checks"),
+          .children("Pruebas anteriores"),
         model.workspace.benchmarks.length === 0
           ? h.p
               .class("text-sm text-muted-foreground")
-              .children("No photo checks saved yet.")
+              .children("Todavía no guardaste ninguna prueba con foto.")
           : h.ul
               .class("space-y-2")
               .children(
@@ -401,12 +401,12 @@ export function renderVisionView(h: Html.H<AppMessage>, model: AppModel) {
                           h.p
                             .class("font-semibold")
                             .children(
-                              `Exact match ${b.overallExactMatchPct ?? "—"}% · Diff ±${b.overallMapePct ?? "—"}%`
+                              `Acierto ${b.overallExactMatchPct ?? "—"}% · Dif. ±${b.overallMapePct ?? "—"}%`
                             ),
                           h.p
                             .class("text-muted-foreground")
                             .children(
-                              `AI est. ${formatMoneyMicros(b.estimatedCostMicros)} vs. Real ${formatMoneyMicros(b.actualCostMicros)}`
+                              `Est. ${formatMoneyMicros(b.estimatedCostMicros)} vs. Real ${formatMoneyMicros(b.actualCostMicros)}`
                             )
                         )
                     )

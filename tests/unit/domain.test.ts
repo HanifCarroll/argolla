@@ -35,7 +35,7 @@ const makeMaterial = (
   stockQtyMillis: toQtyMillis(stock),
   lowStockThresholdMillis: toQtyMillis(10),
   currentUnitCostMicros: toCostMicros(unitCost),
-  currency: "USD",
+  currency: "ARS",
   notes: "",
   createdAt: "2026-12-13T00:00:00.000Z",
   updatedAt: "2026-12-13T00:00:00.000Z",
@@ -178,9 +178,10 @@ describe("domain forecasting, costing, and vision accuracy", () => {
   });
 
   it("formats sub-cent money and fractional quantities cleanly", () => {
-    expect(formatMoneyMicros(80)).toBe("$0.0080");
-    expect(formatMoneyMicros(15_000)).toBe("$1.50");
-    expect(formatQtyWithUnit(12_500, "cm")).toBe("12.5 cm");
+    expect(formatMoneyMicros(80)).toBe("$0,0080");
+    expect(formatMoneyMicros(15_000)).toBe("$1,50");
+    expect(formatMoneyMicros(15_000_000)).toBe("$1.500");
+    expect(formatQtyWithUnit(12_500, "cm")).toBe("12,5 cm");
     expect(computeLineCostMicros(2500, 80)).toBe(200);
   });
 

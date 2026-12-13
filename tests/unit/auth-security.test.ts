@@ -22,7 +22,7 @@ import {
 import { Db } from "../../src/services/Db.ts";
 import { VisionEstimator } from "../../src/services/VisionEstimator.ts";
 
-const PROD_ORIGIN = "https://clasp.hanifcarroll.com";
+const PROD_ORIGIN = "https://argolla.hanifcarroll.com";
 
 const runMigrations = async (db: D1Database): Promise<void> => {
   const dir = path.resolve(process.cwd(), "migrations");
@@ -67,7 +67,7 @@ describe("Google OAuth allowlist, rolling 1-year sessions, fail-closed auth, and
       workers: [
         {
           config: {
-            name: "clasp-auth-test",
+            name: "argolla-auth-test",
             compatibilityDate: "2026-08-25",
             manifest: {
               mainModule: "index.js",
@@ -80,7 +80,7 @@ describe("Google OAuth allowlist, rolling 1-year sessions, fail-closed auth, and
               },
             },
             env: {
-              DB: { type: "d1", id: "clasp-auth-db" },
+              DB: { type: "d1", id: "argolla-auth-db" },
             },
           },
         },
@@ -206,7 +206,7 @@ describe("Google OAuth allowlist, rolling 1-year sessions, fail-closed auth, and
       const state = authRedirect.searchParams.get("state") ?? "";
       const txCookie = extractCookieValue(
         startRes.headers.getSetCookie(),
-        "clasp_oauth_tx"
+        "argolla_oauth_tx"
       );
       expect(txCookie).toBeTruthy();
 
@@ -215,13 +215,15 @@ describe("Google OAuth allowlist, rolling 1-year sessions, fail-closed auth, and
           `${PROD_ORIGIN}/auth/google/callback?code=abc&state=${encodeURIComponent(state)}`,
           {
             headers: {
-              cookie: `clasp_oauth_tx=${encodeURIComponent(txCookie ?? "")}`,
+              cookie: `argolla_oauth_tx=${encodeURIComponent(txCookie ?? "")}`,
             },
           }
         )
       );
       expect(deniedRes.status).toBe(403);
-      expect(await deniedRes.text()).toContain("not on the shop allowlist");
+      expect(await deniedRes.text()).toContain(
+        "no está autorizada para entrar a este taller"
+      );
     } finally {
       await handler.dispose();
     }
@@ -241,15 +243,17 @@ describe("Google OAuth allowlist, rolling 1-year sessions, fail-closed auth, and
       const authUrl = new URL(startRes.headers.get("location") ?? "");
       const state = authUrl.searchParams.get("state") ?? "";
       const txCookie =
-        extractCookieValue(startRes.headers.getSetCookie(), "clasp_oauth_tx") ??
-        "";
+        extractCookieValue(
+          startRes.headers.getSetCookie(),
+          "argolla_oauth_tx"
+        ) ?? "";
 
       const cbRes = await handler.handler(
         new Request(
           `${PROD_ORIGIN}/auth/google/callback?code=valid-code&state=${encodeURIComponent(state)}`,
           {
             headers: {
-              cookie: `clasp_oauth_tx=${encodeURIComponent(txCookie)}`,
+              cookie: `argolla_oauth_tx=${encodeURIComponent(txCookie)}`,
             },
           }
         )
