@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.alchemy/
+.dev.vars
+.env
+.env.*
+!.env.example
+.wrangler/
+.tear-failures/
+*.log

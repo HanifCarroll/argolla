@@ -1,0 +1,14 @@
+pre-commit:
+  parallel: false
+  commands:
+    oxfmt:
+      glob: "*.{ts,tsx,js,jsx,mts,cts,mjs,cjs,json}"
+      exclude: "(migrations|dist)/"
+      run: bunx oxfmt --check {staged_files}
+    oxlint:
+      glob: "*.{ts,tsx,mts,cts}"
+      exclude: "(dist|tests)/"
+      run: bunx effect-tsgo oxlint --type-aware --deny-warnings {staged_files}
+    effect-diagnostics:
+      glob: "*.{ts,tsx,mts,cts}"
+      run: bunx effect-language-service diagnostics --project tsconfig.json --strict --format text

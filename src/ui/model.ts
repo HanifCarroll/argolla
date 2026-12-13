@@ -1,0 +1,342 @@
+import { UiSchema } from "@effect/ui";
+import { Option, Schema } from "effect";
+
+import {
+  BatchPlanResultSchema,
+  DesignCategorySchema,
+  MaterialCategorySchema,
+  MaterialPriceHistorySchema,
+  MaterialUnitSchema,
+  StockMovementSchema,
+  VisionEstimateResultSchema,
+  VisionProviderSchema,
+  type MaterialUnit,
+  toCostMicros,
+  toQtyMillis,
+} from "../domain/types.ts";
+import { AppRoute } from "../routes.ts";
+import { WorkspaceSnapshotSchema } from "../services/ClaspClient.ts";
+
+export const MaterialFormStateSchema = Schema.Struct({
+  open: Schema.Boolean,
+  name: Schema.String,
+  category: MaterialCategorySchema,
+  supplierName: Schema.String,
+  supplierCode: Schema.String,
+  unit: MaterialUnitSchema,
+  stockQty: Schema.String,
+  lowStockThreshold: Schema.String,
+  unitCost: Schema.String,
+  notes: Schema.String,
+});
+export type MaterialFormState = typeof MaterialFormStateSchema.Type;
+
+export const PurchaseFormStateSchema = Schema.Struct({
+  materialId: Schema.NullOr(Schema.String),
+  quantity: Schema.String,
+  totalCost: Schema.String,
+  supplierName: Schema.String,
+  notes: Schema.String,
+});
+export type PurchaseFormState = typeof PurchaseFormStateSchema.Type;
+
+export const AdjustmentFormStateSchema = Schema.Struct({
+  materialId: Schema.NullOr(Schema.String),
+  deltaQty: Schema.String,
+  notes: Schema.String,
+});
+export type AdjustmentFormState = typeof AdjustmentFormStateSchema.Type;
+
+export const DesignFormStateSchema = Schema.Struct({
+  open: Schema.Boolean,
+  name: Schema.String,
+  sku: Schema.String,
+  category: DesignCategorySchema,
+  retailPrice: Schema.String,
+  notes: Schema.String,
+});
+export type DesignFormState = typeof DesignFormStateSchema.Type;
+
+export const RecipeDraftLineSchema = Schema.Struct({
+  materialId: Schema.String,
+  qty: Schema.String,
+  notes: Schema.String,
+});
+export type RecipeDraftLine = typeof RecipeDraftLineSchema.Type;
+
+export const RecipeEditorStateSchema = Schema.Struct({
+  designId: Schema.NullOr(Schema.String),
+  lines: Schema.Array(RecipeDraftLineSchema),
+  addMaterialId: Schema.String,
+  addQty: Schema.String,
+});
+export type RecipeEditorState = typeof RecipeEditorStateSchema.Type;
+
+export const VisionDraftLineSchema = Schema.Struct({
+  materialId: Schema.NullOr(Schema.String),
+  materialName: Schema.String,
+  unit: MaterialUnitSchema,
+  estimatedQtyMillis: Schema.Finite,
+  actualQtyInput: Schema.String,
+  confidence: Schema.Finite,
+  reasoning: Schema.String,
+});
+export type VisionDraftLine = typeof VisionDraftLineSchema.Type;
+
+export const VisionLabStateSchema = Schema.Struct({
+  selectedDesignId: Schema.String,
+  customDesignName: Schema.String,
+  photoName: Schema.NullOr(Schema.String),
+  photoMimeType: Schema.NullOr(Schema.String),
+  photoDataUrl: Schema.NullOr(Schema.String),
+  estimating: Schema.Boolean,
+  savingBenchmark: Schema.Boolean,
+  provider: VisionProviderSchema,
+  model: Schema.String,
+  estimateNotes: Schema.String,
+  lines: Schema.Array(VisionDraftLineSchema),
+  benchmarkNotes: Schema.String,
+});
+export type VisionLabState = typeof VisionLabStateSchema.Type;
+
+export const AppModel = Schema.Struct({
+  route: AppRoute,
+  darkMode: Schema.Boolean,
+  drawerOpen: Schema.Boolean,
+  loading: Schema.Boolean,
+  busy: Schema.Boolean,
+  workspace: WorkspaceSnapshotSchema,
+  statusBanner: Schema.Option(
+    Schema.Struct({
+      tone: Schema.Literals(["success", "error"]),
+      message: Schema.String,
+    })
+  ),
+
+  buildQuantities: Schema.Record(Schema.String, Schema.String),
+  batchPlanOpen: Schema.Boolean,
+  batchTargets: Schema.Record(Schema.String, Schema.String),
+  batchPlanResult: Schema.NullOr(BatchPlanResultSchema),
+
+  materialSearch: Schema.String,
+  materialLowStockOnly: Schema.Boolean,
+  materialForm: MaterialFormStateSchema,
+  purchaseForm: PurchaseFormStateSchema,
+  adjustmentForm: AdjustmentFormStateSchema,
+  expandedHistoryMaterialId: Schema.NullOr(Schema.String),
+  expandedPriceHistory: Schema.Array(MaterialPriceHistorySchema),
+  expandedMovements: Schema.Array(StockMovementSchema),
+
+  designForm: DesignFormStateSchema,
+  recipeEditor: RecipeEditorStateSchema,
+
+  visionLab: VisionLabStateSchema,
+});
+export type AppModel = typeof AppModel.Type;
+
+export const AppMessage = UiSchema.TaggedEnum({
+  ChangedRoute: { route: AppRoute },
+  ToggledTheme: { darkMode: Schema.Boolean },
+  SetDrawerOpen: { open: Schema.Boolean },
+  DismissedBanner: {},
+
+  RequestedLoadWorkspace: {},
+  CompletedLoadWorkspace: {
+    ok: Schema.Boolean,
+    snapshot: Schema.NullOr(WorkspaceSnapshotSchema),
+    error: Schema.Option(Schema.String),
+  },
+
+  UpdatedBuildQty: { designId: Schema.String, value: Schema.String },
+  RequestedLogBuild: { designId: Schema.String, quantityBuilt: Schema.Finite },
+  RequestedVoidBuild: { buildId: Schema.String },
+  ToggledBatchPlanner: {},
+  UpdatedBatchTarget: { designId: Schema.String, value: Schema.String },
+  RequestedComputeBatchPlan: {},
+  CompletedBatchPlan: {
+    ok: Schema.Boolean,
+    plan: Schema.NullOr(BatchPlanResultSchema),
+    error: Schema.Option(Schema.String),
+  },
+
+  UpdatedMaterialSearch: { value: Schema.String },
+  ToggledLowStockFilter: {},
+  ToggledNewMaterialForm: {},
+  UpdatedNewMaterialField: { field: Schema.String, value: Schema.String },
+  SubmittedNewMaterial: {},
+
+  OpenedPurchaseForm: {
+    materialId: Schema.String,
+    supplierName: Schema.String,
+  },
+  ClosedPurchaseForm: {},
+  UpdatedPurchaseField: { field: Schema.String, value: Schema.String },
+  SubmittedPurchase: {},
+
+  OpenedAdjustmentForm: { materialId: Schema.String },
+  ClosedAdjustmentForm: {},
+  UpdatedAdjustmentField: { field: Schema.String, value: Schema.String },
+  SubmittedAdjustment: {},
+
+  RequestedToggleHistory: { materialId: Schema.String },
+  CompletedLoadHistory: {
+    ok: Schema.Boolean,
+    materialId: Schema.String,
+    priceHistory: Schema.Array(MaterialPriceHistorySchema),
+    movements: Schema.Array(StockMovementSchema),
+    error: Schema.Option(Schema.String),
+  },
+
+  ToggledNewDesignForm: {},
+  UpdatedNewDesignField: { field: Schema.String, value: Schema.String },
+  SubmittedNewDesign: {},
+
+  OpenedRecipeEditor: { designId: Schema.String },
+  ClosedRecipeEditor: {},
+  UpdatedRecipeAddField: { field: Schema.String, value: Schema.String },
+  AddedRecipeDraftLine: {},
+  UpdatedRecipeLineQty: { materialId: Schema.String, value: Schema.String },
+  RemovedRecipeDraftLine: { materialId: Schema.String },
+  SubmittedRecipe: {},
+
+  SelectedVisionDesign: { designId: Schema.String },
+  UpdatedVisionCustomName: { value: Schema.String },
+  UpdatedVisionNotes: { value: Schema.String },
+  PickedVisionPhoto: {
+    file: Schema.declare((u): u is File => u instanceof File),
+  },
+  RejectedVisionPhoto: { reason: Schema.String },
+  CompletedPreparePhoto: {
+    ok: Schema.Boolean,
+    fileName: Schema.String,
+    mimeType: Schema.String,
+    imageBase64: Schema.String,
+    error: Schema.Option(Schema.String),
+  },
+  RequestedVisionEstimate: {},
+  CompletedVisionEstimate: {
+    ok: Schema.Boolean,
+    estimate: Schema.NullOr(VisionEstimateResultSchema),
+    error: Schema.Option(Schema.String),
+  },
+  UpdatedVisionActualQty: { index: Schema.Finite, value: Schema.String },
+  RequestedSaveVisionBenchmark: {},
+  RequestedApplyVisionToRecipe: {},
+
+  CompletedMutation: {
+    ok: Schema.Boolean,
+    message: Schema.String,
+    reload: Schema.Boolean,
+  },
+  RequestedSignOut: {},
+});
+export type AppMessage = typeof AppMessage.Type;
+
+export const EMPTY_MATERIAL_FORM: MaterialFormState = {
+  open: false,
+  name: "",
+  category: "pearl",
+  supplierName: "",
+  supplierCode: "",
+  unit: "pcs",
+  stockQty: "0",
+  lowStockThreshold: "10",
+  unitCost: "0.00",
+  notes: "",
+};
+
+export const EMPTY_PURCHASE_FORM: PurchaseFormState = {
+  materialId: null,
+  quantity: "",
+  totalCost: "",
+  supplierName: "",
+  notes: "",
+};
+
+export const EMPTY_ADJUSTMENT_FORM: AdjustmentFormState = {
+  materialId: null,
+  deltaQty: "",
+  notes: "",
+};
+
+export const EMPTY_DESIGN_FORM: DesignFormState = {
+  open: false,
+  name: "",
+  sku: "",
+  category: "necklace",
+  retailPrice: "",
+  notes: "",
+};
+
+export const EMPTY_RECIPE_EDITOR: RecipeEditorState = {
+  designId: null,
+  lines: [],
+  addMaterialId: "",
+  addQty: "1",
+};
+
+export const EMPTY_VISION_LAB: VisionLabState = {
+  selectedDesignId: "",
+  customDesignName: "",
+  photoName: null,
+  photoMimeType: null,
+  photoDataUrl: null,
+  estimating: false,
+  savingBenchmark: false,
+  provider: "mock",
+  model: "",
+  estimateNotes: "",
+  lines: [],
+  benchmarkNotes: "",
+};
+
+export const parsePositiveDecimal = (raw: string): Option.Option<number> => {
+  const num = Number(raw.trim());
+  if (!Number.isFinite(num) || num <= 0) return Option.none();
+  return Option.some(num);
+};
+
+export const parseNonNegativeDecimal = (raw: string): Option.Option<number> => {
+  const num = Number(raw.trim());
+  if (!Number.isFinite(num) || num < 0) return Option.none();
+  return Option.some(num);
+};
+
+export const parseSignedDecimal = (raw: string): Option.Option<number> => {
+  const num = Number(raw.trim());
+  if (!Number.isFinite(num) || num === 0) return Option.none();
+  return Option.some(num);
+};
+
+export const toQtyMillisChecked = (raw: string): Option.Option<number> =>
+  Option.map(parsePositiveDecimal(raw), toQtyMillis);
+
+export const toNonNegQtyMillisChecked = (raw: string): Option.Option<number> =>
+  Option.map(parseNonNegativeDecimal(raw), toQtyMillis);
+
+export const toCostMicrosChecked = (raw: string): Option.Option<number> =>
+  Option.map(parseNonNegativeDecimal(raw), toCostMicros);
+
+export const formatInputQty = (millis: number): string => {
+  const value = millis / 1000;
+  return Number.isInteger(value)
+    ? String(value)
+    : value.toFixed(2).replace(/\.?0+$/u, "");
+};
+
+export const computeDraftRecipeCostMicros = (
+  lines: ReadonlyArray<RecipeDraftLine>,
+  materialsById: ReadonlyMap<string, { readonly currentUnitCostMicros: number }>
+): number => {
+  let total = 0;
+  for (const line of lines) {
+    const qtyOpt = toQtyMillisChecked(line.qty);
+    const mat = materialsById.get(line.materialId);
+    if (Option.isSome(qtyOpt) && mat) {
+      total += Math.round((qtyOpt.value * mat.currentUnitCostMicros) / 1000);
+    }
+  }
+  return total;
+};
+
+export const formatUnitLabel = (unit: MaterialUnit): string => unit;

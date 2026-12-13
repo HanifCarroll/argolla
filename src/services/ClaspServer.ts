@@ -1,0 +1,187 @@
+import { Effect, Layer } from "effect";
+
+import {
+  ClaspActionError,
+  ClaspClient,
+  type WorkspaceSnapshot,
+} from "./ClaspClient.ts";
+import { Db } from "./Db.ts";
+import { VisionEstimator } from "./VisionEstimator.ts";
+
+const toActionError = (cause: { readonly message: string }) =>
+  new ClaspActionError({ message: cause.message });
+
+export const ClaspClientServerLayer: Layer.Layer<
+  ClaspClient,
+  never,
+  Db | VisionEstimator
+> = Layer.effect(
+  ClaspClient,
+  Effect.gen(function* () {
+    const db = yield* Db;
+    const vision = yield* VisionEstimator;
+
+    return {
+      loadWorkspace: Effect.gen(function* () {
+        const [materials, designs, forecast, benchmarks] = yield* Effect.all([
+          db.listMaterials(),
+          db.listDesigns,
+          db.getForecastSnapshot,
+          db.listVisionBenchmarks,
+        ]).pipe(Effect.mapError(toActionError));
+
+        const snapshot: WorkspaceSnapshot = {
+          user: null,
+          materials: [...materials],
+          designs: [...designs],
+          forecasts: [...forecast.forecasts],
+          lowStockMaterials: [...forecast.lowStockMaterials],
+          recentBuilds: [...forecast.recentBuilds],
+          benchmarkSummary: benchmarks.summary,
+          benchmarks: [...benchmarks.benchmarks],
+        };
+        return snapshot;
+      }),
+
+      loadMaterialHistory: (materialId) =>
+        db.getMaterialHistory(materialId).pipe(
+          Effect.map(({ priceHistory, movements }) => ({
+            priceHistory,
+            movements,
+          })),
+          Effect.mapError(
+            (failure) =>
+              new ClaspActionError({
+                message:
+                  failure._tag === "NotFoundError"
+                    ? `${failure.entity} not found`
+                    : failure.message,
+              })
+          )
+        ),
+
+      createMaterial: (payload) =>
+        db.createMaterial(payload).pipe(Effect.mapError(toActionError)),
+
+      recordPurchase: (payload) =>
+        db
+          .recordPurchase(payload.materialId, {
+            quantityMillis: payload.quantityMillis,
+            totalCostMicros: payload.totalCostMicros,
+            supplierName: payload.supplierName,
+            notes: payload.notes,
+          })
+          .pipe(
+            Effect.asVoid,
+            Effect.mapError(
+              (failure) =>
+                new ClaspActionError({
+                  message:
+                    failure._tag === "NotFoundError"
+                      ? `${failure.entity} not found`
+                      : failure.message,
+                })
+            )
+          ),
+
+      recordAdjustment: (payload) =>
+        db
+          .recordAdjustment(payload.materialId, {
+            deltaQtyMillis: payload.deltaQtyMillis,
+            notes: payload.notes,
+          })
+          .pipe(
+            Effect.asVoid,
+            Effect.mapError(
+              (failure) =>
+                new ClaspActionError({
+                  message:
+                    failure._tag === "NotFoundError"
+                      ? `${failure.entity} not found`
+                      : failure.message,
+                })
+            )
+          ),
+
+      createDesign: (payload) =>
+        db.createDesign(payload).pipe(
+          Effect.mapError(
+            (failure) =>
+              new ClaspActionError({
+                message:
+                  failure._tag === "NotFoundError"
+                    ? `${failure.entity} not found`
+                    : failure.message,
+              })
+          )
+        ),
+
+      saveRecipe: (payload) =>
+        db.saveRecipe(payload.designId, payload.lines).pipe(
+          Effect.mapError(
+            (failure) =>
+              new ClaspActionError({
+                message:
+                  failure._tag === "NotFoundError"
+                    ? `${failure.entity} not found`
+                    : failure.message,
+              })
+          )
+        ),
+
+      computeBatchPlan: (targets) =>
+        db.computeBatchPlan(targets).pipe(Effect.mapError(toActionError)),
+
+      logBuild: (payload) =>
+        db.logBuild(payload).pipe(
+          Effect.mapError(
+            (failure) =>
+              new ClaspActionError({
+                message:
+                  failure._tag === "NotFoundError"
+                    ? `${failure.entity} not found`
+                    : failure.message,
+              })
+          )
+        ),
+
+      voidBuild: (buildId) =>
+        db.voidBuild(buildId).pipe(
+          Effect.mapError(
+            (failure) =>
+              new ClaspActionError({
+                message: (() => {
+                  if (failure._tag === "NotFoundError")
+                    return `${failure.entity} not found`;
+                  if (failure._tag === "BuildAlreadyVoidedError")
+                    return "Build was already voided";
+                  return failure.message;
+                })(),
+              })
+          )
+        ),
+
+      preparePhotoFile: () =>
+        Effect.fail(
+          new ClaspActionError({
+            message: "Photo preparation runs in the browser",
+          })
+        ),
+
+      estimateVision: (payload) =>
+        Effect.gen(function* () {
+          const materials = yield* db.listMaterials();
+          return yield* vision.estimateFromPhoto({
+            imageBase64: payload.imageBase64,
+            mimeType: payload.mimeType,
+            catalog: materials,
+          });
+        }).pipe(Effect.mapError(toActionError)),
+
+      saveVisionBenchmark: (payload) =>
+        db.saveVisionBenchmark(payload).pipe(Effect.mapError(toActionError)),
+
+      signOut: Effect.void,
+    };
+  })
+);

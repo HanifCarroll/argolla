@@ -1,0 +1,567 @@
+import type { HtmlServer } from "@effect/ui/html";
+import { layerHttp as htmlLayerHttp } from "@effect/ui/html/HtmlServerHttp";
+import { Effect, FileSystem, Layer, Option, Path } from "effect";
+import {
+  Etag,
+  HttpPlatform,
+  HttpRouter,
+  HttpServer,
+  HttpServerRequest,
+  HttpServerResponse,
+} from "effect/http";
+import { HttpApiBuilder } from "effect/http-api";
+
+import { App } from "../App.ts";
+import { AppRoute } from "../routes.ts";
+import { AppConfig } from "../services/AppConfig.ts";
+import { Auth } from "../services/Auth.ts";
+import { ClaspCommandsLayer } from "../services/ClaspClient.ts";
+import { ClaspClientServerLayer } from "../services/ClaspServer.ts";
+import { Db } from "../services/Db.ts";
+import { VisionEstimator } from "../services/VisionEstimator.ts";
+import { AppApi } from "./api.ts";
+import { injectRuntimeIntoHtml } from "./html-runtime.ts";
+import { SECURITY_HEADERS, verifySameOriginRequest } from "./security.ts";
+
+export interface AppServerOptions {
+  readonly document: (rendered: HtmlServer.Rendered<unknown>) => string;
+  readonly base?: string | undefined;
+}
+
+const isPublicAuthExemptPath = (pathname: string): boolean =>
+  pathname === "/api/health" ||
+  pathname === "/login" ||
+  pathname.startsWith("/auth/") ||
+  pathname === "/robots.txt" ||
+  pathname === "/sitemap.xml" ||
+  pathname === "/manifest.webmanifest" ||
+  pathname === "/sw.js" ||
+  pathname.startsWith("/icons/") ||
+  pathname.startsWith("/assets/") ||
+  pathname.startsWith("/@") ||
+  pathname.startsWith("/src/") ||
+  pathname.startsWith("/node_modules/");
+
+const escapeHtml = (value: string): string =>
+  value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+
+const authErrorHtmlResponse = (
+  status: number,
+  title: string,
+  message: string
+): HttpServerResponse.HttpServerResponse => {
+  const html = [
+    "<!doctype html>",
+    '<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">',
+    `<title>${escapeHtml(title)} — Clasp</title>`,
+    "<style>body{font-family:system-ui,sans-serif;background:#FAF7F2;color:#221B17;margin:0;padding:2rem;display:grid;place-items:center;min-height:100vh}.card{max-width:26rem;background:#FFF;border:1px solid #E5DCD2;border-radius:1rem;padding:1.5rem}h1{margin:0 0 .5rem;font-size:1.25rem}p{margin:0 0 1.25rem;color:#5D524A;line-height:1.5}a{display:inline-block;background:#7C4A2D;color:#FFF;text-decoration:none;padding:.65rem 1rem;border-radius:.65rem;font-weight:600}</style>",
+    `</head><body><main class="card"><h1>${escapeHtml(title)}</h1><p>${escapeHtml(message)}</p><a href="/login">Back to sign in</a></main></body></html>`,
+  ].join("");
+
+  return HttpServerResponse.fromWeb(
+    new Response(html, {
+      status,
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store",
+      },
+    })
+  );
+};
+
+const redirectWithCookies = (
+  location: string,
+  cookies: ReadonlyArray<string>
+): HttpServerResponse.HttpServerResponse => {
+  const headers = new Headers({
+    location,
+    "cache-control": "no-store",
+  });
+  for (const cookie of cookies) {
+    headers.append("set-cookie", cookie);
+  }
+  return HttpServerResponse.fromWeb(
+    new Response(null, { status: 302, headers })
+  );
+};
+
+const SystemHandlers = HttpApiBuilder.group(AppApi, "system", (handlers) =>
+  handlers
+    .handle("health", () =>
+      Effect.gen(function* () {
+        const db = yield* Db;
+        const appConfig = yield* AppConfig;
+        const auth = yield* Auth;
+        const [dbOk, cfg, authConfigured] = yield* Effect.all([
+          db.ping.pipe(Effect.orElseSucceed(() => false)),
+          appConfig.current,
+          auth.isConfigured,
+        ]);
+
+        return {
+          ok: true,
+          runtime: "effect-ui" as const,
+          dbOk,
+          visionProvider: cfg.visionProvider,
+          authConfigured,
+        };
+      })
+    )
+    .handle("me", () =>
+      Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const webRequest = yield* HttpServerRequest.toWeb(request).pipe(
+          Effect.orDie
+        );
+        const auth = yield* Auth;
+        const checked = yield* auth.authenticateRequest(webRequest);
+        return checked._tag === "Authenticated" ? checked.user : null;
+      })
+    )
+    .handle("workspace", () =>
+      Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const webRequest = yield* HttpServerRequest.toWeb(request).pipe(
+          Effect.orDie
+        );
+        const auth = yield* Auth;
+        const db = yield* Db;
+        const [checked, materials, designs, forecast, benchmarks] =
+          yield* Effect.all([
+            auth.authenticateRequest(webRequest),
+            db.listMaterials(),
+            db.listDesigns,
+            db.getForecastSnapshot,
+            db.listVisionBenchmarks,
+          ]);
+
+        return {
+          user: checked._tag === "Authenticated" ? checked.user : null,
+          materials: [...materials],
+          designs: [...designs],
+          forecasts: [...forecast.forecasts],
+          lowStockMaterials: [...forecast.lowStockMaterials],
+          recentBuilds: [...forecast.recentBuilds],
+          benchmarkSummary: benchmarks.summary,
+          benchmarks: [...benchmarks.benchmarks],
+        };
+      })
+    )
+);
+
+const MaterialsHandlers = HttpApiBuilder.group(
+  AppApi,
+  "materials",
+  (handlers) =>
+    handlers
+      .handle("list", ({ query }) =>
+        Effect.gen(function* () {
+          const db = yield* Db;
+          const materials = yield* db.listMaterials({
+            query: query.q,
+            category: query.category,
+            lowStockOnly: query.lowStock === "true",
+          });
+          return { materials: [...materials] };
+        })
+      )
+      .handle("create", ({ payload }) =>
+        Effect.gen(function* () {
+          const db = yield* Db;
+          return yield* db.createMaterial({
+            name: payload.name,
+            category: payload.category,
+            supplierName: payload.supplierName,
+            supplierCode: payload.supplierCode ?? "",
+            unit: payload.unit,
+            stockQtyMillis: payload.stockQtyMillis,
+            lowStockThresholdMillis: payload.lowStockThresholdMillis ?? 0,
+            currentUnitCostMicros: payload.currentUnitCostMicros,
+            currency: payload.currency,
+            notes: payload.notes,
+          });
+        })
+      )
+      .handle("update", ({ params, payload }) =>
+        Effect.gen(function* () {
+          const db = yield* Db;
+          return yield* db.updateMaterial(params.id, payload);
+        })
+      )
+      .handle("purchase", ({ params, payload }) =>
+        Effect.gen(function* () {
+          const db = yield* Db;
+          return yield* db.recordPurchase(params.id, payload);
+        })
+      )
+      .handle("adjust", ({ params, payload }) =>
+        Effect.gen(function* () {
+          const db = yield* Db;
+          return yield* db.recordAdjustment(params.id, payload);
+        })
+      )
+      .handle("history", ({ params }) =>
+        Effect.gen(function* () {
+          const db = yield* Db;
+          return yield* db.getMaterialHistory(params.id);
+        })
+      )
+);
+
+const DesignsHandlers = HttpApiBuilder.group(AppApi, "designs", (handlers) =>
+  handlers
+    .handle("list", () =>
+      Effect.gen(function* () {
+        const db = yield* Db;
+        const designs = yield* db.listDesigns;
+        return { designs: [...designs] };
+      })
+    )
+    .handle("create", ({ payload }) =>
+      Effect.gen(function* () {
+        const db = yield* Db;
+        return yield* db.createDesign(payload);
+      })
+    )
+    .handle("update", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const db = yield* Db;
+        return yield* db.updateDesign(params.id, payload);
+      })
+    )
+    .handle("saveRecipe", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const db = yield* Db;
+        return yield* db.saveRecipe(params.id, payload.lines);
+      })
+    )
+);
+
+const ProductionHandlers = HttpApiBuilder.group(
+  AppApi,
+  "production",
+  (handlers) =>
+    handlers
+      .handle("forecast", () =>
+        Effect.gen(function* () {
+          const db = yield* Db;
+          return yield* db.getForecastSnapshot;
+        })
+      )
+      .handle("batchPlan", ({ payload }) =>
+        Effect.gen(function* () {
+          const db = yield* Db;
+          return yield* db.computeBatchPlan(payload.targets);
+        })
+      )
+      .handle("listBuilds", () =>
+        Effect.gen(function* () {
+          const db = yield* Db;
+          const builds = yield* db.listBuilds(30);
+          return { builds: [...builds] };
+        })
+      )
+      .handle("logBuild", ({ payload }) =>
+        Effect.gen(function* () {
+          const db = yield* Db;
+          return yield* db.logBuild(payload);
+        })
+      )
+      .handle("voidBuild", ({ params }) =>
+        Effect.gen(function* () {
+          const db = yield* Db;
+          return yield* db.voidBuild(params.id);
+        })
+      )
+);
+
+const VisionHandlers = HttpApiBuilder.group(AppApi, "vision", (handlers) =>
+  handlers
+    .handle("estimate", ({ payload }) =>
+      Effect.gen(function* () {
+        const db = yield* Db;
+        const vision = yield* VisionEstimator;
+        const catalog = yield* db.listMaterials();
+        return yield* vision.estimateFromPhoto({
+          imageBase64: payload.imageBase64,
+          mimeType: payload.mimeType,
+          catalog,
+        });
+      })
+    )
+    .handle("listBenchmarks", () =>
+      Effect.gen(function* () {
+        const db = yield* Db;
+        return yield* db.listVisionBenchmarks;
+      })
+    )
+    .handle("saveBenchmark", ({ payload }) =>
+      Effect.gen(function* () {
+        const db = yield* Db;
+        return yield* db.saveVisionBenchmark(payload);
+      })
+    )
+);
+
+const PlatformDepsLive = HttpPlatform.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(FileSystem.layerNoop({}), Path.layer, Etag.layerWeak)
+  )
+);
+
+const ApiLayerLive = HttpApiBuilder.layer(AppApi).pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      SystemHandlers,
+      MaterialsHandlers,
+      DesignsHandlers,
+      ProductionHandlers,
+      VisionHandlers
+    )
+  ),
+  Layer.provide(HttpServer.layerServices),
+  Layer.provide(PlatformDepsLive),
+  Layer.provide(Etag.layerWeak),
+  Layer.provide(FileSystem.layerNoop({})),
+  Layer.provide(Path.layer)
+);
+
+const InfraAndAuthRoutesLive = HttpRouter.use((router) =>
+  Effect.gen(function* () {
+    yield* router.add(
+      "GET",
+      "/robots.txt",
+      Effect.succeed(
+        HttpServerResponse.text("User-agent: *\nDisallow: /\n", {
+          headers: { "content-type": "text/plain; charset=utf-8" },
+        })
+      )
+    );
+
+    yield* router.add(
+      "GET",
+      "/sitemap.xml",
+      Effect.succeed(HttpServerResponse.text("Not Found", { status: 404 }))
+    );
+
+    yield* router.add(
+      "GET",
+      "/auth/google",
+      Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const webRequest = yield* HttpServerRequest.toWeb(request).pipe(
+          Effect.orDie
+        );
+        const auth = yield* Auth;
+        return yield* auth.startGoogleOAuth(webRequest).pipe(
+          Effect.map(({ redirectUrl, setCookieHeader }) =>
+            redirectWithCookies(redirectUrl, [setCookieHeader])
+          ),
+          Effect.catchTag("AuthMisconfiguredError", (err) =>
+            Effect.succeed(
+              authErrorHtmlResponse(403, "Sign-in not configured", err.message)
+            )
+          )
+        );
+      })
+    );
+
+    yield* router.add(
+      "GET",
+      "/auth/google/callback",
+      Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const webRequest = yield* HttpServerRequest.toWeb(request).pipe(
+          Effect.orDie
+        );
+        const auth = yield* Auth;
+        return yield* auth.handleGoogleCallback(webRequest).pipe(
+          Effect.map(({ redirectUrl, setCookies }) =>
+            redirectWithCookies(redirectUrl, setCookies)
+          ),
+          Effect.catchTags({
+            AuthMisconfiguredError: (err) =>
+              Effect.succeed(
+                authErrorHtmlResponse(
+                  403,
+                  "Sign-in not configured",
+                  err.message
+                )
+              ),
+            AuthDeniedError: (err) =>
+              Effect.succeed(
+                authErrorHtmlResponse(403, "Access denied", err.message)
+              ),
+            AuthExchangeError: (err) =>
+              Effect.succeed(
+                authErrorHtmlResponse(502, "Google sign-in failed", err.message)
+              ),
+            DbUnavailableError: (err) =>
+              Effect.succeed(
+                authErrorHtmlResponse(503, "Service unavailable", err.message)
+              ),
+            DbQueryError: (err) =>
+              Effect.succeed(
+                authErrorHtmlResponse(500, "Session error", err.message)
+              ),
+          })
+        );
+      })
+    );
+
+    yield* router.add(
+      "POST",
+      "/auth/logout",
+      Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const webRequest = yield* HttpServerRequest.toWeb(request).pipe(
+          Effect.orDie
+        );
+        const auth = yield* Auth;
+        const result = yield* auth.logout(webRequest).pipe(
+          Effect.orElseSucceed(() => ({
+            clearCookieHeader:
+              "clasp_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
+          }))
+        );
+        const accept = webRequest.headers.get("accept") ?? "";
+        if (accept.includes("application/json")) {
+          return HttpServerResponse.fromWeb(
+            Response.json(
+              { ok: true },
+              {
+                status: 200,
+                headers: {
+                  "set-cookie": result.clearCookieHeader,
+                  "cache-control": "no-store",
+                },
+              }
+            )
+          );
+        }
+        return redirectWithCookies("/login", [result.clearCookieHeader]);
+      })
+    );
+  })
+);
+
+const SecurityAndAuthMiddlewareLive = HttpRouter.middleware(
+  (httpEffect) =>
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const webRequest = yield* HttpServerRequest.toWeb(request).pipe(
+        Effect.orDie
+      );
+      const blocked = verifySameOriginRequest(webRequest);
+      if (blocked) {
+        return HttpServerResponse.fromWeb(blocked);
+      }
+
+      const url = new URL(webRequest.url);
+      let refreshCookieHeader: Option.Option<string> = Option.none();
+
+      if (!isPublicAuthExemptPath(url.pathname)) {
+        const auth = yield* Auth;
+        const authResult = yield* auth.authenticateRequest(webRequest);
+
+        if (authResult._tag === "Misconfigured") {
+          if (url.pathname.startsWith("/api/")) {
+            return HttpServerResponse.fromWeb(
+              Response.json(
+                { error: authResult.message },
+                { status: 403, headers: { "cache-control": "no-store" } }
+              )
+            );
+          }
+          return HttpServerResponse.setHeaders(
+            authErrorHtmlResponse(403, "Sign-in required", authResult.message),
+            SECURITY_HEADERS
+          );
+        }
+
+        if (authResult._tag === "Unauthenticated") {
+          if (url.pathname.startsWith("/api/")) {
+            return HttpServerResponse.fromWeb(
+              Response.json(
+                { error: "Sign in required" },
+                { status: 401, headers: { "cache-control": "no-store" } }
+              )
+            );
+          }
+          return HttpServerResponse.setHeaders(
+            redirectWithCookies("/login", []),
+            SECURITY_HEADERS
+          );
+        }
+
+        ({ refreshCookieHeader } = authResult);
+      }
+
+      let response = yield* httpEffect;
+
+      if (
+        response.body._tag === "Uint8Array" &&
+        response.body.contentType.startsWith("text/html")
+      ) {
+        const appConfig = yield* AppConfig;
+        const cfg = yield* appConfig.current;
+        const rawHtml = new TextDecoder().decode(response.body.body);
+        const enrichedHtml = injectRuntimeIntoHtml(rawHtml, {
+          siteOrigin: cfg.siteOrigin,
+        });
+        response = HttpServerResponse.text(enrichedHtml, {
+          status: response.status,
+          headers: response.headers,
+          contentType: "text/html",
+        });
+      }
+
+      if (Option.isSome(refreshCookieHeader)) {
+        response = HttpServerResponse.setHeader(
+          response,
+          "set-cookie",
+          refreshCookieHeader.value
+        );
+      }
+
+      return HttpServerResponse.setHeaders(response, SECURITY_HEADERS);
+    }),
+  { global: true }
+);
+
+export function makeServerRouterLayer(options: AppServerOptions) {
+  const PagesLayer = htmlLayerHttp(App, {
+    routes: AppRoute,
+    budget: "300 millis",
+    document: options.document,
+    ...(options.base === undefined ? {} : { base: options.base }),
+    status: (route, rendered) => {
+      const isNotFound = AppRoute.match(route, {
+        Home: () => false,
+        Materials: () => false,
+        Designs: () => false,
+        Vision: () => false,
+        Login: () => false,
+        NotFound: () => true,
+      });
+      if (isNotFound) return 404;
+      return rendered.failures.length > 0 ? 500 : 200;
+    },
+  });
+
+  const ClaspServerCommands = ClaspCommandsLayer.pipe(
+    Layer.provide(ClaspClientServerLayer)
+  );
+
+  return Layer.mergeAll(
+    SecurityAndAuthMiddlewareLive,
+    ApiLayerLive,
+    InfraAndAuthRoutesLive,
+    PagesLayer
+  ).pipe(Layer.provide(ClaspServerCommands));
+}

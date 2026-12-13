@@ -1,0 +1,12 @@
+{
+  "slug": "clasp",
+  "title": "Clasp",
+  "description": "Handmade accessories inventory, costing, build forecasting, and AI vision recipe estimator PWA.",
+  "origin": "https://clasp.hanifcarroll.com",
+  "visibility": "private",
+  "auth": "none",
+  "agentApi": false,
+  "database": "d1",
+  "opsWorker": false,
+  "analytics": "none"
+}

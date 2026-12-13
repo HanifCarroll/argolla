@@ -1,0 +1,19 @@
+# Domain Glossary
+
+Clasp replaces ambiguous words like "piece", "component", and "item" with canonical terms used consistently across the UI, database schema, HTTP API, and documentation.
+
+| Canonical Term | Definition | Replaces | Examples |
+| --- | --- | --- | --- |
+| **Material** | A raw supply purchased from a supplier and tracked in inventory with one unit of measure, one preferred supplier and store code, and a tracked unit cost. | item, component, part, supply | `6mm Freshwater Pearl` (`pcs`), `18k Gold Box Chain` (`cm`), `10mm Lobster Clasp` (`pcs`) |
+| **Design** | A finished accessory product blueprint in the shop catalog with a category, optional SKU, optional retail price, and one Recipe. | piece, item, product, finished good | `Perla Classic Necklace`, `Sol Gold Chain Bracelet` |
+| **Recipe** | The ordered list of Materials and exact quantities required to build **1 unit** of a Design. Recorded once when prototyping a sample, either manually or assisted by Vision Check. | parts per item, BOM, ingredients | `Perla Classic Necklace` = `42 pcs` 6mm Pearl + `40 cm` Gold Wire + `1 pcs` Lobster Clasp + `2 pcs` Crimp Bead |
+| **Build** | A production event where `N` units of a Design are completed. Atomically deducts `N × quantityPerUnit` of every Recipe Material from stock, records a cost/quantity snapshot, and supports one-tap Undo (**Void**). | made a piece, production run | `Built 3 × Perla Classic Necklace` |
+| **Purchase** | A restocking event for a Material. Records quantity bought and total or unit cost, increments stock, updates the Material's current unit cost, and appends an entry to Price History. | restock, invoice line | `Bought 200 pcs` of `6mm Freshwater Pearl` for `$24.00` (`$0.12/pcs`) |
+| **Vision Check** | An AI-assisted photo estimation run that inspects a photograph of a finished Design against the shop's Material catalog, proposes Recipe quantities, and scores AI accuracy against verified actual counts (**Vision Benchmark**). | AI check, photo scan | Estimated `40 pcs` vs actual `42 pcs` (`4.8%` error) |
+
+## Integer Representation Rules
+
+To guarantee deterministic arithmetic across D1 SQLite, TypeScript, and property/model tests with zero floating-point drift:
+
+- **Quantities (`qty_millis`)**: Stored as signed integers in thousandths of a unit (`1000 = 1.000` unit, e.g., `12.5 cm` = `12500`).
+- **Costs (`cost_micros`)**: Stored as integers in ten-thousandths of a currency unit (`10000 = $1.0000`, e.g., `$0.008` per jump ring = `80`).

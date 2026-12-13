@@ -1,0 +1,338 @@
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+
+import { gen, property } from "@anomaly/tear/pbt";
+import { propTest } from "@anomaly/tear/pbt/vitest";
+import type { D1Database } from "@cloudflare/workers-types";
+import { Duration, Layer, Option } from "effect";
+import { SecureRandom } from "effect/crypto";
+import { HttpRouter } from "effect/http";
+import { TestClock } from "effect/testing";
+import { Miniflare } from "miniflare";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { makeServerRouterLayer } from "../../src/server/router.ts";
+import { verifySameOriginRequest } from "../../src/server/security.ts";
+import { AppConfig } from "../../src/services/AppConfig.ts";
+import {
+  Auth,
+  GoogleOAuthClient,
+  SESSION_COOKIE_NAME,
+} from "../../src/services/Auth.ts";
+import { Db } from "../../src/services/Db.ts";
+import { VisionEstimator } from "../../src/services/VisionEstimator.ts";
+
+const PROD_ORIGIN = "https://clasp.hanifcarroll.com";
+
+const runMigrations = async (db: D1Database): Promise<void> => {
+  const dir = path.resolve(process.cwd(), "migrations");
+  const files = readdirSync(dir)
+    .filter((name) => name.endsWith(".sql"))
+    .toSorted();
+  const allStatements = files.flatMap((file) => {
+    const rawSql = readFileSync(path.resolve(dir, file), "utf-8");
+    return rawSql
+      .split(";")
+      .map((stmt) => stmt.replaceAll(/\s+/gu, " ").trim())
+      .filter((stmt) => stmt.length > 0)
+      .map((stmt) => `${stmt};`);
+  });
+  await db.exec(allStatements.join("\n"));
+};
+
+const extractCookieValue = (
+  setCookieHeaders: ReadonlyArray<string>,
+  name: string
+): string | null => {
+  for (const header of setCookieHeaders) {
+    const prefix = `${name}=`;
+    if (header.startsWith(prefix)) {
+      const semi = header.indexOf(";");
+      const raw =
+        semi === -1
+          ? header.slice(prefix.length)
+          : header.slice(prefix.length, semi);
+      return decodeURIComponent(raw);
+    }
+  }
+  return null;
+};
+
+describe("Google OAuth allowlist, rolling 1-year sessions, fail-closed auth, and CSRF", () => {
+  let mf: Miniflare;
+  let d1: D1Database;
+
+  beforeAll(async () => {
+    mf = new Miniflare({
+      workers: [
+        {
+          config: {
+            name: "clasp-auth-test",
+            compatibilityDate: "2026-08-25",
+            manifest: {
+              mainModule: "index.js",
+              modules: {
+                "index.js": {
+                  type: "esm",
+                  contents:
+                    'export default { fetch: () => new Response("ok") };',
+                },
+              },
+            },
+            env: {
+              DB: { type: "d1", id: "clasp-auth-db" },
+            },
+          },
+        },
+      ],
+    });
+    d1 = (await mf.getD1Database("DB")) as unknown as D1Database;
+    await runMigrations(d1);
+  });
+
+  afterAll(async () => {
+    await mf.dispose();
+  });
+
+  const makeLiveHandler = (
+    configOverrides: Parameters<typeof AppConfig.testLayer>[0],
+    googleUser: {
+      readonly email: string;
+      readonly emailVerified: boolean;
+      readonly name: string;
+    },
+    withTestClock = false
+  ) => {
+    const cfgLayer = AppConfig.testLayer(configOverrides);
+    const dbLayer = Db.fromD1(d1);
+    const googleLayer = GoogleOAuthClient.testLayer(googleUser);
+    const authDeps = Layer.mergeAll(
+      cfgLayer,
+      dbLayer,
+      googleLayer,
+      SecureRandom.layerWebCrypto
+    );
+    const authLayer = Auth.liveLayer.pipe(Layer.provide(authDeps));
+    const visionLayer = VisionEstimator.testLayer();
+    const baseLayer = makeServerRouterLayer({
+      document: (rendered) =>
+        `<!doctype html><html><head>${rendered.head}</head><body><div id="app">${rendered.html}</div></body></html>`,
+    }).pipe(
+      Layer.provideMerge(
+        Layer.mergeAll(cfgLayer, dbLayer, authLayer, visionLayer)
+      )
+    );
+    return HttpRouter.toWebHandler(
+      withTestClock
+        ? baseLayer.pipe(Layer.provideMerge(TestClock.layer()))
+        : baseLayer,
+      { disableLogger: true }
+    );
+  };
+
+  it("fails closed with 403 when auth config is missing and restricts DEV_ALLOW_INSECURE to localhost", async () => {
+    const handler = makeLiveHandler(
+      {
+        googleClientId: Option.none(),
+        googleClientSecret: Option.none(),
+        sessionSecret: Option.none(),
+        allowedEmails: [],
+        devAllowInsecure: true,
+      },
+      { email: "maker@example.com", emailVerified: true, name: "Maker" }
+    );
+    await handler.ready();
+    try {
+      const prodBlocked = await handler.handler(
+        new Request(`${PROD_ORIGIN}/api/materials`)
+      );
+      expect(prodBlocked.status).toBe(403);
+
+      const prodPageBlocked = await handler.handler(
+        new Request(`${PROD_ORIGIN}/`)
+      );
+      expect(prodPageBlocked.status).toBe(403);
+
+      const localAllowed = await handler.handler(
+        new Request("http://127.0.0.1:5173/api/materials")
+      );
+      expect(localAllowed.status).toBe(200);
+
+      const robots = await handler.handler(
+        new Request(`${PROD_ORIGIN}/robots.txt`)
+      );
+      expect(robots.status).toBe(200);
+      expect(await robots.text()).toContain("Disallow: /");
+
+      const sitemap = await handler.handler(
+        new Request(`${PROD_ORIGIN}/sitemap.xml`)
+      );
+      expect(sitemap.status).toBe(404);
+    } finally {
+      await handler.dispose();
+    }
+  });
+
+  it("rejects non-allowlisted Google accounts and blocks unauthenticated API/page access", async () => {
+    const handler = makeLiveHandler(
+      { allowedEmails: ["maker@example.com"] },
+      { email: "outsider@example.com", emailVerified: true, name: "Outsider" }
+    );
+    await handler.ready();
+    try {
+      const unauthApi = await handler.handler(
+        new Request(`${PROD_ORIGIN}/api/materials`)
+      );
+      expect(unauthApi.status).toBe(401);
+
+      const unauthPage = await handler.handler(new Request(`${PROD_ORIGIN}/`));
+      expect(unauthPage.status).toBe(302);
+      expect(unauthPage.headers.get("location")).toBe("/login");
+
+      const loginPage = await handler.handler(
+        new Request(`${PROD_ORIGIN}/login`)
+      );
+      expect(loginPage.status).toBe(200);
+
+      const startRes = await handler.handler(
+        new Request(`${PROD_ORIGIN}/auth/google`)
+      );
+      expect(startRes.status).toBe(302);
+      const authRedirect = new URL(startRes.headers.get("location") ?? "");
+      expect(authRedirect.origin).toBe("https://accounts.google.com");
+      expect(authRedirect.searchParams.get("code_challenge_method")).toBe(
+        "S256"
+      );
+      const state = authRedirect.searchParams.get("state") ?? "";
+      const txCookie = extractCookieValue(
+        startRes.headers.getSetCookie(),
+        "clasp_oauth_tx"
+      );
+      expect(txCookie).toBeTruthy();
+
+      const deniedRes = await handler.handler(
+        new Request(
+          `${PROD_ORIGIN}/auth/google/callback?code=abc&state=${encodeURIComponent(state)}`,
+          {
+            headers: {
+              cookie: `clasp_oauth_tx=${encodeURIComponent(txCookie ?? "")}`,
+            },
+          }
+        )
+      );
+      expect(deniedRes.status).toBe(403);
+      expect(await deniedRes.text()).toContain("not on the shop allowlist");
+    } finally {
+      await handler.dispose();
+    }
+  });
+
+  it("completes Google OAuth for allowlisted user, rolls 1-year session after 24h, and invalidates on logout", async () => {
+    const handler = makeLiveHandler(
+      { allowedEmails: ["maker@example.com"] },
+      { email: "Maker@example.com", emailVerified: true, name: "Shop Maker" },
+      false
+    );
+    await handler.ready();
+    try {
+      const startRes = await handler.handler(
+        new Request(`${PROD_ORIGIN}/auth/google`)
+      );
+      const authUrl = new URL(startRes.headers.get("location") ?? "");
+      const state = authUrl.searchParams.get("state") ?? "";
+      const txCookie =
+        extractCookieValue(startRes.headers.getSetCookie(), "clasp_oauth_tx") ??
+        "";
+
+      const cbRes = await handler.handler(
+        new Request(
+          `${PROD_ORIGIN}/auth/google/callback?code=valid-code&state=${encodeURIComponent(state)}`,
+          {
+            headers: {
+              cookie: `clasp_oauth_tx=${encodeURIComponent(txCookie)}`,
+            },
+          }
+        )
+      );
+      expect(cbRes.status).toBe(302);
+      expect(cbRes.headers.get("location")).toBe("/");
+      const sessionToken = extractCookieValue(
+        cbRes.headers.getSetCookie(),
+        SESSION_COOKIE_NAME
+      );
+      expect(sessionToken).toBeTruthy();
+
+      const meRes = await handler.handler(
+        new Request(`${PROD_ORIGIN}/api/me`, {
+          headers: {
+            cookie: `${SESSION_COOKIE_NAME}=${encodeURIComponent(sessionToken ?? "")}`,
+          },
+        })
+      );
+      expect(meRes.status).toBe(200);
+      expect(await meRes.json()).toMatchObject({ email: "maker@example.com" });
+      expect(meRes.headers.get("set-cookie")).toBeNull();
+
+      await d1
+        .prepare("UPDATE sessions SET last_seen_at = ?")
+        .bind("2020-01-01T00:00:00.000Z")
+        .run();
+
+      const rolledRes = await handler.handler(
+        new Request(`${PROD_ORIGIN}/api/me`, {
+          headers: {
+            cookie: `${SESSION_COOKIE_NAME}=${encodeURIComponent(sessionToken ?? "")}`,
+          },
+        })
+      );
+      expect(rolledRes.status).toBe(200);
+      expect(rolledRes.headers.get("set-cookie")).toContain(
+        `${SESSION_COOKIE_NAME}=`
+      );
+      expect(rolledRes.headers.get("set-cookie")).toContain("Max-Age=31536000");
+
+      const logoutRes = await handler.handler(
+        new Request(`${PROD_ORIGIN}/auth/logout`, {
+          method: "POST",
+          headers: {
+            origin: PROD_ORIGIN,
+            accept: "application/json",
+            cookie: `${SESSION_COOKIE_NAME}=${encodeURIComponent(sessionToken ?? "")}`,
+          },
+        })
+      );
+      expect(logoutRes.status).toBe(200);
+
+      const afterLogout = await handler.handler(
+        new Request(`${PROD_ORIGIN}/api/materials`, {
+          headers: {
+            cookie: `${SESSION_COOKIE_NAME}=${encodeURIComponent(sessionToken ?? "")}`,
+          },
+        })
+      );
+      expect(afterLogout.status).toBe(401);
+      expect(Duration.toMillis(Duration.days(365))).toBe(
+        365 * 24 * 60 * 60 * 1000
+      );
+    } finally {
+      await handler.dispose();
+    }
+  });
+
+  propTest(
+    "verifySameOriginRequest rejects cross-origin mutations across all mutating verbs",
+    property(
+      gen.constantFrom("POST", "PUT", "PATCH", "DELETE"),
+      gen.constantFrom("https://evil.example", "http://other.local", "null"),
+      (method, origin) => {
+        const blocked = verifySameOriginRequest(
+          new Request(`${PROD_ORIGIN}/api/materials`, {
+            method,
+            headers: { origin },
+          })
+        );
+        expect(blocked?.status).toBe(403);
+      }
+    )
+  );
+});

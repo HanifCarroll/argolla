@@ -1,0 +1,358 @@
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
+
+import type { D1Database } from "@cloudflare/workers-types";
+import { Effect, Layer } from "effect";
+import { HttpRouter } from "effect/http";
+import { Miniflare } from "miniflare";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { runSyntheticSeed } from "../../scripts/seed-demo.ts";
+import { toCostMicros, toQtyMillis } from "../../src/domain/types.ts";
+import { makeServerRouterLayer } from "../../src/server/router.ts";
+import { AppConfig } from "../../src/services/AppConfig.ts";
+import { Auth } from "../../src/services/Auth.ts";
+import { Db } from "../../src/services/Db.ts";
+import { VisionEstimator } from "../../src/services/VisionEstimator.ts";
+
+const ORIGIN = "https://clasp.hanifcarroll.com";
+
+const runMigrations = async (db: D1Database): Promise<void> => {
+  const dir = path.resolve(process.cwd(), "migrations");
+  const files = readdirSync(dir)
+    .filter((name) => name.endsWith(".sql"))
+    .toSorted();
+  const allStatements = files.flatMap((file) => {
+    const rawSql = readFileSync(path.resolve(dir, file), "utf-8");
+    return rawSql
+      .split(";")
+      .map((stmt) => stmt.replaceAll(/\s+/gu, " ").trim())
+      .filter((stmt) => stmt.length > 0)
+      .map((stmt) => `${stmt};`);
+  });
+  await db.exec(allStatements.join("\n"));
+};
+
+describe("Clasp D1 persistence and end-to-end HTTP workflows via Miniflare", () => {
+  let mf: Miniflare;
+  let d1: D1Database;
+
+  beforeAll(async () => {
+    mf = new Miniflare({
+      workers: [
+        {
+          config: {
+            name: "clasp-d1-test",
+            compatibilityDate: "2026-08-25",
+            manifest: {
+              mainModule: "index.js",
+              modules: {
+                "index.js": {
+                  type: "esm",
+                  contents:
+                    'export default { fetch: () => new Response("ok") };',
+                },
+              },
+            },
+            env: {
+              DB: { type: "d1", id: "clasp-test-db" },
+            },
+          },
+        },
+      ],
+    });
+    d1 = (await mf.getD1Database("DB")) as unknown as D1Database;
+    await runMigrations(d1);
+  });
+
+  afterAll(async () => {
+    await mf.dispose();
+  });
+
+  it("handles materials, purchases with price history, recipes, builds, idempotent voids, and vision benchmarks", async () => {
+    const layer = makeServerRouterLayer({
+      document: (rendered) =>
+        `<!doctype html><html><head>${rendered.head}</head><body><div id="app">${rendered.html}</div></body></html>`,
+    }).pipe(
+      Layer.provideMerge(
+        Layer.mergeAll(
+          AppConfig.testLayer(),
+          Db.fromD1(d1),
+          Auth.testLayer(),
+          VisionEstimator.testLayer()
+        )
+      )
+    );
+
+    const handler = HttpRouter.toWebHandler(layer, { disableLogger: true });
+    await handler.ready();
+    try {
+      const healthRes = await handler.handler(
+        new Request(`${ORIGIN}/api/health`)
+      );
+      expect(healthRes.status).toBe(200);
+      expect(await healthRes.json()).toMatchObject({ ok: true, dbOk: true });
+
+      const pearlRes = await handler.handler(
+        new Request(`${ORIGIN}/api/materials`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            name: "6mm Freshwater Pearl",
+            category: "pearl",
+            supplierName: "Once Beads",
+            supplierCode: "PRL-06",
+            unit: "pcs",
+            stockQtyMillis: toQtyMillis(50),
+            lowStockThresholdMillis: toQtyMillis(20),
+            currentUnitCostMicros: toCostMicros(0.1),
+          }),
+        })
+      );
+      expect(pearlRes.status).toBe(201);
+      const pearl = (await pearlRes.json()) as { readonly id: string };
+
+      const claspRes = await handler.handler(
+        new Request(`${ORIGIN}/api/materials`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            name: "Gold Clasp",
+            category: "clasp",
+            supplierName: "Libertad",
+            supplierCode: "CLP-10",
+            unit: "pcs",
+            stockQtyMillis: toQtyMillis(2),
+            lowStockThresholdMillis: toQtyMillis(5),
+            currentUnitCostMicros: toCostMicros(0.5),
+          }),
+        })
+      );
+      expect(claspRes.status).toBe(201);
+      const clasp = (await claspRes.json()) as { readonly id: string };
+
+      const searchByCode = await handler.handler(
+        new Request(`${ORIGIN}/api/materials?q=PRL-06`)
+      );
+      expect(searchByCode.status).toBe(200);
+      const searchBody = (await searchByCode.json()) as {
+        readonly materials: ReadonlyArray<{ readonly id: string }>;
+      };
+      expect(searchBody.materials.map((m) => m.id)).toEqual([pearl.id]);
+
+      const purchaseRes = await handler.handler(
+        new Request(`${ORIGIN}/api/materials/${pearl.id}/purchases`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            quantityMillis: toQtyMillis(50),
+            totalCostMicros: toCostMicros(7.5),
+            notes: "Restock price increase",
+          }),
+        })
+      );
+      expect(purchaseRes.status).toBe(201);
+
+      const historyRes = await handler.handler(
+        new Request(`${ORIGIN}/api/materials/${pearl.id}/history`)
+      );
+      expect(historyRes.status).toBe(200);
+      const history = (await historyRes.json()) as {
+        readonly material: {
+          readonly stockQtyMillis: number;
+          readonly currentUnitCostMicros: number;
+        };
+        readonly priceHistory: ReadonlyArray<{
+          readonly previousUnitCostMicros: number;
+          readonly newUnitCostMicros: number;
+        }>;
+      };
+      expect(history.material.stockQtyMillis).toBe(toQtyMillis(100));
+      expect(history.material.currentUnitCostMicros).toBe(toCostMicros(0.15));
+      expect(history.priceHistory).toHaveLength(1);
+      expect(history.priceHistory[0]?.previousUnitCostMicros).toBe(
+        toCostMicros(0.1)
+      );
+      expect(history.priceHistory[0]?.newUnitCostMicros).toBe(
+        toCostMicros(0.15)
+      );
+
+      const badAdjust = await handler.handler(
+        new Request(`${ORIGIN}/api/materials/${clasp.id}/adjustments`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            deltaQtyMillis: toQtyMillis(-5),
+            notes: "Too negative",
+          }),
+        })
+      );
+      expect(badAdjust.status).toBe(400);
+
+      const designRes = await handler.handler(
+        new Request(`${ORIGIN}/api/designs`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            name: "Perla Strand",
+            category: "necklace",
+            retailPriceMicros: toCostMicros(30),
+          }),
+        })
+      );
+      expect(designRes.status).toBe(201);
+      const designWrap = (await designRes.json()) as {
+        readonly design: { readonly id: string };
+      };
+
+      const recipeRes = await handler.handler(
+        new Request(`${ORIGIN}/api/designs/${designWrap.design.id}/recipe`, {
+          method: "PUT",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            lines: [
+              { materialId: pearl.id, qtyPerUnitMillis: toQtyMillis(40) },
+              { materialId: clasp.id, qtyPerUnitMillis: toQtyMillis(1) },
+            ],
+          }),
+        })
+      );
+      expect(recipeRes.status).toBe(200);
+      const recipeUpdated = (await recipeRes.json()) as {
+        readonly canBuild: number;
+        readonly unitCostMicros: number;
+      };
+      expect(recipeUpdated.canBuild).toBe(2);
+      expect(recipeUpdated.unitCostMicros).toBe(toCostMicros(40 * 0.15 + 0.5));
+
+      const planRes = await handler.handler(
+        new Request(`${ORIGIN}/api/forecast/plan`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            targets: [{ designId: designWrap.design.id, desiredQty: 4 }],
+          }),
+        })
+      );
+      expect(planRes.status).toBe(200);
+      const plan = (await planRes.json()) as {
+        readonly canFulfillAll: boolean;
+        readonly shortfalls: ReadonlyArray<{ readonly materialId: string }>;
+      };
+      expect(plan.canFulfillAll).toBeFalsy();
+      expect(plan.shortfalls).toHaveLength(2);
+
+      const tooManyRes = await handler.handler(
+        new Request(`${ORIGIN}/api/builds`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            designId: designWrap.design.id,
+            quantityBuilt: 3,
+          }),
+        })
+      );
+      expect(tooManyRes.status).toBe(409);
+
+      const buildRes = await handler.handler(
+        new Request(`${ORIGIN}/api/builds`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            designId: designWrap.design.id,
+            quantityBuilt: 2,
+          }),
+        })
+      );
+      expect(buildRes.status).toBe(201);
+      const build = (await buildRes.json()) as {
+        readonly id: string;
+        readonly status: string;
+      };
+      expect(build.status).toBe("active");
+
+      const afterBuildHist = await handler.handler(
+        new Request(`${ORIGIN}/api/materials/${pearl.id}/history`)
+      );
+      const afterBuildBody = (await afterBuildHist.json()) as {
+        readonly material: { readonly stockQtyMillis: number };
+      };
+      expect(afterBuildBody.material.stockQtyMillis).toBe(toQtyMillis(20));
+
+      const voidRes = await handler.handler(
+        new Request(`${ORIGIN}/api/builds/${build.id}/void`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(voidRes.status).toBe(200);
+
+      const voidTwiceRes = await handler.handler(
+        new Request(`${ORIGIN}/api/builds/${build.id}/void`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(voidTwiceRes.status).toBe(409);
+
+      const restoredHist = await handler.handler(
+        new Request(`${ORIGIN}/api/materials/${pearl.id}/history`)
+      );
+      const restoredBody = (await restoredHist.json()) as {
+        readonly material: { readonly stockQtyMillis: number };
+      };
+      expect(restoredBody.material.stockQtyMillis).toBe(toQtyMillis(100));
+
+      const estRes = await handler.handler(
+        new Request(`${ORIGIN}/api/vision/estimate`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            imageBase64: "dGVzdA==",
+            mimeType: "image/jpeg",
+            designId: designWrap.design.id,
+          }),
+        })
+      );
+      expect(estRes.status).toBe(200);
+
+      const saveBenchRes = await handler.handler(
+        new Request(`${ORIGIN}/api/vision/benchmarks`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            designId: designWrap.design.id,
+            designName: "Perla Strand",
+            provider: "mock",
+            model: "mock-v1",
+            lines: [
+              {
+                materialId: pearl.id,
+                materialName: "6mm Freshwater Pearl",
+                unit: "pcs",
+                estimatedQtyMillis: toQtyMillis(38),
+                actualQtyMillis: toQtyMillis(40),
+                confidence: 0.9,
+              },
+            ],
+          }),
+        })
+      );
+      expect(saveBenchRes.status).toBe(201);
+
+      const listBenchRes = await handler.handler(
+        new Request(`${ORIGIN}/api/vision/benchmarks`)
+      );
+      expect(listBenchRes.status).toBe(200);
+      const benches = (await listBenchRes.json()) as {
+        readonly summary: { readonly verifiedCount: number };
+      };
+      expect(benches.summary.verifiedCount).toBe(1);
+
+      const seedResult = await Effect.runPromise(runSyntheticSeed(d1));
+      expect(seedResult.seeded).toBeFalsy();
+    } finally {
+      await handler.dispose();
+    }
+  });
+});

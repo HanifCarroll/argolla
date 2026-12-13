@@ -1,0 +1,401 @@
+import { Schema } from "effect";
+import {
+  HttpApi,
+  HttpApiEndpoint,
+  HttpApiGroup,
+  HttpApiSchema,
+} from "effect/http-api";
+
+import {
+  BatchPlanResultSchema,
+  BuildRecordSchema,
+  DesignCategorySchema,
+  DesignForecastSchema,
+  DesignWithRecipeSchema,
+  MaterialCategorySchema,
+  MaterialPriceHistorySchema,
+  MaterialSchema,
+  MaterialUnitSchema,
+  SessionUserSchema,
+  StockMovementSchema,
+  VisionBenchmarkRecordSchema,
+  VisionBenchmarkSummarySchema,
+  VisionEstimateResultSchema,
+  VisionProviderSchema,
+} from "../domain/types.ts";
+import { WorkspaceSnapshotSchema } from "../services/ClaspClient.ts";
+import {
+  BuildAlreadyVoidedError,
+  DbQueryError,
+  DbUnavailableError,
+  InsufficientStockError,
+  NotFoundError,
+  ValidationError,
+} from "../services/Db.ts";
+import { VisionEstimatorError } from "../services/VisionEstimator.ts";
+
+export const HealthResponseSchema = Schema.Struct({
+  ok: Schema.Boolean,
+  runtime: Schema.Literal("effect-ui"),
+  dbOk: Schema.Boolean,
+  visionProvider: VisionProviderSchema,
+  authConfigured: Schema.Boolean,
+});
+
+export const MaterialsListResponseSchema = Schema.Struct({
+  materials: Schema.Array(MaterialSchema),
+});
+
+export const CreateMaterialPayloadSchema = Schema.Struct({
+  name: Schema.String,
+  category: MaterialCategorySchema,
+  supplierName: Schema.String,
+  supplierCode: Schema.optional(Schema.String),
+  unit: MaterialUnitSchema,
+  stockQtyMillis: Schema.Finite,
+  lowStockThresholdMillis: Schema.optional(Schema.Finite),
+  currentUnitCostMicros: Schema.Finite,
+  currency: Schema.optional(Schema.String),
+  notes: Schema.optional(Schema.String),
+});
+
+export const UpdateMaterialPayloadSchema = Schema.Struct({
+  name: Schema.optional(Schema.String),
+  category: Schema.optional(MaterialCategorySchema),
+  supplierName: Schema.optional(Schema.String),
+  supplierCode: Schema.optional(Schema.String),
+  unit: Schema.optional(MaterialUnitSchema),
+  lowStockThresholdMillis: Schema.optional(Schema.Finite),
+  currentUnitCostMicros: Schema.optional(Schema.Finite),
+  notes: Schema.optional(Schema.String),
+  archived: Schema.optional(Schema.Boolean),
+});
+
+export const RecordPurchasePayloadSchema = Schema.Struct({
+  quantityMillis: Schema.Finite,
+  totalCostMicros: Schema.Finite,
+  supplierName: Schema.optional(Schema.String),
+  notes: Schema.optional(Schema.String),
+});
+
+export const RecordPurchaseResponseSchema = Schema.Struct({
+  material: MaterialSchema,
+  priceHistoryEntry: MaterialPriceHistorySchema,
+  movement: StockMovementSchema,
+});
+
+export const RecordAdjustmentPayloadSchema = Schema.Struct({
+  deltaQtyMillis: Schema.Finite,
+  notes: Schema.String,
+});
+
+export const RecordAdjustmentResponseSchema = Schema.Struct({
+  material: MaterialSchema,
+  movement: StockMovementSchema,
+});
+
+export const MaterialHistoryResponseSchema = Schema.Struct({
+  material: MaterialSchema,
+  priceHistory: Schema.Array(MaterialPriceHistorySchema),
+  movements: Schema.Array(StockMovementSchema),
+});
+
+export const DesignsListResponseSchema = Schema.Struct({
+  designs: Schema.Array(DesignWithRecipeSchema),
+});
+
+export const RecipeLinePayloadSchema = Schema.Struct({
+  materialId: Schema.String,
+  qtyPerUnitMillis: Schema.Finite,
+  notes: Schema.optional(Schema.String),
+});
+
+export const CreateDesignPayloadSchema = Schema.Struct({
+  name: Schema.String,
+  sku: Schema.optional(Schema.String),
+  category: DesignCategorySchema,
+  retailPriceMicros: Schema.NullOr(Schema.Finite),
+  notes: Schema.optional(Schema.String),
+  recipe: Schema.optional(Schema.Array(RecipeLinePayloadSchema)),
+});
+
+export const UpdateDesignPayloadSchema = Schema.Struct({
+  name: Schema.optional(Schema.String),
+  sku: Schema.optional(Schema.String),
+  category: Schema.optional(DesignCategorySchema),
+  retailPriceMicros: Schema.optional(Schema.NullOr(Schema.Finite)),
+  notes: Schema.optional(Schema.String),
+  archived: Schema.optional(Schema.Boolean),
+});
+
+export const SaveRecipePayloadSchema = Schema.Struct({
+  lines: Schema.Array(RecipeLinePayloadSchema),
+});
+
+export const ForecastResponseSchema = Schema.Struct({
+  forecasts: Schema.Array(DesignForecastSchema),
+  lowStockMaterials: Schema.Array(MaterialSchema),
+  recentBuilds: Schema.Array(BuildRecordSchema),
+});
+
+export const BatchPlanPayloadSchema = Schema.Struct({
+  targets: Schema.Array(
+    Schema.Struct({
+      designId: Schema.String,
+      desiredQty: Schema.Finite,
+    })
+  ),
+});
+
+export const BuildsListResponseSchema = Schema.Struct({
+  builds: Schema.Array(BuildRecordSchema),
+});
+
+export const LogBuildPayloadSchema = Schema.Struct({
+  designId: Schema.String,
+  quantityBuilt: Schema.Finite,
+  notes: Schema.optional(Schema.String),
+});
+
+export const VisionEstimatePayloadSchema = Schema.Struct({
+  imageBase64: Schema.String,
+  mimeType: Schema.String,
+  designId: Schema.NullOr(Schema.String),
+});
+
+export const VisionBenchmarksResponseSchema = Schema.Struct({
+  summary: VisionBenchmarkSummarySchema,
+  benchmarks: Schema.Array(VisionBenchmarkRecordSchema),
+});
+
+export const SaveVisionBenchmarkPayloadSchema = Schema.Struct({
+  designId: Schema.NullOr(Schema.String),
+  designName: Schema.String,
+  provider: VisionProviderSchema,
+  model: Schema.String,
+  notes: Schema.optional(Schema.String),
+  lines: Schema.Array(
+    Schema.Struct({
+      materialId: Schema.NullOr(Schema.String),
+      materialName: Schema.String,
+      unit: MaterialUnitSchema,
+      estimatedQtyMillis: Schema.Finite,
+      actualQtyMillis: Schema.Finite,
+      confidence: Schema.Finite,
+      reasoning: Schema.optional(Schema.String),
+    })
+  ),
+});
+
+const DB_ERRORS = [
+  DbQueryError.pipe(HttpApiSchema.status(500)),
+  DbUnavailableError.pipe(HttpApiSchema.status(503)),
+] as const;
+
+export class AppApi extends HttpApi.make("clasp")
+  .add(
+    HttpApiGroup.make("system")
+      .add(
+        HttpApiEndpoint.get("health", "/api/health", {
+          success: HealthResponseSchema,
+        })
+      )
+      .add(
+        HttpApiEndpoint.get("me", "/api/me", {
+          success: Schema.NullOr(SessionUserSchema),
+        })
+      )
+      .add(
+        HttpApiEndpoint.get("workspace", "/api/workspace", {
+          success: WorkspaceSnapshotSchema,
+          error: [...DB_ERRORS],
+        })
+      )
+  )
+  .add(
+    HttpApiGroup.make("materials")
+      .add(
+        HttpApiEndpoint.get("list", "/api/materials", {
+          query: {
+            q: Schema.optional(Schema.String),
+            category: Schema.optional(MaterialCategorySchema),
+            lowStock: Schema.optional(Schema.String),
+          },
+          success: MaterialsListResponseSchema,
+          error: [...DB_ERRORS],
+        })
+      )
+      .add(
+        HttpApiEndpoint.post("create", "/api/materials", {
+          payload: CreateMaterialPayloadSchema,
+          success: MaterialSchema.pipe(HttpApiSchema.status(201)),
+          error: [
+            ValidationError.pipe(HttpApiSchema.status(400)),
+            ...DB_ERRORS,
+          ],
+        })
+      )
+      .add(
+        HttpApiEndpoint.patch("update", "/api/materials/:id", {
+          params: { id: Schema.String },
+          payload: UpdateMaterialPayloadSchema,
+          success: MaterialSchema,
+          error: [
+            ValidationError.pipe(HttpApiSchema.status(400)),
+            NotFoundError.pipe(HttpApiSchema.status(404)),
+            ...DB_ERRORS,
+          ],
+        })
+      )
+      .add(
+        HttpApiEndpoint.post("purchase", "/api/materials/:id/purchases", {
+          params: { id: Schema.String },
+          payload: RecordPurchasePayloadSchema,
+          success: RecordPurchaseResponseSchema.pipe(HttpApiSchema.status(201)),
+          error: [
+            ValidationError.pipe(HttpApiSchema.status(400)),
+            NotFoundError.pipe(HttpApiSchema.status(404)),
+            ...DB_ERRORS,
+          ],
+        })
+      )
+      .add(
+        HttpApiEndpoint.post("adjust", "/api/materials/:id/adjustments", {
+          params: { id: Schema.String },
+          payload: RecordAdjustmentPayloadSchema,
+          success: RecordAdjustmentResponseSchema.pipe(
+            HttpApiSchema.status(201)
+          ),
+          error: [
+            ValidationError.pipe(HttpApiSchema.status(400)),
+            NotFoundError.pipe(HttpApiSchema.status(404)),
+            ...DB_ERRORS,
+          ],
+        })
+      )
+      .add(
+        HttpApiEndpoint.get("history", "/api/materials/:id/history", {
+          params: { id: Schema.String },
+          success: MaterialHistoryResponseSchema,
+          error: [NotFoundError.pipe(HttpApiSchema.status(404)), ...DB_ERRORS],
+        })
+      )
+  )
+  .add(
+    HttpApiGroup.make("designs")
+      .add(
+        HttpApiEndpoint.get("list", "/api/designs", {
+          success: DesignsListResponseSchema,
+          error: [...DB_ERRORS],
+        })
+      )
+      .add(
+        HttpApiEndpoint.post("create", "/api/designs", {
+          payload: CreateDesignPayloadSchema,
+          success: DesignWithRecipeSchema.pipe(HttpApiSchema.status(201)),
+          error: [
+            ValidationError.pipe(HttpApiSchema.status(400)),
+            NotFoundError.pipe(HttpApiSchema.status(404)),
+            ...DB_ERRORS,
+          ],
+        })
+      )
+      .add(
+        HttpApiEndpoint.patch("update", "/api/designs/:id", {
+          params: { id: Schema.String },
+          payload: UpdateDesignPayloadSchema,
+          success: DesignWithRecipeSchema,
+          error: [
+            ValidationError.pipe(HttpApiSchema.status(400)),
+            NotFoundError.pipe(HttpApiSchema.status(404)),
+            ...DB_ERRORS,
+          ],
+        })
+      )
+      .add(
+        HttpApiEndpoint.put("saveRecipe", "/api/designs/:id/recipe", {
+          params: { id: Schema.String },
+          payload: SaveRecipePayloadSchema,
+          success: DesignWithRecipeSchema,
+          error: [
+            ValidationError.pipe(HttpApiSchema.status(400)),
+            NotFoundError.pipe(HttpApiSchema.status(404)),
+            ...DB_ERRORS,
+          ],
+        })
+      )
+  )
+  .add(
+    HttpApiGroup.make("production")
+      .add(
+        HttpApiEndpoint.get("forecast", "/api/forecast", {
+          success: ForecastResponseSchema,
+          error: [...DB_ERRORS],
+        })
+      )
+      .add(
+        HttpApiEndpoint.post("batchPlan", "/api/forecast/plan", {
+          payload: BatchPlanPayloadSchema,
+          success: BatchPlanResultSchema,
+          error: [...DB_ERRORS],
+        })
+      )
+      .add(
+        HttpApiEndpoint.get("listBuilds", "/api/builds", {
+          success: BuildsListResponseSchema,
+          error: [...DB_ERRORS],
+        })
+      )
+      .add(
+        HttpApiEndpoint.post("logBuild", "/api/builds", {
+          payload: LogBuildPayloadSchema,
+          success: BuildRecordSchema.pipe(HttpApiSchema.status(201)),
+          error: [
+            ValidationError.pipe(HttpApiSchema.status(400)),
+            NotFoundError.pipe(HttpApiSchema.status(404)),
+            InsufficientStockError.pipe(HttpApiSchema.status(409)),
+            ...DB_ERRORS,
+          ],
+        })
+      )
+      .add(
+        HttpApiEndpoint.post("voidBuild", "/api/builds/:id/void", {
+          params: { id: Schema.String },
+          success: BuildRecordSchema,
+          error: [
+            NotFoundError.pipe(HttpApiSchema.status(404)),
+            BuildAlreadyVoidedError.pipe(HttpApiSchema.status(409)),
+            ...DB_ERRORS,
+          ],
+        })
+      )
+  )
+  .add(
+    HttpApiGroup.make("vision")
+      .add(
+        HttpApiEndpoint.post("estimate", "/api/vision/estimate", {
+          payload: VisionEstimatePayloadSchema,
+          success: VisionEstimateResultSchema,
+          error: [
+            VisionEstimatorError.pipe(HttpApiSchema.status(502)),
+            ...DB_ERRORS,
+          ],
+        })
+      )
+      .add(
+        HttpApiEndpoint.get("listBenchmarks", "/api/vision/benchmarks", {
+          success: VisionBenchmarksResponseSchema,
+          error: [...DB_ERRORS],
+        })
+      )
+      .add(
+        HttpApiEndpoint.post("saveBenchmark", "/api/vision/benchmarks", {
+          payload: SaveVisionBenchmarkPayloadSchema,
+          success: VisionBenchmarkRecordSchema.pipe(HttpApiSchema.status(201)),
+          error: [
+            ValidationError.pipe(HttpApiSchema.status(400)),
+            ...DB_ERRORS,
+          ],
+        })
+      )
+  ) {}
