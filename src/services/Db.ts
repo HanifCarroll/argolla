@@ -129,6 +129,8 @@ export interface CreateMaterialInput {
   readonly currentUnitCostMicros: number;
   readonly currency?: string | undefined;
   readonly notes?: string | undefined;
+  readonly photo?: DesignPhotoInput | null | undefined;
+  readonly copyPhotoFromMaterialId?: string | null | undefined;
 }
 
 export interface UpdateMaterialInput {
@@ -140,7 +142,15 @@ export interface UpdateMaterialInput {
   readonly lowStockThresholdMillis?: number | undefined;
   readonly currentUnitCostMicros?: number | undefined;
   readonly notes?: string | undefined;
+  readonly photo?: DesignPhotoInput | null | undefined;
   readonly archived?: boolean | undefined;
+}
+
+export interface MaterialPhotoBinary {
+  readonly id: string;
+  readonly materialId: string;
+  readonly mimeType: string;
+  readonly dataBase64: string;
 }
 
 export interface RecordPurchaseInput {
@@ -295,6 +305,9 @@ export interface DbService {
   readonly getMaterialHistory: (
     materialId: string
   ) => Effect.Effect<MaterialHistoryResult, DbError | NotFoundError>;
+  readonly getMaterialPhotoBinary: (
+    photoId: string
+  ) => Effect.Effect<MaterialPhotoBinary, DbError | NotFoundError>;
 
   readonly listDesigns: Effect.Effect<ReadonlyArray<DesignWithRecipe>, DbError>;
   readonly getDesignWithRecipe: (
@@ -382,9 +395,17 @@ interface MaterialRow {
   readonly current_unit_cost_micros: number;
   readonly currency: string;
   readonly notes: string;
+  readonly photo_id: string | null;
   readonly created_at: string;
   readonly updated_at: string;
   readonly archived_at: string | null;
+}
+
+interface MaterialPhotoBinaryRow {
+  readonly id: string;
+  readonly material_id: string;
+  readonly mime_type: string;
+  readonly data_base64: string;
 }
 
 interface PriceHistoryRow {
@@ -526,6 +547,7 @@ const mapMaterialRow = (row: MaterialRow): Material => ({
   currentUnitCostMicros: row.current_unit_cost_micros,
   currency: row.currency,
   notes: row.notes,
+  photoUrl: row.photo_id ? `/api/material-photos/${row.photo_id}` : null,
   createdAt: row.created_at,
   updatedAt: row.updated_at,
   archivedAt: row.archived_at,
@@ -880,12 +902,14 @@ const makeD1Service = (
   const loadActiveMaterials = withD1Client(getDb, (sql) =>
     Effect.gen(function* () {
       const rows = yield* sql<MaterialRow>`
-        SELECT id, name, category, supplier_name, supplier_code, unit,
-               stock_qty_millis, low_stock_threshold_millis, current_unit_cost_micros,
-               currency, notes, created_at, updated_at, archived_at
-        FROM materials
-        WHERE archived_at IS NULL
-        ORDER BY name ASC
+        SELECT m.id, m.name, m.category, m.supplier_name, m.supplier_code, m.unit,
+               m.stock_qty_millis, m.low_stock_threshold_millis, m.current_unit_cost_micros,
+               m.currency, m.notes, m.created_at, m.updated_at, m.archived_at,
+               mp.id AS photo_id
+        FROM materials m
+        LEFT JOIN material_photos mp ON mp.material_id = m.id
+        WHERE m.archived_at IS NULL
+        ORDER BY m.name ASC
         LIMIT ${DEFAULT_LIMIT}
       `;
       return rows.map(mapMaterialRow);
@@ -989,11 +1013,13 @@ const makeD1Service = (
       const rowOpt = yield* withD1Client(getDb, (sql) =>
         Effect.gen(function* () {
           const rows = yield* sql<MaterialRow>`
-            SELECT id, name, category, supplier_name, supplier_code, unit,
-                   stock_qty_millis, low_stock_threshold_millis, current_unit_cost_micros,
-                   currency, notes, created_at, updated_at, archived_at
-            FROM materials
-            WHERE id = ${id}
+            SELECT m.id, m.name, m.category, m.supplier_name, m.supplier_code, m.unit,
+                   m.stock_qty_millis, m.low_stock_threshold_millis, m.current_unit_cost_micros,
+                   m.currency, m.notes, m.created_at, m.updated_at, m.archived_at,
+                   mp.id AS photo_id
+            FROM materials m
+            LEFT JOIN material_photos mp ON mp.material_id = m.id
+            WHERE m.id = ${id}
             LIMIT 1
           `;
           return rows[0] ? Option.some(mapMaterialRow(rows[0])) : Option.none();
@@ -1248,11 +1274,13 @@ const makeD1Service = (
       withD1Client(getDb, (sql) =>
         Effect.gen(function* () {
           const rows = yield* sql<MaterialRow>`
-            SELECT id, name, category, supplier_name, supplier_code, unit,
-                   stock_qty_millis, low_stock_threshold_millis, current_unit_cost_micros,
-                   currency, notes, created_at, updated_at, archived_at
-            FROM materials
-            ORDER BY name ASC
+            SELECT m.id, m.name, m.category, m.supplier_name, m.supplier_code, m.unit,
+                   m.stock_qty_millis, m.low_stock_threshold_millis, m.current_unit_cost_micros,
+                   m.currency, m.notes, m.created_at, m.updated_at, m.archived_at,
+                   mp.id AS photo_id
+            FROM materials m
+            LEFT JOIN material_photos mp ON mp.material_id = m.id
+            ORDER BY m.name ASC
             LIMIT ${DEFAULT_LIMIT}
           `;
           const all = rows.map(mapMaterialRow);
@@ -1313,12 +1341,47 @@ const makeD1Service = (
           "Notes",
           MAX_NOTES_LEN
         );
+        let normalizedPhoto: {
+          readonly mimeType: string;
+          readonly dataBase64: string;
+        } | null = null;
+        if (input.photo !== undefined && input.photo !== null) {
+          const validated = yield* validateDesignPhotos([input.photo], 0);
+          normalizedPhoto = validated[0] ?? null;
+        } else if (
+          input.copyPhotoFromMaterialId !== undefined &&
+          input.copyPhotoFromMaterialId !== null &&
+          input.copyPhotoFromMaterialId.trim().length > 0
+        ) {
+          const sourceMatId = input.copyPhotoFromMaterialId.trim();
+          const copiedOpt = yield* withD1Client(getDb, (sql) =>
+            Effect.gen(function* () {
+              const rows = yield* sql<MaterialPhotoBinaryRow>`
+                SELECT id, material_id, mime_type, data_base64
+                FROM material_photos
+                WHERE material_id = ${sourceMatId}
+                LIMIT 1
+              `;
+              return rows[0] ? Option.some(rows[0]) : Option.none();
+            })
+          );
+          if (Option.isSome(copiedOpt)) {
+            normalizedPhoto = {
+              mimeType: copiedOpt.value.mime_type,
+              dataBase64: copiedOpt.value.data_base64,
+            };
+          }
+        }
         const trimmedCurr = input.currency?.trim() ?? "";
         const currency = (
           trimmedCurr.length > 0 ? trimmedCurr : "ARS"
         ).toUpperCase();
         const id = yield* makeId("mat");
         const movId = yield* makeId("mov");
+        let photoId: string | null = null;
+        if (normalizedPhoto) {
+          photoId = yield* makeId("mph");
+        }
         const createdAt = yield* nowIso;
 
         yield* withD1Client(getDb, (sql) => {
@@ -1348,6 +1411,17 @@ const makeD1Service = (
               `
             );
           }
+          if (normalizedPhoto && photoId) {
+            stmts.push(
+              sql`
+                INSERT INTO material_photos (
+                  id, material_id, mime_type, data_base64, created_at
+                ) VALUES (
+                  ${photoId}, ${id}, ${normalizedPhoto.mimeType}, ${normalizedPhoto.dataBase64}, ${createdAt}
+                )
+              `
+            );
+          }
           return sql.batch(stmts);
         });
 
@@ -1363,6 +1437,7 @@ const makeD1Service = (
           currentUnitCostMicros,
           currency,
           notes,
+          photoUrl: photoId ? `/api/material-photos/${photoId}` : null,
           createdAt,
           updatedAt: createdAt,
           archivedAt: null,
@@ -1372,44 +1447,72 @@ const makeD1Service = (
     updateMaterial: (id, input) =>
       Effect.gen(function* () {
         const existing = yield* getMaterialEffect(id);
-        const name =
-          input.name === undefined
-            ? existing.name
-            : yield* requireTrimmed(input.name, "Material name", MAX_NAME_LEN);
-        const supplierName =
-          input.supplierName === undefined
-            ? existing.supplierName
-            : yield* requireTrimmed(
-                input.supplierName,
-                "Supplier name",
-                MAX_NAME_LEN
-              );
-        const supplierCode =
-          input.supplierCode === undefined
-            ? existing.supplierCode
-            : yield* optionalTrimmed(
-                input.supplierCode,
-                "Supplier code",
-                MAX_CODE_LEN
-              );
-        const lowStockThresholdMillis =
-          input.lowStockThresholdMillis === undefined
-            ? existing.lowStockThresholdMillis
-            : yield* requireNonNegativeInt(
-                input.lowStockThresholdMillis,
-                "Low-stock threshold"
-              );
-        const currentUnitCostMicros =
-          input.currentUnitCostMicros === undefined
-            ? existing.currentUnitCostMicros
-            : yield* requireNonNegativeInt(
-                input.currentUnitCostMicros,
-                "Unit cost"
-              );
-        const notes =
-          input.notes === undefined
-            ? existing.notes
-            : yield* optionalTrimmed(input.notes, "Notes", MAX_NOTES_LEN);
+        let { name } = existing;
+        if (input.name !== undefined) {
+          name = yield* requireTrimmed(
+            input.name,
+            "Material name",
+            MAX_NAME_LEN
+          );
+        }
+        let { supplierName } = existing;
+        if (input.supplierName !== undefined) {
+          supplierName = yield* requireTrimmed(
+            input.supplierName,
+            "Supplier name",
+            MAX_NAME_LEN
+          );
+        }
+        let { supplierCode } = existing;
+        if (input.supplierCode !== undefined) {
+          supplierCode = yield* optionalTrimmed(
+            input.supplierCode,
+            "Supplier code",
+            MAX_CODE_LEN
+          );
+        }
+        let { lowStockThresholdMillis } = existing;
+        if (input.lowStockThresholdMillis !== undefined) {
+          lowStockThresholdMillis = yield* requireNonNegativeInt(
+            input.lowStockThresholdMillis,
+            "Low-stock threshold"
+          );
+        }
+        let { currentUnitCostMicros } = existing;
+        if (input.currentUnitCostMicros !== undefined) {
+          currentUnitCostMicros = yield* requireNonNegativeInt(
+            input.currentUnitCostMicros,
+            "Unit cost"
+          );
+        }
+        let { notes } = existing;
+        if (input.notes !== undefined) {
+          notes = yield* optionalTrimmed(input.notes, "Notes", MAX_NOTES_LEN);
+        }
+        let photoAction:
+          | { readonly kind: "keep" }
+          | { readonly kind: "remove" }
+          | {
+              readonly kind: "replace";
+              readonly photoId: string;
+              readonly mimeType: string;
+              readonly dataBase64: string;
+            } = { kind: "keep" };
+        if (input.photo === null) {
+          photoAction = { kind: "remove" };
+        } else if (input.photo !== undefined) {
+          const [photo] = yield* validateDesignPhotos([input.photo], 0);
+          if (photo) {
+            const newPhotoId = yield* makeId("mph");
+            photoAction = {
+              kind: "replace",
+              photoId: newPhotoId,
+              mimeType: photo.mimeType,
+              dataBase64: photo.dataBase64,
+            };
+          }
+        }
+
         const category = input.category ?? existing.category;
         const unit = input.unit ?? existing.unit;
         const updatedAt = yield* nowIso;
@@ -1420,24 +1523,48 @@ const makeD1Service = (
           archivedAt = null;
         }
 
-        yield* withD1Client(
-          getDb,
-          (sql) =>
+        yield* withD1Client(getDb, (sql) => {
+          const stmts = [
             sql`
-            UPDATE materials
-            SET name = ${name},
-                category = ${category},
-                supplier_name = ${supplierName},
-                supplier_code = ${supplierCode},
-                unit = ${unit},
-                low_stock_threshold_millis = ${lowStockThresholdMillis},
-                current_unit_cost_micros = ${currentUnitCostMicros},
-                notes = ${notes},
-                updated_at = ${updatedAt},
-                archived_at = ${archivedAt}
-            WHERE id = ${id}
-          `
-        );
+              UPDATE materials
+              SET name = ${name},
+                  category = ${category},
+                  supplier_name = ${supplierName},
+                  supplier_code = ${supplierCode},
+                  unit = ${unit},
+                  low_stock_threshold_millis = ${lowStockThresholdMillis},
+                  current_unit_cost_micros = ${currentUnitCostMicros},
+                  notes = ${notes},
+                  updated_at = ${updatedAt},
+                  archived_at = ${archivedAt}
+              WHERE id = ${id}
+            `,
+          ];
+          if (photoAction.kind === "remove") {
+            stmts.push(
+              sql`DELETE FROM material_photos WHERE material_id = ${id}`
+            );
+          } else if (photoAction.kind === "replace") {
+            stmts.push(
+              sql`DELETE FROM material_photos WHERE material_id = ${id}`,
+              sql`
+                INSERT INTO material_photos (
+                  id, material_id, mime_type, data_base64, created_at
+                ) VALUES (
+                  ${photoAction.photoId}, ${id}, ${photoAction.mimeType}, ${photoAction.dataBase64}, ${updatedAt}
+                )
+              `
+            );
+          }
+          return sql.batch(stmts);
+        });
+
+        let { photoUrl } = existing;
+        if (photoAction.kind === "remove") {
+          photoUrl = null;
+        } else if (photoAction.kind === "replace") {
+          photoUrl = `/api/material-photos/${photoAction.photoId}`;
+        }
 
         return {
           ...existing,
@@ -1449,8 +1576,36 @@ const makeD1Service = (
           lowStockThresholdMillis,
           currentUnitCostMicros,
           notes,
+          photoUrl,
           updatedAt,
           archivedAt,
+        };
+      }),
+
+    getMaterialPhotoBinary: (photoId) =>
+      Effect.gen(function* () {
+        const rowOpt = yield* withD1Client(getDb, (sql) =>
+          Effect.gen(function* () {
+            const rows = yield* sql<MaterialPhotoBinaryRow>`
+              SELECT id, material_id, mime_type, data_base64
+              FROM material_photos
+              WHERE id = ${photoId}
+              LIMIT 1
+            `;
+            return rows[0] ? Option.some(rows[0]) : Option.none();
+          })
+        );
+        if (Option.isNone(rowOpt)) {
+          return yield* new NotFoundError({
+            entity: "MaterialPhoto",
+            id: photoId,
+          });
+        }
+        return {
+          id: rowOpt.value.id,
+          materialId: rowOpt.value.material_id,
+          mimeType: rowOpt.value.mime_type,
+          dataBase64: rowOpt.value.data_base64,
         };
       }),
 

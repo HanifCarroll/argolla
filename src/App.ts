@@ -32,6 +32,7 @@ import {
   SaveRecipeCommand,
   SaveVisionBenchmarkCommand,
   UpdateDesignCommand,
+  UpdateMaterialCommand,
   VoidBuildCommand,
   type AddDesignTypeCommandResult,
   type BatchPlanCommandResult,
@@ -57,6 +58,7 @@ import {
   EMPTY_ADJUSTMENT_FORM,
   EMPTY_DESIGN_EDIT_FORM,
   EMPTY_DESIGN_FORM,
+  EMPTY_MATERIAL_EDIT_FORM,
   EMPTY_MATERIAL_FORM,
   EMPTY_PURCHASE_FORM,
   EMPTY_RECIPE_EDITOR,
@@ -309,6 +311,7 @@ export const App = Html.component({
       materialSearch: "",
       materialLowStockOnly: false,
       materialForm: EMPTY_MATERIAL_FORM,
+      materialEditForm: EMPTY_MATERIAL_EDIT_FORM,
       purchaseForm: EMPTY_PURCHASE_FORM,
       adjustmentForm: EMPTY_ADJUSTMENT_FORM,
       expandedHistoryMaterialId: null,
@@ -446,13 +449,57 @@ export const App = Html.component({
     ToggledLowStockFilter: ($) =>
       $.evolve({ materialLowStockOnly: !$.model.materialLowStockOnly }),
 
-    ToggledNewMaterialForm: ($) =>
-      $.evolve({
+    ToggledNewMaterialForm: ($) => {
+      const isTopOpen =
+        $.model.materialForm.open &&
+        $.model.materialForm.anchorMaterialId === null;
+      return $.evolve({
         materialForm: {
           ...EMPTY_MATERIAL_FORM,
-          open: !$.model.materialForm.open,
+          open: !isTopOpen,
         },
-      }),
+        materialEditForm: isTopOpen
+          ? $.model.materialEditForm
+          : EMPTY_MATERIAL_EDIT_FORM,
+      });
+    },
+
+    DuplicatedMaterial: ($, { materialId }) => {
+      if (
+        $.model.materialForm.open &&
+        $.model.materialForm.anchorMaterialId === materialId
+      ) {
+        return $.evolve({ materialForm: EMPTY_MATERIAL_FORM });
+      }
+      const found = $.model.workspace.materials.find(
+        (m) => m.id === materialId
+      );
+      if (!found) return $.model;
+      return $.evolve({
+        materialEditForm: EMPTY_MATERIAL_EDIT_FORM,
+        purchaseForm: EMPTY_PURCHASE_FORM,
+        adjustmentForm: EMPTY_ADJUSTMENT_FORM,
+        materialForm: {
+          open: true,
+          anchorMaterialId: found.id,
+          name: `${found.name} (copia)`,
+          category: found.category,
+          supplierName: found.supplierName,
+          supplierCode: found.supplierCode,
+          unit: found.unit,
+          stockQty: formatInputQty(found.stockQtyMillis),
+          lowStockThreshold: formatInputQty(found.lowStockThresholdMillis),
+          costInputMode: "unit",
+          packTotalCost: "",
+          unitCost: formatInputMoney(found.currentUnitCostMicros),
+          notes: found.notes,
+          photo: null,
+          copyPhotoFromMaterialId: found.photoUrl ? found.id : null,
+          copyPhotoPreviewUrl: found.photoUrl,
+          preparingPhoto: false,
+        },
+      });
+    },
 
     SetMaterialCostMode: ($, { mode }) =>
       $.evolve({
@@ -481,8 +528,82 @@ export const App = Html.component({
       return $.evolve({ materialForm: next });
     },
 
+    PickedNewMaterialPhoto: ($, { file }) =>
+      $.evolve({
+        materialForm: { ...$.model.materialForm, preparingPhoto: true },
+        statusBanner: Option.none(),
+      }).run(
+        PreparePhotoFileCommand.make({ file }).pipe(
+          Command.map((res) =>
+            res.ok
+              ? AppMessage.CompletedPrepareNewMaterialPhoto({
+                  ok: true,
+                  fileName: res.fileName,
+                  mimeType: res.mimeType,
+                  imageBase64: res.imageBase64,
+                  error: Option.none(),
+                })
+              : AppMessage.CompletedPrepareNewMaterialPhoto({
+                  ok: false,
+                  fileName: "",
+                  mimeType: "",
+                  imageBase64: "",
+                  error: Option.some(res.message),
+                })
+          )
+        )
+      ),
+
+    RejectedMaterialPhoto: ($, { reason }) =>
+      $.evolve({ statusBanner: failBanner(rejectPhotoMessage(reason)) }),
+
+    CompletedPrepareNewMaterialPhoto: (
+      $,
+      { ok, fileName, mimeType, imageBase64, error }
+    ) => {
+      if (!ok) {
+        return $.evolve({
+          materialForm: { ...$.model.materialForm, preparingPhoto: false },
+          statusBanner: Option.match(error, {
+            onNone: () =>
+              failBanner("No pudimos leer esa foto. Probá con JPG o PNG."),
+            onSome: failBanner,
+          }),
+        });
+      }
+      return $.evolve({
+        materialForm: {
+          ...$.model.materialForm,
+          preparingPhoto: false,
+          copyPhotoFromMaterialId: null,
+          copyPhotoPreviewUrl: null,
+          photo: {
+            id: `mat-draft-${fileName}`,
+            fileName,
+            mimeType,
+            dataUrl: `data:${mimeType};base64,${imageBase64}`,
+          },
+        },
+      });
+    },
+
+    RemovedNewMaterialPhoto: ($) =>
+      $.evolve({
+        materialForm: {
+          ...$.model.materialForm,
+          photo: null,
+          copyPhotoFromMaterialId: null,
+          copyPhotoPreviewUrl: null,
+        },
+      }),
+
     SubmittedNewMaterial: ($) => {
       const f = $.model.materialForm;
+      if (f.preparingPhoto) {
+        return $.evolve({
+          statusBanner: failBanner("Esperá un segundo antes de guardar."),
+        });
+      }
       if (f.name.trim().length === 0 || f.supplierName.trim().length === 0) {
         return $.evolve({
           statusBanner: failBanner(
@@ -526,6 +647,190 @@ export const App = Html.component({
           lowStockThresholdMillis: thresholdOpt.value,
           currentUnitCostMicros: costOpt.value,
           notes: f.notes.trim(),
+          photo: f.photo
+            ? { mimeType: f.photo.mimeType, dataBase64: f.photo.dataUrl }
+            : null,
+          copyPhotoFromMaterialId: f.photo ? null : f.copyPhotoFromMaterialId,
+        }).pipe(Command.map((res) => mapMutation(res)))
+      );
+    },
+
+    OpenedMaterialEditor: ($, { materialId }) => {
+      const found = $.model.workspace.materials.find(
+        (m) => m.id === materialId
+      );
+      if (!found) return $.model;
+      return $.evolve({
+        purchaseForm: EMPTY_PURCHASE_FORM,
+        adjustmentForm: EMPTY_ADJUSTMENT_FORM,
+        materialForm:
+          $.model.materialForm.anchorMaterialId === null
+            ? $.model.materialForm
+            : EMPTY_MATERIAL_FORM,
+        materialEditForm: {
+          materialId: found.id,
+          name: found.name,
+          category: found.category,
+          supplierName: found.supplierName,
+          supplierCode: found.supplierCode,
+          unit: found.unit,
+          lowStockThreshold: formatInputQty(found.lowStockThresholdMillis),
+          unitCost: formatInputMoney(found.currentUnitCostMicros),
+          notes: found.notes,
+          existingPhotoUrl: found.photoUrl,
+          removeExistingPhoto: false,
+          newPhoto: null,
+          preparingPhoto: false,
+        },
+      });
+    },
+
+    ClosedMaterialEditor: ($) =>
+      $.evolve({ materialEditForm: EMPTY_MATERIAL_EDIT_FORM }),
+
+    UpdatedEditMaterialField: ($, { field, value }) => {
+      const prev = $.model.materialEditForm;
+      let next = prev;
+      if (field === "name") next = { ...prev, name: value };
+      else if (field === "category")
+        next = { ...prev, category: parseMaterialCategory(value) };
+      else if (field === "supplierName")
+        next = { ...prev, supplierName: value };
+      else if (field === "supplierCode")
+        next = { ...prev, supplierCode: value };
+      else if (field === "unit")
+        next = { ...prev, unit: parseMaterialUnit(value) };
+      else if (field === "lowStockThreshold")
+        next = { ...prev, lowStockThreshold: value };
+      else if (field === "unitCost") next = { ...prev, unitCost: value };
+      else if (field === "notes") next = { ...prev, notes: value };
+      return $.evolve({ materialEditForm: next });
+    },
+
+    PickedEditMaterialPhoto: ($, { file }) =>
+      $.evolve({
+        materialEditForm: {
+          ...$.model.materialEditForm,
+          preparingPhoto: true,
+        },
+        statusBanner: Option.none(),
+      }).run(
+        PreparePhotoFileCommand.make({ file }).pipe(
+          Command.map((res) =>
+            res.ok
+              ? AppMessage.CompletedPrepareEditMaterialPhoto({
+                  ok: true,
+                  fileName: res.fileName,
+                  mimeType: res.mimeType,
+                  imageBase64: res.imageBase64,
+                  error: Option.none(),
+                })
+              : AppMessage.CompletedPrepareEditMaterialPhoto({
+                  ok: false,
+                  fileName: "",
+                  mimeType: "",
+                  imageBase64: "",
+                  error: Option.some(res.message),
+                })
+          )
+        )
+      ),
+
+    CompletedPrepareEditMaterialPhoto: (
+      $,
+      { ok, fileName, mimeType, imageBase64, error }
+    ) => {
+      if (!ok) {
+        return $.evolve({
+          materialEditForm: {
+            ...$.model.materialEditForm,
+            preparingPhoto: false,
+          },
+          statusBanner: Option.match(error, {
+            onNone: () =>
+              failBanner("No pudimos leer esa foto. Probá con JPG o PNG."),
+            onSome: failBanner,
+          }),
+        });
+      }
+      return $.evolve({
+        materialEditForm: {
+          ...$.model.materialEditForm,
+          preparingPhoto: false,
+          removeExistingPhoto: false,
+          newPhoto: {
+            id: `mat-edit-${fileName}`,
+            fileName,
+            mimeType,
+            dataUrl: `data:${mimeType};base64,${imageBase64}`,
+          },
+        },
+      });
+    },
+
+    RemovedEditMaterialPhoto: ($) =>
+      $.evolve({
+        materialEditForm: {
+          ...$.model.materialEditForm,
+          newPhoto: null,
+          removeExistingPhoto: true,
+        },
+      }),
+
+    SubmittedEditMaterial: ($) => {
+      const f = $.model.materialEditForm;
+      if (!f.materialId) return $.model;
+      if (f.preparingPhoto) {
+        return $.evolve({
+          statusBanner: failBanner("Esperá un segundo antes de guardar."),
+        });
+      }
+      if (f.name.trim().length === 0 || f.supplierName.trim().length === 0) {
+        return $.evolve({
+          statusBanner: failBanner(
+            "Escribí qué insumo es y en qué local lo comprás."
+          ),
+        });
+      }
+      const rawThreshold =
+        f.lowStockThreshold.trim() === "" ? "0" : f.lowStockThreshold;
+      const rawCost = f.unitCost.trim() === "" ? "0" : f.unitCost;
+      const thresholdOpt = toNonNegQtyMillisChecked(rawThreshold);
+      const costOpt = toCostMicrosChecked(rawCost);
+      if (Option.isNone(thresholdOpt)) {
+        return $.evolve({
+          statusBanner: failBanner(
+            "El aviso de stock bajo tiene que ser 0 o más."
+          ),
+        });
+      }
+      if (Option.isNone(costOpt)) {
+        return $.evolve({
+          statusBanner: failBanner("Ingresá un precio válido (0 o más)."),
+        });
+      }
+      let photoMode: "keep" | "remove" | "replace" = "keep";
+      if (f.newPhoto !== null) {
+        photoMode = "replace";
+      } else if (f.removeExistingPhoto) {
+        photoMode = "remove";
+      }
+
+      return $.evolve({ busy: true, statusBanner: Option.none() }).run(
+        UpdateMaterialCommand.make({
+          materialId: f.materialId,
+          name: f.name.trim(),
+          category: f.category,
+          supplierName: f.supplierName.trim(),
+          supplierCode: f.supplierCode.trim(),
+          unit: f.unit,
+          lowStockThresholdMillis: thresholdOpt.value,
+          currentUnitCostMicros: costOpt.value,
+          notes: f.notes.trim(),
+          photoMode,
+          photo: f.newPhoto
+            ? { mimeType: f.newPhoto.mimeType, dataBase64: f.newPhoto.dataUrl }
+            : null,
         }).pipe(Command.map((res) => mapMutation(res)))
       );
     },
@@ -538,6 +843,11 @@ export const App = Html.component({
           supplierName,
         },
         adjustmentForm: EMPTY_ADJUSTMENT_FORM,
+        materialEditForm: EMPTY_MATERIAL_EDIT_FORM,
+        materialForm:
+          $.model.materialForm.anchorMaterialId === null
+            ? $.model.materialForm
+            : EMPTY_MATERIAL_FORM,
       }),
 
     ClosedPurchaseForm: ($) => $.evolve({ purchaseForm: EMPTY_PURCHASE_FORM }),
@@ -580,6 +890,11 @@ export const App = Html.component({
       $.evolve({
         adjustmentForm: { ...EMPTY_ADJUSTMENT_FORM, materialId },
         purchaseForm: EMPTY_PURCHASE_FORM,
+        materialEditForm: EMPTY_MATERIAL_EDIT_FORM,
+        materialForm:
+          $.model.materialForm.anchorMaterialId === null
+            ? $.model.materialForm
+            : EMPTY_MATERIAL_FORM,
       }),
 
     ClosedAdjustmentForm: ($) =>
@@ -1369,6 +1684,9 @@ export const App = Html.component({
       const baseNext = $.evolve({
         busy: false,
         materialForm: ok ? EMPTY_MATERIAL_FORM : $.model.materialForm,
+        materialEditForm: ok
+          ? EMPTY_MATERIAL_EDIT_FORM
+          : $.model.materialEditForm,
         purchaseForm: ok ? EMPTY_PURCHASE_FORM : $.model.purchaseForm,
         adjustmentForm: ok ? EMPTY_ADJUSTMENT_FORM : $.model.adjustmentForm,
         designForm: ok ? EMPTY_DESIGN_FORM : $.model.designForm,

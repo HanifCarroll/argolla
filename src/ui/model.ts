@@ -21,6 +21,7 @@ import {
 
 export const MaterialFormStateSchema = Schema.Struct({
   open: Schema.Boolean,
+  anchorMaterialId: Schema.NullOr(Schema.String),
   name: Schema.String,
   category: MaterialCategorySchema,
   supplierName: Schema.String,
@@ -32,8 +33,29 @@ export const MaterialFormStateSchema = Schema.Struct({
   packTotalCost: Schema.String,
   unitCost: Schema.String,
   notes: Schema.String,
+  photo: Schema.NullOr(DraftDesignPhotoSchema),
+  copyPhotoFromMaterialId: Schema.NullOr(Schema.String),
+  copyPhotoPreviewUrl: Schema.NullOr(Schema.String),
+  preparingPhoto: Schema.Boolean,
 });
 export type MaterialFormState = typeof MaterialFormStateSchema.Type;
+
+export const MaterialEditFormStateSchema = Schema.Struct({
+  materialId: Schema.NullOr(Schema.String),
+  name: Schema.String,
+  category: MaterialCategorySchema,
+  supplierName: Schema.String,
+  supplierCode: Schema.String,
+  unit: MaterialUnitSchema,
+  lowStockThreshold: Schema.String,
+  unitCost: Schema.String,
+  notes: Schema.String,
+  existingPhotoUrl: Schema.NullOr(Schema.String),
+  removeExistingPhoto: Schema.Boolean,
+  newPhoto: Schema.NullOr(DraftDesignPhotoSchema),
+  preparingPhoto: Schema.Boolean,
+});
+export type MaterialEditFormState = typeof MaterialEditFormStateSchema.Type;
 
 export const PurchaseFormStateSchema = Schema.Struct({
   materialId: Schema.NullOr(Schema.String),
@@ -142,6 +164,7 @@ export const AppModel = Schema.Struct({
   materialSearch: Schema.String,
   materialLowStockOnly: Schema.Boolean,
   materialForm: MaterialFormStateSchema,
+  materialEditForm: MaterialEditFormStateSchema,
   purchaseForm: PurchaseFormStateSchema,
   adjustmentForm: AdjustmentFormStateSchema,
   expandedHistoryMaterialId: Schema.NullOr(Schema.String),
@@ -184,9 +207,38 @@ export const AppMessage = UiSchema.TaggedEnum({
   UpdatedMaterialSearch: { value: Schema.String },
   ToggledLowStockFilter: {},
   ToggledNewMaterialForm: {},
+  DuplicatedMaterial: { materialId: Schema.String },
   SetMaterialCostMode: { mode: Schema.Literals(["total", "unit"]) },
   UpdatedNewMaterialField: { field: Schema.String, value: Schema.String },
+  PickedNewMaterialPhoto: {
+    file: Schema.declare((u): u is File => u instanceof File),
+  },
+  RejectedMaterialPhoto: { reason: Schema.String },
+  CompletedPrepareNewMaterialPhoto: {
+    ok: Schema.Boolean,
+    fileName: Schema.String,
+    mimeType: Schema.String,
+    imageBase64: Schema.String,
+    error: Schema.Option(Schema.String),
+  },
+  RemovedNewMaterialPhoto: {},
   SubmittedNewMaterial: {},
+
+  OpenedMaterialEditor: { materialId: Schema.String },
+  ClosedMaterialEditor: {},
+  UpdatedEditMaterialField: { field: Schema.String, value: Schema.String },
+  PickedEditMaterialPhoto: {
+    file: Schema.declare((u): u is File => u instanceof File),
+  },
+  CompletedPrepareEditMaterialPhoto: {
+    ok: Schema.Boolean,
+    fileName: Schema.String,
+    mimeType: Schema.String,
+    imageBase64: Schema.String,
+    error: Schema.Option(Schema.String),
+  },
+  RemovedEditMaterialPhoto: {},
+  SubmittedEditMaterial: {},
 
   OpenedPurchaseForm: {
     materialId: Schema.String,
@@ -291,6 +343,7 @@ export type AppMessage = typeof AppMessage.Type;
 
 export const EMPTY_MATERIAL_FORM: MaterialFormState = {
   open: false,
+  anchorMaterialId: null,
   name: "",
   category: "pearl",
   supplierName: "",
@@ -302,6 +355,26 @@ export const EMPTY_MATERIAL_FORM: MaterialFormState = {
   packTotalCost: "",
   unitCost: "",
   notes: "",
+  photo: null,
+  copyPhotoFromMaterialId: null,
+  copyPhotoPreviewUrl: null,
+  preparingPhoto: false,
+};
+
+export const EMPTY_MATERIAL_EDIT_FORM: MaterialEditFormState = {
+  materialId: null,
+  name: "",
+  category: "pearl",
+  supplierName: "",
+  supplierCode: "",
+  unit: "pcs",
+  lowStockThreshold: "0",
+  unitCost: "",
+  notes: "",
+  existingPhotoUrl: null,
+  removeExistingPhoto: false,
+  newPhoto: null,
+  preparingPhoto: false,
 };
 
 export const EMPTY_PURCHASE_FORM: PurchaseFormState = {

@@ -28,10 +28,15 @@ export const MATERIAL_CATEGORIES: ReadonlyArray<MaterialCategory> = [
   "other",
 ];
 
-export const MaterialUnitSchema = Schema.Literals(["pcs", "cm", "g"]);
+export const MaterialUnitSchema = Schema.Literals(["pcs", "strand", "cm", "g"]);
 export type MaterialUnit = typeof MaterialUnitSchema.Type;
 
-export const MATERIAL_UNITS: ReadonlyArray<MaterialUnit> = ["pcs", "cm", "g"];
+export const MATERIAL_UNITS: ReadonlyArray<MaterialUnit> = [
+  "pcs",
+  "strand",
+  "cm",
+  "g",
+];
 
 export const DesignCategorySchema = Schema.String;
 export type DesignCategory = typeof DesignCategorySchema.Type;
@@ -124,6 +129,7 @@ export const MaterialSchema = Schema.Struct({
   currentUnitCostMicros: Schema.Finite,
   currency: Schema.String,
   notes: Schema.String,
+  photoUrl: Schema.NullOr(Schema.String),
   createdAt: Schema.String,
   updatedAt: Schema.String,
   archivedAt: Schema.NullOr(Schema.String),
@@ -363,6 +369,7 @@ const formatArgentineDecimal = (
 
 const UNIT_SHORT_LABELS: Record<MaterialUnit, string> = {
   pcs: "u.",
+  strand: "tira",
   cm: "cm",
   g: "g",
 };
@@ -381,8 +388,16 @@ export const formatQtyNumber = (millis: number): string => {
   return parts[1] ? `${intStr},${parts[1]}` : intStr;
 };
 
-export const formatQtyWithUnit = (millis: number, unit: MaterialUnit): string =>
-  `${formatQtyNumber(millis)} ${formatUnitShort(unit)}`;
+export const formatQtyWithUnit = (
+  millis: number,
+  unit: MaterialUnit
+): string => {
+  if (unit === "strand") {
+    const label = Math.abs(millis) === QTY_SCALE ? "tira" : "tiras";
+    return `${formatQtyNumber(millis)} ${label}`;
+  }
+  return `${formatQtyNumber(millis)} ${formatUnitShort(unit)}`;
+};
 
 export const formatMoneyMicros = (micros: number): string => {
   const pesos = fromCostMicros(micros);

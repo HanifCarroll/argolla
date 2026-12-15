@@ -37,6 +37,7 @@ const makeMaterial = (
   currentUnitCostMicros: toCostMicros(unitCost),
   currency: "ARS",
   notes: "",
+  photoUrl: null,
   createdAt: "2026-12-13T00:00:00.000Z",
   updatedAt: "2026-12-13T00:00:00.000Z",
   archivedAt: null,
@@ -187,6 +188,9 @@ describe("domain forecasting, costing, and vision accuracy", () => {
     expect(formatMoneyMicros(15_000)).toBe("$1,50");
     expect(formatMoneyMicros(15_000_000)).toBe("$1.500");
     expect(formatQtyWithUnit(12_500, "cm")).toBe("12,5 cm");
+    expect(formatQtyWithUnit(1000, "strand")).toBe("1 tira");
+    expect(formatQtyWithUnit(3000, "strand")).toBe("3 tiras");
+    expect(formatQtyWithUnit(500, "strand")).toBe("0,5 tiras");
     expect(computeLineCostMicros(2500, 80)).toBe(200);
   });
 

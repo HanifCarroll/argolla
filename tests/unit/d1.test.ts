@@ -585,6 +585,127 @@ describe("Clasp D1 persistence and end-to-end HTTP workflows via Miniflare", () 
       );
       expect(negativeWholesaleRes.status).toBe(400);
 
+      const strandPearlRes = await handler.handler(
+        new Request(`${ORIGIN}/api/materials`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            name: "Perla de río 8 mm",
+            category: "pearl",
+            supplierName: "Once Perlas",
+            supplierCode: "PRL-08-TR",
+            unit: "strand",
+            stockQtyMillis: toQtyMillis(3),
+            lowStockThresholdMillis: toQtyMillis(1),
+            currentUnitCostMicros: toCostMicros(4500),
+            notes: "Tira de 45 perlas aprox.",
+            photo: {
+              mimeType: "image/png",
+              dataBase64: "data:image/png;base64,bWF0cGhvdG8x",
+            },
+          }),
+        })
+      );
+      expect(strandPearlRes.status).toBe(201);
+      const strandPearl = (await strandPearlRes.json()) as {
+        readonly id: string;
+        readonly unit: string;
+        readonly notes: string;
+        readonly photoUrl: string | null;
+      };
+      expect(strandPearl.unit).toBe("strand");
+      expect(strandPearl.notes).toBe("Tira de 45 perlas aprox.");
+      expect(strandPearl.photoUrl).toMatch(/^\/api\/material-photos\/mph-/u);
+
+      const matPhotoFetchRes = await handler.handler(
+        new Request(`${ORIGIN}${strandPearl.photoUrl}`)
+      );
+      expect(matPhotoFetchRes.status).toBe(200);
+      expect(matPhotoFetchRes.headers.get("content-type")).toBe("image/png");
+      expect(
+        new TextDecoder().decode(await matPhotoFetchRes.arrayBuffer())
+      ).toBe("matphoto1");
+
+      const duplicatedRes = await handler.handler(
+        new Request(`${ORIGIN}/api/materials`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            name: "Perla de río 8 mm (rosa)",
+            category: "pearl",
+            supplierName: "Once Perlas",
+            supplierCode: "PRL-08-RS",
+            unit: "strand",
+            stockQtyMillis: toQtyMillis(2),
+            lowStockThresholdMillis: toQtyMillis(1),
+            currentUnitCostMicros: toCostMicros(4500),
+            notes: "Tira de 45 perlas aprox.",
+            copyPhotoFromMaterialId: strandPearl.id,
+          }),
+        })
+      );
+      expect(duplicatedRes.status).toBe(201);
+      const duplicatedMat = (await duplicatedRes.json()) as {
+        readonly id: string;
+        readonly photoUrl: string | null;
+      };
+      expect(duplicatedMat.photoUrl).toMatch(/^\/api\/material-photos\/mph-/u);
+      expect(duplicatedMat.photoUrl).not.toBe(strandPearl.photoUrl);
+
+      const copiedPhotoFetchRes = await handler.handler(
+        new Request(`${ORIGIN}${duplicatedMat.photoUrl}`)
+      );
+      expect(copiedPhotoFetchRes.status).toBe(200);
+      expect(
+        new TextDecoder().decode(await copiedPhotoFetchRes.arrayBuffer())
+      ).toBe("matphoto1");
+
+      const editMatRes = await handler.handler(
+        new Request(`${ORIGIN}/api/materials/${strandPearl.id}`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            name: "Perla de río 8 mm (suelta)",
+            unit: "pcs",
+            currentUnitCostMicros: toCostMicros(120),
+            notes: "Ahora se carga por unidad.",
+            photo: {
+              mimeType: "image/webp",
+              dataBase64: "bWF0cGhvdG8y",
+            },
+          }),
+        })
+      );
+      expect(editMatRes.status).toBe(200);
+      const editedMat = (await editMatRes.json()) as {
+        readonly name: string;
+        readonly unit: string;
+        readonly notes: string;
+        readonly photoUrl: string | null;
+      };
+      expect(editedMat.name).toBe("Perla de río 8 mm (suelta)");
+      expect(editedMat.unit).toBe("pcs");
+      expect(editedMat.notes).toBe("Ahora se carga por unidad.");
+      expect(editedMat.photoUrl).not.toBe(strandPearl.photoUrl);
+
+      const removePhotoRes = await handler.handler(
+        new Request(`${ORIGIN}/api/materials/${strandPearl.id}`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({ photo: null }),
+        })
+      );
+      expect(removePhotoRes.status).toBe(200);
+      const removedPhotoMat = (await removePhotoRes.json()) as {
+        readonly photoUrl: string | null;
+      };
+      expect(removedPhotoMat.photoUrl).toBeNull();
+
+      const removedFetchRes = await handler.handler(
+        new Request(`${ORIGIN}${editedMat.photoUrl}`)
+      );
+      expect(removedFetchRes.status).toBe(404);
+
       const seedResult = await Effect.runPromise(runSyntheticSeed(d1));
       expect(seedResult.seeded).toBeFalsy();
     } finally {

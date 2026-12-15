@@ -192,6 +192,8 @@ const MaterialsHandlers = HttpApiBuilder.group(
             currentUnitCostMicros: payload.currentUnitCostMicros,
             currency: payload.currency,
             notes: payload.notes,
+            photo: payload.photo,
+            copyPhotoFromMaterialId: payload.copyPhotoFromMaterialId,
           });
         })
       )
@@ -377,6 +379,65 @@ const InfraAndAuthRoutesLive = HttpRouter.use((router) =>
       "GET",
       "/sitemap.xml",
       Effect.succeed(HttpServerResponse.text("Not Found", { status: 404 }))
+    );
+
+    yield* router.add(
+      "GET",
+      "/api/material-photos/:photoId",
+      Effect.gen(function* () {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const webRequest = yield* HttpServerRequest.toWeb(request).pipe(
+          Effect.orDie
+        );
+        const url = new URL(webRequest.url);
+        const rawId = url.pathname.slice("/api/material-photos/".length);
+        const photoId = decodeURIComponent(rawId).trim();
+        if (photoId.length === 0 || photoId.includes("/")) {
+          return HttpServerResponse.fromWeb(
+            Response.json({ error: "Photo not found" }, { status: 404 })
+          );
+        }
+        const db = yield* Db;
+        return yield* db.getMaterialPhotoBinary(photoId).pipe(
+          Effect.map((photo) => {
+            const binaryStr = atob(photo.dataBase64);
+            const bytes = new Uint8Array(binaryStr.length);
+            for (let i = 0; i < binaryStr.length; i += 1) {
+              bytes[i] = binaryStr.codePointAt(i) ?? 0;
+            }
+            return HttpServerResponse.fromWeb(
+              new Response(bytes, {
+                status: 200,
+                headers: {
+                  "content-type": photo.mimeType,
+                  "cache-control": "private, max-age=31536000, immutable",
+                  "x-content-type-options": "nosniff",
+                },
+              })
+            );
+          }),
+          Effect.catchTags({
+            NotFoundError: () =>
+              Effect.succeed(
+                HttpServerResponse.fromWeb(
+                  Response.json({ error: "Photo not found" }, { status: 404 })
+                )
+              ),
+            DbUnavailableError: (err) =>
+              Effect.succeed(
+                HttpServerResponse.fromWeb(
+                  Response.json({ error: err.message }, { status: 503 })
+                )
+              ),
+            DbQueryError: (err) =>
+              Effect.succeed(
+                HttpServerResponse.fromWeb(
+                  Response.json({ error: err.message }, { status: 500 })
+                )
+              ),
+          })
+        );
+      })
     );
 
     yield* router.add(

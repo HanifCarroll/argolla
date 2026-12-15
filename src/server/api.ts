@@ -58,6 +58,8 @@ export const CreateMaterialPayloadSchema = Schema.Struct({
   currentUnitCostMicros: Schema.Finite,
   currency: Schema.optional(Schema.String),
   notes: Schema.optional(Schema.String),
+  photo: Schema.optional(Schema.NullOr(DesignPhotoUploadSchema)),
+  copyPhotoFromMaterialId: Schema.optional(Schema.NullOr(Schema.String)),
 });
 
 export const UpdateMaterialPayloadSchema = Schema.Struct({
@@ -69,6 +71,7 @@ export const UpdateMaterialPayloadSchema = Schema.Struct({
   lowStockThresholdMillis: Schema.optional(Schema.Finite),
   currentUnitCostMicros: Schema.optional(Schema.Finite),
   notes: Schema.optional(Schema.String),
+  photo: Schema.optional(Schema.NullOr(DesignPhotoUploadSchema)),
   archived: Schema.optional(Schema.Boolean),
 });
 

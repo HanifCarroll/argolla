@@ -29,7 +29,8 @@ const pearl = {
   lowStockThresholdMillis: toQtyMillis(20),
   currentUnitCostMicros: toCostMicros(150),
   currency: "ARS",
-  notes: "",
+  notes: "Tira de aprox. 45 perlas blanco mate.",
+  photoUrl: "/api/material-photos/mph-pearl-1",
   createdAt: "2026-12-13T00:00:00.000Z",
   updatedAt: "2026-12-13T00:00:00.000Z",
   archivedAt: null,
@@ -524,6 +525,92 @@ describe("Argolla UI and PWA runtime", () => {
         Effect.provide(
           Layer.mergeAll(
             Router.memory({ routes: AppRoute, url: "/designs" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            makeTestCommands()
+          )
+        )
+      )
+    );
+  });
+
+  it("supports material editing, duplicating, photos, notes, and strand unit", async () => {
+    await Effect.runPromise(
+      Effect.sync(() => {
+        const story = Story.start(App, { route: AppRoute.Materials() });
+        story.send(AppMessage.ToggledNewMaterialForm());
+        story.send(
+          AppMessage.UpdatedNewMaterialField({
+            field: "unit",
+            value: "strand",
+          })
+        );
+        story.send(
+          AppMessage.UpdatedNewMaterialField({
+            field: "notes",
+            value: "Perlas de agua dulce por tira.",
+          })
+        );
+        story.send(
+          AppMessage.CompletedPrepareNewMaterialPhoto({
+            ok: true,
+            fileName: "perlas.png",
+            mimeType: "image/png",
+            imageBase64: "dGVzdA==",
+            error: Option.none(),
+          })
+        );
+        expect(story.model.materialForm.unit).toBe("strand");
+        expect(story.model.materialForm.notes).toBe(
+          "Perlas de agua dulce por tira."
+        );
+        expect(story.model.materialForm.photo?.mimeType).toBe("image/png");
+      }).pipe(
+        Effect.provide(Router.memory({ routes: AppRoute, url: "/materials" }))
+      )
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play
+          .expect(Locator.text("Tira de aprox. 45 perlas blanco mate."))
+          .toExist();
+
+        yield* play.click(HtmlLocator.role("button", { name: "Editar" }));
+        yield* play
+          .expect(HtmlLocator.role("textbox", { name: "Notas (opcional)" }))
+          .toHaveValue("Tira de aprox. 45 perlas blanco mate.");
+        yield* play
+          .expect(HtmlLocator.role("combobox", { name: "¿Cómo se mide?" }))
+          .toHaveValue("pcs");
+        yield* play.change(
+          HtmlLocator.role("combobox", { name: "¿Cómo se mide?" }),
+          "strand"
+        );
+        yield* play
+          .expect(HtmlLocator.role("combobox", { name: "¿Cómo se mide?" }))
+          .toHaveValue("strand");
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Guardar cambios" }))
+          .toExist();
+        yield* play.click(HtmlLocator.role("button", { name: "Cancelar" }));
+
+        yield* play.click(HtmlLocator.role("button", { name: "Duplicar" }));
+        yield* play
+          .expect(HtmlLocator.role("textbox", { name: "¿Qué es?" }))
+          .toHaveValue("Perla de río 6 mm (copia)");
+        yield* play
+          .expect(HtmlLocator.role("textbox", { name: "Notas (opcional)" }))
+          .toHaveValue("Tira de aprox. 45 perlas blanco mate.");
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Guardar copia" }))
+          .toExist();
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/materials" }),
             TestHost.layer(),
             TestClock.layer(),
             makeTestCommands()

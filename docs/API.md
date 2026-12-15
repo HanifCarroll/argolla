@@ -17,8 +17,10 @@ Quantities on the wire use integer `qtyMillis` (`1000 = 1.000` unit) and costs u
 
 - `GET /api/materials` → `200 { materials: Material[] }` (supports `?q=`, `?category=`, `?lowStock=true`)
 - `POST /api/materials` → `201 Material`
-  - Payload: `{ name, category, supplierName, supplierCode?, unit, stockQtyMillis, lowStockThresholdMillis?, currentUnitCostMicros, currency?, notes? }`
+  - Payload: `{ name, category, supplierName, supplierCode?, unit ("pcs" | "strand" | "cm" | "g"), stockQtyMillis, lowStockThresholdMillis?, currentUnitCostMicros, currency?, notes?, photo?, copyPhotoFromMaterialId? }`
 - `PATCH /api/materials/:id` → `200 Material`
+  - Payload: `{ name?, category?, supplierName?, supplierCode?, unit?, lowStockThresholdMillis?, currentUnitCostMicros?, notes?, photo? (upload or null to remove), archived? }`
+- `GET /api/material-photos/:photoId` → `200` auth-gated image binary (`image/jpeg`, `image/png`, or `image/webp`)
 - `POST /api/materials/:id/purchases` → `201 { material, priceHistoryEntry, movement }`
   - Payload: `{ quantityMillis, totalCostMicros, supplierName?, notes? }`
 - `POST /api/materials/:id/adjustments` → `201 { material, movement }`

@@ -172,6 +172,21 @@ export interface CreateMaterialPayload {
   readonly lowStockThresholdMillis: number;
   readonly currentUnitCostMicros: number;
   readonly notes: string;
+  readonly photo?: DesignPhotoUpload | null | undefined;
+  readonly copyPhotoFromMaterialId?: string | null | undefined;
+}
+
+export interface UpdateMaterialPayload {
+  readonly materialId: string;
+  readonly name: string;
+  readonly category: MaterialCategory;
+  readonly supplierName: string;
+  readonly supplierCode: string;
+  readonly unit: MaterialUnit;
+  readonly lowStockThresholdMillis: number;
+  readonly currentUnitCostMicros: number;
+  readonly notes: string;
+  readonly photo?: DesignPhotoUpload | null | undefined;
 }
 
 export interface RecordPurchasePayload {
@@ -250,6 +265,9 @@ export interface ClaspClientService {
   >;
   readonly createMaterial: (
     payload: CreateMaterialPayload
+  ) => Effect.Effect<Material, ClaspActionError>;
+  readonly updateMaterial: (
+    payload: UpdateMaterialPayload
   ) => Effect.Effect<Material, ClaspActionError>;
   readonly recordPurchase: (
     payload: RecordPurchasePayload
@@ -479,6 +497,35 @@ export class ClaspClient extends Context.Service<
               headers: { "content-type": "application/json" },
               body: JSON.stringify(payload),
             }),
+          catch: (cause) =>
+            new ClaspActionError({
+              message: cause instanceof Error ? cause.message : String(cause),
+            }),
+        }),
+
+      updateMaterial: (payload) =>
+        Effect.tryPromise({
+          try: async () =>
+            await fetchJson<Material>(
+              `/api/materials/${encodeURIComponent(payload.materialId)}`,
+              {
+                method: "PATCH",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  name: payload.name,
+                  category: payload.category,
+                  supplierName: payload.supplierName,
+                  supplierCode: payload.supplierCode,
+                  unit: payload.unit,
+                  lowStockThresholdMillis: payload.lowStockThresholdMillis,
+                  currentUnitCostMicros: payload.currentUnitCostMicros,
+                  notes: payload.notes,
+                  ...(payload.photo === undefined
+                    ? {}
+                    : { photo: payload.photo }),
+                }),
+              }
+            ),
           catch: (cause) =>
             new ClaspActionError({
               message: cause instanceof Error ? cause.message : String(cause),
@@ -795,6 +842,30 @@ export class ClaspClient extends Context.Service<
           currentUnitCostMicros: payload.currentUnitCostMicros,
           currency: "ARS",
           notes: payload.notes,
+          photoUrl:
+            payload.photo || payload.copyPhotoFromMaterialId
+              ? "/api/material-photos/mph-test-new"
+              : null,
+          createdAt: "2026-12-13T00:00:00.000Z",
+          updatedAt: "2026-12-13T00:00:00.000Z",
+          archivedAt: null,
+        }),
+      updateMaterial: (payload) =>
+        Effect.succeed({
+          id: payload.materialId,
+          name: payload.name,
+          category: payload.category,
+          supplierName: payload.supplierName,
+          supplierCode: payload.supplierCode,
+          unit: payload.unit,
+          stockQtyMillis: 0,
+          lowStockThresholdMillis: payload.lowStockThresholdMillis,
+          currentUnitCostMicros: payload.currentUnitCostMicros,
+          currency: "ARS",
+          notes: payload.notes,
+          photoUrl: payload.photo
+            ? "/api/material-photos/mph-test-updated"
+            : null,
           createdAt: "2026-12-13T00:00:00.000Z",
           updatedAt: "2026-12-13T00:00:00.000Z",
           archivedAt: null,
@@ -1054,6 +1125,8 @@ export class CreateMaterialCommand extends Command.Service<CreateMaterialCommand
       lowStockThresholdMillis: Schema.Finite,
       currentUnitCostMicros: Schema.Finite,
       notes: Schema.String,
+      photo: Schema.NullOr(DesignPhotoUploadSchema),
+      copyPhotoFromMaterialId: Schema.NullOr(Schema.String),
     },
     success: SimpleMutationResultSchema,
   }
@@ -1069,6 +1142,61 @@ export class CreateMaterialCommand extends Command.Service<CreateMaterialCommand
           }),
           onFailure: (err) => ({ ok: false as const, message: err.message }),
         });
+    })
+  );
+}
+
+export class UpdateMaterialCommand extends Command.Service<UpdateMaterialCommand>()(
+  "argolla/UpdateMaterial",
+  {
+    args: {
+      materialId: Schema.String,
+      name: Schema.String,
+      category: MaterialCategorySchema,
+      supplierName: Schema.String,
+      supplierCode: Schema.String,
+      unit: MaterialUnitSchema,
+      lowStockThresholdMillis: Schema.Finite,
+      currentUnitCostMicros: Schema.Finite,
+      notes: Schema.String,
+      photoMode: Schema.Literals(["keep", "remove", "replace"]),
+      photo: Schema.NullOr(DesignPhotoUploadSchema),
+    },
+    success: SimpleMutationResultSchema,
+  }
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const client = yield* ClaspClient;
+      return (payload) => {
+        let photoPatch: DesignPhotoUpload | null | undefined;
+        if (payload.photoMode === "remove") {
+          photoPatch = null;
+        } else if (payload.photoMode === "replace" && payload.photo !== null) {
+          photoPatch = payload.photo;
+        }
+        return Effect.match(
+          client.updateMaterial({
+            materialId: payload.materialId,
+            name: payload.name,
+            category: payload.category,
+            supplierName: payload.supplierName,
+            supplierCode: payload.supplierCode,
+            unit: payload.unit,
+            lowStockThresholdMillis: payload.lowStockThresholdMillis,
+            currentUnitCostMicros: payload.currentUnitCostMicros,
+            notes: payload.notes,
+            photo: photoPatch,
+          }),
+          {
+            onSuccess: (m) => ({
+              ok: true as const,
+              message: `Insumo «${m.name}» actualizado.`,
+            }),
+            onFailure: (err) => ({ ok: false as const, message: err.message }),
+          }
+        );
+      };
     })
   );
 }
@@ -1499,6 +1627,7 @@ export const ClaspCommandsLayer = Layer.mergeAll(
   LoadWorkspaceCommand.layer,
   LoadMaterialHistoryCommand.layer,
   CreateMaterialCommand.layer,
+  UpdateMaterialCommand.layer,
   RecordPurchaseCommand.layer,
   RecordAdjustmentCommand.layer,
   CreateDesignCommand.layer,

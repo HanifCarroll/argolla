@@ -129,6 +129,7 @@ const runDeterministicMock = (
     estimatedQtyMillis: (() => {
       if (m.unit === "cm") return 38_000;
       if (m.unit === "g") return 4000;
+      if (m.unit === "strand") return 1000;
       return idx === 0 ? 36_000 : 1000;
     })(),
     confidence: 0.86 - idx * 0.08,

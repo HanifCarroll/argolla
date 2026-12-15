@@ -66,6 +66,31 @@ export const ClaspClientServerLayer: Layer.Layer<
       createMaterial: (payload) =>
         db.createMaterial(payload).pipe(Effect.mapError(toActionError)),
 
+      updateMaterial: (payload) =>
+        db
+          .updateMaterial(payload.materialId, {
+            name: payload.name,
+            category: payload.category,
+            supplierName: payload.supplierName,
+            supplierCode: payload.supplierCode,
+            unit: payload.unit,
+            lowStockThresholdMillis: payload.lowStockThresholdMillis,
+            currentUnitCostMicros: payload.currentUnitCostMicros,
+            notes: payload.notes,
+            photo: payload.photo,
+          })
+          .pipe(
+            Effect.mapError(
+              (failure) =>
+                new ClaspActionError({
+                  message:
+                    failure._tag === "NotFoundError"
+                      ? `${failure.entity} not found`
+                      : failure.message,
+                })
+            )
+          ),
+
       recordPurchase: (payload) =>
         db
           .recordPurchase(payload.materialId, {
