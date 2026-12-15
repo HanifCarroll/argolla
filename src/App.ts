@@ -31,6 +31,7 @@ import {
   RecordPurchaseCommand,
   SaveRecipeCommand,
   SaveVisionBenchmarkCommand,
+  UpdateDesignCommand,
   VoidBuildCommand,
   type AddDesignTypeCommandResult,
   type BatchPlanCommandResult,
@@ -54,12 +55,14 @@ import {
   AppMessage,
   AppModel,
   EMPTY_ADJUSTMENT_FORM,
+  EMPTY_DESIGN_EDIT_FORM,
   EMPTY_DESIGN_FORM,
   EMPTY_MATERIAL_FORM,
   EMPTY_PURCHASE_FORM,
   EMPTY_RECIPE_EDITOR,
   EMPTY_VISION_LAB,
   computeMaterialUnitCostMicros,
+  formatInputMoney,
   formatInputQty,
   parseNonNegativeDecimal,
   parsePositiveDecimal,
@@ -312,6 +315,7 @@ export const App = Html.component({
       expandedPriceHistory: [],
       expandedMovements: [],
       designForm: EMPTY_DESIGN_FORM,
+      designEditForm: EMPTY_DESIGN_EDIT_FORM,
       recipeEditor: EMPTY_RECIPE_EDITOR,
       visionLab: EMPTY_VISION_LAB,
     };
@@ -670,6 +674,8 @@ export const App = Html.component({
         };
       else if (field === "customCategory")
         next = { ...prev, customCategory: value };
+      else if (field === "wholesalePrice")
+        next = { ...prev, wholesalePrice: value };
       else if (field === "retailPrice") next = { ...prev, retailPrice: value };
       else if (field === "notes") next = { ...prev, notes: value };
       return $.evolve({ designForm: next });
@@ -861,6 +867,20 @@ export const App = Html.component({
           statusBanner: failBanner("Escribí el nombre del nuevo tipo."),
         });
       }
+      const wholesaleStr = f.wholesalePrice.trim();
+      let wholesalePriceMicros: number | null = null;
+      if (wholesaleStr.length > 0) {
+        const wholesaleOpt = toCostMicrosChecked(wholesaleStr);
+        if (Option.isNone(wholesaleOpt)) {
+          return $.evolve({
+            statusBanner: failBanner(
+              "El precio de venta a local tiene que ser un número válido (o dejalo vacío)."
+            ),
+          });
+        }
+        wholesalePriceMicros = wholesaleOpt.value;
+      }
+
       const retailStr = f.retailPrice.trim();
       let retailPriceMicros: number | null = null;
       if (retailStr.length > 0) {
@@ -868,7 +888,7 @@ export const App = Html.component({
         if (Option.isNone(retailOpt)) {
           return $.evolve({
             statusBanner: failBanner(
-              "El precio de venta tiene que ser un número válido (o dejalo vacío)."
+              "El precio de venta directa tiene que ser un número válido (o dejalo vacío)."
             ),
           });
         }
@@ -880,6 +900,7 @@ export const App = Html.component({
           name: f.name.trim(),
           sku: f.sku.trim(),
           category: resolvedCategory,
+          wholesalePriceMicros,
           retailPriceMicros,
           notes: f.notes.trim(),
           photos: f.photos.map((p) => ({
@@ -890,12 +911,116 @@ export const App = Html.component({
       );
     },
 
+    OpenedDesignEditor: ($, { designId }) => {
+      const found = $.model.workspace.designs.find(
+        (d) => d.design.id === designId
+      );
+      if (!found) return $.model;
+      return $.evolve({
+        recipeEditor: EMPTY_RECIPE_EDITOR,
+        designEditForm: {
+          designId,
+          name: found.design.name,
+          sku: found.design.sku,
+          category: found.design.category,
+          customCategory: "",
+          wholesalePrice: formatInputMoney(found.design.wholesalePriceMicros),
+          retailPrice: formatInputMoney(found.design.retailPriceMicros),
+          notes: found.design.notes,
+        },
+      });
+    },
+
+    ClosedDesignEditor: ($) =>
+      $.evolve({ designEditForm: EMPTY_DESIGN_EDIT_FORM }),
+
+    UpdatedEditDesignField: ($, { field, value }) => {
+      const prev = $.model.designEditForm;
+      let next = prev;
+      if (field === "name") next = { ...prev, name: value };
+      else if (field === "sku") next = { ...prev, sku: value };
+      else if (field === "category")
+        next = {
+          ...prev,
+          category: value,
+          customCategory:
+            value === CUSTOM_DESIGN_CATEGORY_VALUE ? prev.customCategory : "",
+        };
+      else if (field === "customCategory")
+        next = { ...prev, customCategory: value };
+      else if (field === "wholesalePrice")
+        next = { ...prev, wholesalePrice: value };
+      else if (field === "retailPrice") next = { ...prev, retailPrice: value };
+      else if (field === "notes") next = { ...prev, notes: value };
+      return $.evolve({ designEditForm: next });
+    },
+
+    SubmittedEditDesign: ($) => {
+      const f = $.model.designEditForm;
+      if (!f.designId) return $.model;
+      if (f.name.trim().length === 0) {
+        return $.evolve({
+          statusBanner: failBanner("Escribí un nombre para este modelo."),
+        });
+      }
+      const resolvedCategory =
+        f.category === CUSTOM_DESIGN_CATEGORY_VALUE
+          ? f.customCategory.trim()
+          : f.category;
+      if (resolvedCategory.length === 0) {
+        return $.evolve({
+          statusBanner: failBanner("Escribí el nombre del nuevo tipo."),
+        });
+      }
+
+      const wholesaleStr = f.wholesalePrice.trim();
+      let wholesalePriceMicros: number | null = null;
+      if (wholesaleStr.length > 0) {
+        const wholesaleOpt = toCostMicrosChecked(wholesaleStr);
+        if (Option.isNone(wholesaleOpt)) {
+          return $.evolve({
+            statusBanner: failBanner(
+              "El precio de venta a local tiene que ser un número válido (o dejalo vacío)."
+            ),
+          });
+        }
+        wholesalePriceMicros = wholesaleOpt.value;
+      }
+
+      const retailStr = f.retailPrice.trim();
+      let retailPriceMicros: number | null = null;
+      if (retailStr.length > 0) {
+        const retailOpt = toCostMicrosChecked(retailStr);
+        if (Option.isNone(retailOpt)) {
+          return $.evolve({
+            statusBanner: failBanner(
+              "El precio de venta directa tiene que ser un número válido (o dejalo vacío)."
+            ),
+          });
+        }
+        retailPriceMicros = retailOpt.value;
+      }
+
+      return $.evolve({ busy: true, statusBanner: Option.none() }).run(
+        UpdateDesignCommand.make({
+          designId: f.designId,
+          name: f.name.trim(),
+          sku: f.sku.trim(),
+          category: resolvedCategory,
+          wholesalePriceMicros,
+          retailPriceMicros,
+          notes: f.notes.trim(),
+        }).pipe(Command.map((res) => mapMutation(res)))
+      );
+    },
+
     OpenedRecipeEditor: ($, { designId }) => {
       const found = $.model.workspace.designs.find(
         (d) => d.design.id === designId
       );
       const firstMaterialId = $.model.workspace.materials[0]?.id ?? "";
       return $.evolve({
+        designEditForm: EMPTY_DESIGN_EDIT_FORM,
         recipeEditor: {
           designId,
           lines: found
@@ -1247,6 +1372,7 @@ export const App = Html.component({
         purchaseForm: ok ? EMPTY_PURCHASE_FORM : $.model.purchaseForm,
         adjustmentForm: ok ? EMPTY_ADJUSTMENT_FORM : $.model.adjustmentForm,
         designForm: ok ? EMPTY_DESIGN_FORM : $.model.designForm,
+        designEditForm: ok ? EMPTY_DESIGN_EDIT_FORM : $.model.designEditForm,
         recipeEditor: ok ? EMPTY_RECIPE_EDITOR : $.model.recipeEditor,
         visionLab: { ...$.model.visionLab, savingBenchmark: false },
         statusBanner: ok ? okBanner(message) : failBanner(message),

@@ -120,6 +120,24 @@ const renderGettingStartedCard = (
       )
     );
 
+const renderForecastPriceCell = (
+  h: Html.H<AppMessage>,
+  label: string,
+  priceMicros: number | null,
+  marginPct: number | null
+) =>
+  h.div.children(
+    h.span.class("block text-muted-foreground").children(label),
+    h.span
+      .class("block text-sm font-semibold tabular-nums")
+      .children(priceMicros === null ? "—" : formatMoneyMicros(priceMicros)),
+    marginPct === null
+      ? null
+      : h.span
+          .class("block text-[11px] text-muted-foreground tabular-nums")
+          .children(`Margen ${String(marginPct).replace(".", ",")}%`)
+  );
+
 const renderForecastCard = (
   h: Html.H<AppMessage>,
   forecast: DesignForecast,
@@ -200,27 +218,17 @@ const renderForecastCard = (
                 .class("text-sm font-semibold tabular-nums")
                 .children(formatMoneyMicros(forecast.unitCostMicros))
             ),
-            h.div.children(
-              h.span
-                .class("block text-muted-foreground")
-                .children("Precio venta"),
-              h.span
-                .class("text-sm font-semibold tabular-nums")
-                .children(
-                  forecast.retailPriceMicros === null
-                    ? "—"
-                    : formatMoneyMicros(forecast.retailPriceMicros)
-                )
+            renderForecastPriceCell(
+              h,
+              "Venta a local",
+              forecast.wholesalePriceMicros,
+              forecast.wholesaleMarginPct
             ),
-            h.div.children(
-              h.span.class("block text-muted-foreground").children("Ganancia"),
-              h.span
-                .class("text-sm font-semibold tabular-nums")
-                .children(
-                  forecast.grossMarginPct === null
-                    ? "—"
-                    : `${String(forecast.grossMarginPct).replace(".", ",")}%`
-                )
+            renderForecastPriceCell(
+              h,
+              "Venta directa",
+              forecast.retailPriceMicros,
+              forecast.grossMarginPct
             )
           ),
 

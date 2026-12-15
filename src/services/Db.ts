@@ -182,6 +182,7 @@ export interface CreateDesignInput {
   readonly name: string;
   readonly sku?: string | undefined;
   readonly category: DesignCategory;
+  readonly wholesalePriceMicros?: number | null | undefined;
   readonly retailPriceMicros: number | null;
   readonly notes?: string | undefined;
   readonly recipe?: ReadonlyArray<RecipeLineInput> | undefined;
@@ -192,6 +193,7 @@ export interface UpdateDesignInput {
   readonly name?: string | undefined;
   readonly sku?: string | undefined;
   readonly category?: DesignCategory | undefined;
+  readonly wholesalePriceMicros?: number | null | undefined;
   readonly retailPriceMicros?: number | null | undefined;
   readonly notes?: string | undefined;
   readonly archived?: boolean | undefined;
@@ -414,6 +416,7 @@ interface DesignRow {
   readonly name: string;
   readonly sku: string;
   readonly category: string;
+  readonly wholesale_price_micros: number | null;
   readonly retail_price_micros: number | null;
   readonly notes: string;
   readonly created_at: string;
@@ -557,6 +560,7 @@ const mapDesignRow = (row: DesignRow): Design => ({
   name: row.name,
   sku: row.sku,
   category: decodeDesignCategory(row.category),
+  wholesalePriceMicros: row.wholesale_price_micros,
   retailPriceMicros: row.retail_price_micros,
   notes: row.notes,
   createdAt: row.created_at,
@@ -891,7 +895,7 @@ const makeD1Service = (
   const loadActiveDesigns = withD1Client(getDb, (sql) =>
     Effect.gen(function* () {
       const rows = yield* sql<DesignRow>`
-        SELECT id, name, sku, category, retail_price_micros, notes, created_at, updated_at, archived_at
+        SELECT id, name, sku, category, wholesale_price_micros, retail_price_micros, notes, created_at, updated_at, archived_at
         FROM designs
         WHERE archived_at IS NULL
         ORDER BY name ASC
@@ -1007,7 +1011,7 @@ const makeD1Service = (
         withD1Client(getDb, (sql) =>
           Effect.gen(function* () {
             const rows = yield* sql<DesignRow>`
-              SELECT id, name, sku, category, retail_price_micros, notes, created_at, updated_at, archived_at
+              SELECT id, name, sku, category, wholesale_price_micros, retail_price_micros, notes, created_at, updated_at, archived_at
               FROM designs
               WHERE id = ${id}
               LIMIT 1
@@ -1686,6 +1690,16 @@ const makeD1Service = (
           input.category,
           existingCustomTypes
         );
+        let wholesalePriceMicros: number | null = null;
+        if (
+          input.wholesalePriceMicros !== undefined &&
+          input.wholesalePriceMicros !== null
+        ) {
+          wholesalePriceMicros = yield* requireNonNegativeInt(
+            input.wholesalePriceMicros,
+            "Wholesale price"
+          );
+        }
         const retailPriceMicros =
           input.retailPriceMicros === null
             ? null
@@ -1711,9 +1725,9 @@ const makeD1Service = (
           const stmts = [
             sql`
               INSERT INTO designs (
-                id, name, sku, category, retail_price_micros, notes, created_at, updated_at, archived_at
+                id, name, sku, category, wholesale_price_micros, retail_price_micros, notes, created_at, updated_at, archived_at
               ) VALUES (
-                ${id}, ${name}, ${sku}, ${normalizedCategory.category}, ${retailPriceMicros}, ${notes},
+                ${id}, ${name}, ${sku}, ${normalizedCategory.category}, ${wholesalePriceMicros}, ${retailPriceMicros}, ${notes},
                 ${createdAt}, ${createdAt}, ${null}
               )
             `,
@@ -1777,6 +1791,15 @@ const makeD1Service = (
               existingCustomTypes
             ));
         }
+        let { wholesalePriceMicros } = existing;
+        if (input.wholesalePriceMicros === null) {
+          wholesalePriceMicros = null;
+        } else if (input.wholesalePriceMicros !== undefined) {
+          wholesalePriceMicros = yield* requireNonNegativeInt(
+            input.wholesalePriceMicros,
+            "Wholesale price"
+          );
+        }
         let { retailPriceMicros } = existing;
         if (input.retailPriceMicros === null) {
           retailPriceMicros = null;
@@ -1801,6 +1824,7 @@ const makeD1Service = (
               SET name = ${name},
                   sku = ${sku},
                   category = ${category},
+                  wholesale_price_micros = ${wholesalePriceMicros},
                   retail_price_micros = ${retailPriceMicros},
                   notes = ${notes},
                   updated_at = ${updatedAt},

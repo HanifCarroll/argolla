@@ -30,7 +30,9 @@ export function computeDesignForecast(
       recipeLineCount: 0,
       canBuild: 0,
       unitCostMicros: 0,
+      wholesalePriceMicros: design.wholesalePriceMicros,
       retailPriceMicros: design.retailPriceMicros,
+      wholesaleMarginPct: null,
       grossMarginPct: null,
       bottleneckMaterialNames: [],
       lines: [],
@@ -96,13 +98,13 @@ export function computeDesignForecast(
     .filter((line) => line.isBottleneck)
     .map((line) => line.materialName);
 
-  const { retailPriceMicros } = design;
-  const grossMarginPct =
-    retailPriceMicros !== null && retailPriceMicros > 0
-      ? Math.round(
-          ((retailPriceMicros - unitCostMicros) / retailPriceMicros) * 1000
-        ) / 10
+  const { wholesalePriceMicros, retailPriceMicros } = design;
+  const computeMarginPct = (priceMicros: number | null): number | null =>
+    priceMicros !== null && priceMicros > 0
+      ? Math.round(((priceMicros - unitCostMicros) / priceMicros) * 1000) / 10
       : null;
+  const wholesaleMarginPct = computeMarginPct(wholesalePriceMicros);
+  const grossMarginPct = computeMarginPct(retailPriceMicros);
 
   return {
     designId: design.id,
@@ -113,7 +115,9 @@ export function computeDesignForecast(
     recipeLineCount: lines.length,
     canBuild,
     unitCostMicros,
+    wholesalePriceMicros,
     retailPriceMicros,
+    wholesaleMarginPct,
     grossMarginPct,
     bottleneckMaterialNames,
     lines,

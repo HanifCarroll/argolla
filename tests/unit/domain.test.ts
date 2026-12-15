@@ -45,12 +45,15 @@ const makeMaterial = (
 const makeDesign = (
   id: string,
   name: string,
-  retailPrice: number | null = 30
+  retailPrice: number | null = 30,
+  wholesalePrice: number | null = 20
 ): Design => ({
   id,
   name,
   sku: `SKU-${id}`,
   category: "necklace",
+  wholesalePriceMicros:
+    wholesalePrice === null ? null : toCostMicros(wholesalePrice),
   retailPriceMicros: retailPrice === null ? null : toCostMicros(retailPrice),
   notes: "",
   createdAt: "2026-12-13T00:00:00.000Z",
@@ -122,6 +125,8 @@ describe("domain forecasting, costing, and vision accuracy", () => {
     expect(forecast1.canBuild).toBe(2);
     expect(forecast1.unitCostMicros).toBe(toCostMicros(40 * 0.12 + 0.35));
     expect(forecast1.bottleneckMaterialNames).toEqual(["6mm Pearl"]);
+    expect(forecast1.wholesalePriceMicros).toBe(toCostMicros(20));
+    expect(forecast1.wholesaleMarginPct).toBeCloseTo(74.3, 1);
     expect(forecast1.grossMarginPct).toBeCloseTo(85.3, 1);
 
     const plan = computeBatchPlan(

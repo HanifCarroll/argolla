@@ -510,6 +510,81 @@ describe("Clasp D1 persistence and end-to-end HTTP workflows via Miniflare", () 
       );
       expect(deletedFetchRes.status).toBe(404);
 
+      const pricedDesignRes = await handler.handler(
+        new Request(`${ORIGIN}/api/designs`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            name: "Collar Brisa",
+            sku: "COL-BRS-01",
+            category: "Collar largo",
+            wholesalePriceMicros: toCostMicros(22_000),
+            retailPriceMicros: toCostMicros(35_000),
+            notes:
+              "Terminación dorada con extensión de 5 cm.\nLargo regulable.",
+            recipe: [
+              { materialId: pearl.id, qtyPerUnitMillis: toQtyMillis(10) },
+            ],
+          }),
+        })
+      );
+      expect(pricedDesignRes.status).toBe(201);
+      const pricedDesignBody = (await pricedDesignRes.json()) as {
+        readonly design: {
+          readonly id: string;
+          readonly wholesalePriceMicros: number | null;
+          readonly retailPriceMicros: number | null;
+          readonly notes: string;
+        };
+      };
+      expect(pricedDesignBody.design.wholesalePriceMicros).toBe(
+        toCostMicros(22_000)
+      );
+      expect(pricedDesignBody.design.retailPriceMicros).toBe(
+        toCostMicros(35_000)
+      );
+      expect(pricedDesignBody.design.notes).toBe(
+        "Terminación dorada con extensión de 5 cm.\nLargo regulable."
+      );
+
+      const patchDesignRes = await handler.handler(
+        new Request(`${ORIGIN}/api/designs/${pricedDesignBody.design.id}`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            wholesalePriceMicros: toCostMicros(24_500),
+            retailPriceMicros: null,
+            notes: "Actualizado con cierre reforzado.",
+          }),
+        })
+      );
+      expect(patchDesignRes.status).toBe(200);
+      const patchedDesignBody = (await patchDesignRes.json()) as {
+        readonly design: {
+          readonly wholesalePriceMicros: number | null;
+          readonly retailPriceMicros: number | null;
+          readonly notes: string;
+        };
+      };
+      expect(patchedDesignBody.design.wholesalePriceMicros).toBe(
+        toCostMicros(24_500)
+      );
+      expect(patchedDesignBody.design.retailPriceMicros).toBeNull();
+      expect(patchedDesignBody.design.notes).toBe(
+        "Actualizado con cierre reforzado."
+      );
+
+      const negativeWholesaleRes = await handler.handler(
+        new Request(`${ORIGIN}/api/designs/${pricedDesignBody.design.id}`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            wholesalePriceMicros: -500,
+          }),
+        })
+      );
+      expect(negativeWholesaleRes.status).toBe(400);
+
       const seedResult = await Effect.runPromise(runSyntheticSeed(d1));
       expect(seedResult.seeded).toBeFalsy();
     } finally {

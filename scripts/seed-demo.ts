@@ -86,6 +86,7 @@ export const runSyntheticSeed = (db: D1Database) =>
         name: "Perla Classic Necklace",
         sku: "NCK-PRL-01",
         category: "necklace",
+        wholesalePriceMicros: toCostMicros(18_000),
         retailPriceMicros: toCostMicros(28_000),
         notes: "Signature 40cm pearl strand",
         recipe: [
@@ -100,6 +101,7 @@ export const runSyntheticSeed = (db: D1Database) =>
         name: "Sol Minimal Chain Bracelet",
         sku: "BRC-SOL-01",
         category: "bracelet",
+        wholesalePriceMicros: toCostMicros(12_000),
         retailPriceMicros: toCostMicros(18_000),
         notes: "Everyday 17cm gold box chain bracelet",
         recipe: [
@@ -141,19 +143,20 @@ if (import.meta.main) {
   });
   try {
     const d1 = (await mf.getD1Database("DB")) as unknown as D1Database;
-    const { readFileSync } = await import("node:fs");
-    const sql = readFileSync(
-      path.resolve(process.cwd(), "migrations/0001_clasp_schema.sql"),
-      "utf-8"
-    );
-    await d1.exec(
-      sql
+    const { readdirSync, readFileSync } = await import("node:fs");
+    const migrationsDir = path.resolve(process.cwd(), "migrations");
+    const migrationFiles = readdirSync(migrationsDir)
+      .filter((name) => name.endsWith(".sql"))
+      .toSorted();
+    const allStatements = migrationFiles.flatMap((file) => {
+      const sql = readFileSync(path.resolve(migrationsDir, file), "utf-8");
+      return sql
         .split(";")
         .map((s) => s.replaceAll(/\s+/gu, " ").trim())
         .filter((s) => s.length > 0)
-        .map((s) => `${s};`)
-        .join("\n")
-    );
+        .map((s) => `${s};`);
+    });
+    await d1.exec(allStatements.join("\n"));
     const result = await Effect.runPromise(runSyntheticSeed(d1));
     console.log("Synthetic demo seed result:", JSON.stringify(result));
   } finally {

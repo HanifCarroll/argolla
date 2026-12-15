@@ -29,8 +29,9 @@ Quantities on the wire use integer `qtyMillis` (`1000 = 1.000` unit) and costs u
 
 - `GET /api/designs` → `200 { designs: DesignWithRecipe[] }`
 - `POST /api/designs` → `201 DesignWithRecipe`
-  - Payload: `{ name, sku?, category, retailPriceMicros, notes?, recipe?: RecipeLineInput[] }`
+  - Payload: `{ name, sku?, category, wholesalePriceMicros?, retailPriceMicros, notes?, recipe?: RecipeLineInput[], photos?: DesignPhotoUpload[] }`
 - `PATCH /api/designs/:id` → `200 DesignWithRecipe`
+  - Payload: `{ name?, sku?, category?, wholesalePriceMicros?, retailPriceMicros?, notes?, archived? }`
 - `PUT /api/designs/:id/recipe` → `200 DesignWithRecipe`
   - Payload: `{ lines: Array<{ materialId, qtyPerUnitMillis, notes? }> }`
 

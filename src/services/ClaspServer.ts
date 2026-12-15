@@ -119,6 +119,28 @@ export const ClaspClientServerLayer: Layer.Layer<
           )
         ),
 
+      updateDesign: (payload) =>
+        db
+          .updateDesign(payload.designId, {
+            name: payload.name,
+            sku: payload.sku,
+            category: payload.category,
+            wholesalePriceMicros: payload.wholesalePriceMicros,
+            retailPriceMicros: payload.retailPriceMicros,
+            notes: payload.notes,
+          })
+          .pipe(
+            Effect.mapError(
+              (failure) =>
+                new ClaspActionError({
+                  message:
+                    failure._tag === "NotFoundError"
+                      ? `${failure.entity} not found`
+                      : failure.message,
+                })
+            )
+          ),
+
       addDesignPhotos: (payload) =>
         db.addDesignPhotos(payload.designId, payload.photos).pipe(
           Effect.mapError(

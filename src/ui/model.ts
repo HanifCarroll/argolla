@@ -59,12 +59,25 @@ export const DesignFormStateSchema = Schema.Struct({
   category: DesignCategorySchema,
   customCategory: Schema.String,
   savingCustomType: Schema.Boolean,
+  wholesalePrice: Schema.String,
   retailPrice: Schema.String,
   notes: Schema.String,
   photos: Schema.Array(DraftDesignPhotoSchema),
   preparingPhotos: Schema.Boolean,
 });
 export type DesignFormState = typeof DesignFormStateSchema.Type;
+
+export const DesignEditFormStateSchema = Schema.Struct({
+  designId: Schema.NullOr(Schema.String),
+  name: Schema.String,
+  sku: Schema.String,
+  category: DesignCategorySchema,
+  customCategory: Schema.String,
+  wholesalePrice: Schema.String,
+  retailPrice: Schema.String,
+  notes: Schema.String,
+});
+export type DesignEditFormState = typeof DesignEditFormStateSchema.Type;
 
 export const RecipeDraftLineSchema = Schema.Struct({
   materialId: Schema.String,
@@ -136,6 +149,7 @@ export const AppModel = Schema.Struct({
   expandedMovements: Schema.Array(StockMovementSchema),
 
   designForm: DesignFormStateSchema,
+  designEditForm: DesignEditFormStateSchema,
   recipeEditor: RecipeEditorStateSchema,
 
   visionLab: VisionLabStateSchema,
@@ -230,6 +244,11 @@ export const AppMessage = UiSchema.TaggedEnum({
   },
   SubmittedNewDesign: {},
 
+  OpenedDesignEditor: { designId: Schema.String },
+  ClosedDesignEditor: {},
+  UpdatedEditDesignField: { field: Schema.String, value: Schema.String },
+  SubmittedEditDesign: {},
+
   OpenedRecipeEditor: { designId: Schema.String },
   ClosedRecipeEditor: {},
   UpdatedRecipeAddField: { field: Schema.String, value: Schema.String },
@@ -307,10 +326,22 @@ export const EMPTY_DESIGN_FORM: DesignFormState = {
   category: "necklace",
   customCategory: "",
   savingCustomType: false,
+  wholesalePrice: "",
   retailPrice: "",
   notes: "",
   photos: [],
   preparingPhotos: false,
+};
+
+export const EMPTY_DESIGN_EDIT_FORM: DesignEditFormState = {
+  designId: null,
+  name: "",
+  sku: "",
+  category: "necklace",
+  customCategory: "",
+  wholesalePrice: "",
+  retailPrice: "",
+  notes: "",
 };
 
 export const EMPTY_RECIPE_EDITOR: RecipeEditorState = {
@@ -391,6 +422,14 @@ export const computeMaterialUnitCostMicros = (
 
 export const formatInputQty = (millis: number): string => {
   const value = millis / 1000;
+  return Number.isInteger(value)
+    ? String(value)
+    : value.toFixed(2).replace(/\.?0+$/u, "");
+};
+
+export const formatInputMoney = (micros: number | null): string => {
+  if (micros === null) return "";
+  const value = micros / 10_000;
   return Number.isInteger(value)
     ? String(value)
     : value.toFixed(2).replace(/\.?0+$/u, "");

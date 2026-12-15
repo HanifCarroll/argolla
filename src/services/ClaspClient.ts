@@ -192,9 +192,20 @@ export interface CreateDesignPayload {
   readonly name: string;
   readonly sku: string;
   readonly category: DesignCategory;
+  readonly wholesalePriceMicros: number | null;
   readonly retailPriceMicros: number | null;
   readonly notes: string;
   readonly photos?: ReadonlyArray<DesignPhotoUpload> | undefined;
+}
+
+export interface UpdateDesignPayload {
+  readonly designId: string;
+  readonly name: string;
+  readonly sku: string;
+  readonly category: DesignCategory;
+  readonly wholesalePriceMicros: number | null;
+  readonly retailPriceMicros: number | null;
+  readonly notes: string;
 }
 
 export interface AddDesignPhotosPayload {
@@ -248,6 +259,9 @@ export interface ClaspClientService {
   ) => Effect.Effect<void, ClaspActionError>;
   readonly createDesign: (
     payload: CreateDesignPayload
+  ) => Effect.Effect<DesignWithRecipe, ClaspActionError>;
+  readonly updateDesign: (
+    payload: UpdateDesignPayload
   ) => Effect.Effect<DesignWithRecipe, ClaspActionError>;
   readonly addDesignPhotos: (
     payload: AddDesignPhotosPayload
@@ -529,6 +543,30 @@ export class ClaspClient extends Context.Service<
             }),
         }),
 
+      updateDesign: (payload) =>
+        Effect.tryPromise({
+          try: async () =>
+            await fetchJson<DesignWithRecipe>(
+              `/api/designs/${encodeURIComponent(payload.designId)}`,
+              {
+                method: "PATCH",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  name: payload.name,
+                  sku: payload.sku,
+                  category: payload.category,
+                  wholesalePriceMicros: payload.wholesalePriceMicros,
+                  retailPriceMicros: payload.retailPriceMicros,
+                  notes: payload.notes,
+                }),
+              }
+            ),
+          catch: (cause) =>
+            new ClaspActionError({
+              message: cause instanceof Error ? cause.message : String(cause),
+            }),
+        }),
+
       addDesignPhotos: (payload) =>
         Effect.tryPromise({
           try: async () =>
@@ -770,6 +808,7 @@ export class ClaspClient extends Context.Service<
             name: payload.name,
             sku: payload.sku,
             category: payload.category,
+            wholesalePriceMicros: payload.wholesalePriceMicros,
             retailPriceMicros: payload.retailPriceMicros,
             notes: payload.notes,
             createdAt: "2026-12-13T00:00:00.000Z",
@@ -788,6 +827,25 @@ export class ClaspClient extends Context.Service<
           unitCostMicros: 0,
           canBuild: 0,
         }),
+      updateDesign: (payload) =>
+        Effect.succeed({
+          design: {
+            id: payload.designId,
+            name: payload.name,
+            sku: payload.sku,
+            category: payload.category,
+            wholesalePriceMicros: payload.wholesalePriceMicros,
+            retailPriceMicros: payload.retailPriceMicros,
+            notes: payload.notes,
+            createdAt: "2026-12-13T00:00:00.000Z",
+            updatedAt: "2026-12-13T00:00:00.000Z",
+            archivedAt: null,
+          },
+          recipe: [],
+          photos: [],
+          unitCostMicros: 0,
+          canBuild: 0,
+        }),
       addDesignPhotos: (payload) =>
         Effect.succeed({
           design: {
@@ -795,6 +853,7 @@ export class ClaspClient extends Context.Service<
             name: "Updated Design",
             sku: "",
             category: "necklace",
+            wholesalePriceMicros: null,
             retailPriceMicros: null,
             notes: "",
             createdAt: "2026-12-13T00:00:00.000Z",
@@ -820,6 +879,7 @@ export class ClaspClient extends Context.Service<
             name: "Updated Design",
             sku: "",
             category: "necklace",
+            wholesalePriceMicros: null,
             retailPriceMicros: null,
             notes: "",
             createdAt: "2026-12-13T00:00:00.000Z",
@@ -845,6 +905,7 @@ export class ClaspClient extends Context.Service<
             name: "Updated Design",
             sku: "",
             category: "necklace",
+            wholesalePriceMicros: null,
             retailPriceMicros: null,
             notes: "",
             createdAt: "2026-12-13T00:00:00.000Z",
@@ -1073,6 +1134,7 @@ export class CreateDesignCommand extends Command.Service<CreateDesignCommand>()(
       name: Schema.String,
       sku: Schema.String,
       category: DesignCategorySchema,
+      wholesalePriceMicros: Schema.NullOr(Schema.Finite),
       retailPriceMicros: Schema.NullOr(Schema.Finite),
       notes: Schema.String,
       photos: Schema.Array(DesignPhotoUploadSchema),
@@ -1088,6 +1150,36 @@ export class CreateDesignCommand extends Command.Service<CreateDesignCommand>()(
           onSuccess: (d) => ({
             ok: true as const,
             message: `Modelo «${d.design.name}» guardado.`,
+          }),
+          onFailure: (err) => ({ ok: false as const, message: err.message }),
+        });
+    })
+  );
+}
+
+export class UpdateDesignCommand extends Command.Service<UpdateDesignCommand>()(
+  "argolla/UpdateDesign",
+  {
+    args: {
+      designId: Schema.String,
+      name: Schema.String,
+      sku: Schema.String,
+      category: DesignCategorySchema,
+      wholesalePriceMicros: Schema.NullOr(Schema.Finite),
+      retailPriceMicros: Schema.NullOr(Schema.Finite),
+      notes: Schema.String,
+    },
+    success: SimpleMutationResultSchema,
+  }
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const client = yield* ClaspClient;
+      return (payload) =>
+        Effect.match(client.updateDesign(payload), {
+          onSuccess: (d) => ({
+            ok: true as const,
+            message: `Modelo «${d.design.name}» actualizado.`,
           }),
           onFailure: (err) => ({ ok: false as const, message: err.message }),
         });
@@ -1410,6 +1502,7 @@ export const ClaspCommandsLayer = Layer.mergeAll(
   RecordPurchaseCommand.layer,
   RecordAdjustmentCommand.layer,
   CreateDesignCommand.layer,
+  UpdateDesignCommand.layer,
   AddDesignPhotosCommand.layer,
   DeleteDesignPhotoCommand.layer,
   AddDesignTypeCommand.layer,

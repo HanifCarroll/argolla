@@ -23,25 +23,27 @@ import { renderSelectOptions } from "./shared.ts";
 
 const MAIN_DESIGN_CATEGORIES = DESIGN_CATEGORIES.filter((c) => c !== "other");
 
+const buildTypeOptions = (customDesignTypes: ReadonlyArray<string>) => [
+  ...MAIN_DESIGN_CATEGORIES.map((c) => ({
+    value: c,
+    label: formatDesignCategoryLabel(c),
+  })),
+  ...customDesignTypes.map((name) => ({
+    value: name,
+    label: name,
+  })),
+  { value: "other", label: formatDesignCategoryLabel("other") },
+  {
+    value: CUSTOM_DESIGN_CATEGORY_VALUE,
+    label: "+ Agregar nuevo tipo...",
+  },
+];
+
 const renderNewDesignForm = (h: Html.H<AppMessage>, model: AppModel) => {
   const f = model.designForm;
   if (!f.open) return null;
 
-  const typeOptions = [
-    ...MAIN_DESIGN_CATEGORIES.map((c) => ({
-      value: c,
-      label: formatDesignCategoryLabel(c),
-    })),
-    ...model.workspace.customDesignTypes.map((name) => ({
-      value: name,
-      label: name,
-    })),
-    { value: "other", label: formatDesignCategoryLabel("other") },
-    {
-      value: CUSTOM_DESIGN_CATEGORY_VALUE,
-      label: "+ Agregar nuevo tipo...",
-    },
-  ];
+  const typeOptions = buildTypeOptions(model.workspace.customDesignTypes);
   const canAddMorePhotos = f.photos.length < MAX_DESIGN_PHOTOS;
 
   return h.section
@@ -51,18 +53,20 @@ const renderNewDesignForm = (h: Html.H<AppMessage>, model: AppModel) => {
     .children(
       h.h2.class("text-base font-semibold").children("Nuevo modelo"),
       h.div.class("grid gap-3.5 sm:grid-cols-2").children(
-        h.label.class("block space-y-1 text-xs font-medium").children(
-          h.span.children("Nombre del modelo"),
-          Input(h, {
-            props: { value: f.name, disabled: model.busy },
-            onUpdate: ({ value }) =>
-              AppMessage.UpdatedNewDesignField({ field: "name", value }),
-          })
-            .attr("placeholder", "Ej: Collar Perla Clásico")
-            .class(
-              "min-h-11 w-full rounded-xl border border-border bg-background px-3.5 text-base"
-            )
-        ),
+        h.label
+          .class("block space-y-1 text-xs font-medium sm:col-span-2")
+          .children(
+            h.span.children("Nombre del modelo"),
+            Input(h, {
+              props: { value: f.name, disabled: model.busy },
+              onUpdate: ({ value }) =>
+                AppMessage.UpdatedNewDesignField({ field: "name", value }),
+            })
+              .attr("placeholder", "Ej: Collar Perla Clásico")
+              .class(
+                "min-h-11 w-full rounded-xl border border-border bg-background px-3.5 text-base"
+              )
+          ),
         h.div.class("space-y-1.5 text-xs font-medium").children(
           h.label.class("block space-y-1").children(
             h.span.children("Tipo"),
@@ -125,26 +129,66 @@ const renderNewDesignForm = (h: Html.H<AppMessage>, model: AppModel) => {
             .class(
               "min-h-11 w-full rounded-xl border border-border bg-background px-3.5 text-base"
             )
-        ),
-        h.label.class("block space-y-1 text-xs font-medium").children(
-          h.span.children("Precio de venta en pesos ($, opcional)"),
-          Input(h, {
-            props: { value: f.retailPrice, disabled: model.busy },
-            onUpdate: ({ value }) =>
-              AppMessage.UpdatedNewDesignField({
-                field: "retailPrice",
-                value,
-              }),
-          })
-            .attr("type", "number")
-            .attr("step", "any")
-            .attr("min", "0")
-            .attr("placeholder", "Ej: 28000")
-            .class(
-              "min-h-11 w-full rounded-xl border border-border bg-background px-3.5 text-base tabular-nums"
-            )
         )
       ),
+
+      h.div.class("space-y-2").children(
+        h.p.class("text-xs font-medium").children("Precios (en pesos $)"),
+        h.div.class("grid gap-3 sm:grid-cols-3").children(
+          h.div
+            .class(
+              "flex flex-col justify-center rounded-xl border border-border bg-muted/50 px-3.5 py-2.5"
+            )
+            .children(
+              h.span
+                .class("text-xs font-medium text-muted-foreground")
+                .children("Costo (por insumos)"),
+              h.span
+                .class("text-base font-semibold tabular-nums")
+                .children(formatMoneyMicros(0)),
+              h.span
+                .class("text-[11px] text-muted-foreground")
+                .children("Se calcula solo al cargar los insumos.")
+            ),
+          h.label.class("block space-y-1 text-xs font-medium").children(
+            h.span.children("Venta a local ($, opcional)"),
+            Input(h, {
+              props: { value: f.wholesalePrice, disabled: model.busy },
+              onUpdate: ({ value }) =>
+                AppMessage.UpdatedNewDesignField({
+                  field: "wholesalePrice",
+                  value,
+                }),
+            })
+              .attr("type", "number")
+              .attr("step", "any")
+              .attr("min", "0")
+              .attr("placeholder", "Ej: 18000")
+              .class(
+                "min-h-11 w-full rounded-xl border border-border bg-background px-3.5 text-base tabular-nums"
+              )
+          ),
+          h.label.class("block space-y-1 text-xs font-medium").children(
+            h.span.children("Venta directa ($, opcional)"),
+            Input(h, {
+              props: { value: f.retailPrice, disabled: model.busy },
+              onUpdate: ({ value }) =>
+                AppMessage.UpdatedNewDesignField({
+                  field: "retailPrice",
+                  value,
+                }),
+            })
+              .attr("type", "number")
+              .attr("step", "any")
+              .attr("min", "0")
+              .attr("placeholder", "Ej: 28000")
+              .class(
+                "min-h-11 w-full rounded-xl border border-border bg-background px-3.5 text-base tabular-nums"
+              )
+          )
+        )
+      ),
+
       h.div.class("space-y-2.5").children(
         h.div
           .class("flex items-center justify-between text-xs font-medium")
@@ -231,6 +275,24 @@ const renderNewDesignForm = (h: Html.H<AppMessage>, model: AppModel) => {
           : null
       ),
 
+      h.label.class("block space-y-1 text-xs font-medium").children(
+        h.span.children("Notas (opcional)"),
+        h.textarea
+          .attr("rows", "3")
+          .attr(
+            "placeholder",
+            "Ej: Medidas, terminaciones, variantes o formas de uso..."
+          )
+          .prop("disabled", model.busy)
+          .value(f.notes)
+          .on("input", ({ value }) =>
+            AppMessage.UpdatedNewDesignField({ field: "notes", value })
+          )
+          .class(
+            "min-h-24 w-full rounded-xl border border-border bg-background px-3.5 py-2.5 text-base"
+          )
+      ),
+
       h.div.class("flex items-center justify-end gap-2").children(
         Button(h, {
           props: { disabled: model.busy },
@@ -262,13 +324,15 @@ const renderDesignCard = (
   allMaterials: ReadonlyArray<Material>,
   model: AppModel
 ) => {
-  const isEditing = model.recipeEditor.designId === entry.design.id;
-  const draftCostMicros = isEditing
+  const isEditingRecipe = model.recipeEditor.designId === entry.design.id;
+  const isEditingDetails = model.designEditForm.designId === entry.design.id;
+  const draftCostMicros = isEditingRecipe
     ? computeDraftRecipeCostMicros(model.recipeEditor.lines, materialsById)
     : entry.unitCostMicros;
 
   const catLabel = formatDesignCategoryLabel(entry.design.category);
   const canAddCardPhotos = entry.photos.length < MAX_DESIGN_PHOTOS;
+  const editTypeOptions = buildTypeOptions(model.workspace.customDesignTypes);
 
   return h.article
     .key(entry.design.id)
@@ -291,20 +355,48 @@ const renderDesignCard = (
                     : catLabel
                 )
             ),
-          h.div
-            .class("shrink-0 text-right tabular-nums")
-            .children(
-              h.p
-                .class("text-sm font-bold")
-                .children(`Costo: ${formatMoneyMicros(entry.unitCostMicros)}`),
-              h.p
-                .class("text-xs text-muted-foreground")
-                .children(
-                  entry.design.retailPriceMicros === null
-                    ? `Podés armar ${entry.canBuild}`
-                    : `Venta ${formatMoneyMicros(entry.design.retailPriceMicros)} · Armás ${entry.canBuild}`
-                )
+          h.span
+            .class(
+              "shrink-0 rounded-full bg-muted px-3 py-1 text-xs font-semibold text-muted-foreground tabular-nums"
             )
+            .children(`Podés armar ${entry.canBuild}`)
+        ),
+
+      h.div
+        .class(
+          "grid grid-cols-3 gap-2 rounded-xl bg-muted/60 px-3 py-2.5 text-xs tabular-nums"
+        )
+        .children(
+          h.div.children(
+            h.span.class("block text-muted-foreground").children("Costo"),
+            h.span
+              .class("text-sm font-semibold")
+              .children(formatMoneyMicros(entry.unitCostMicros))
+          ),
+          h.div.children(
+            h.span
+              .class("block text-muted-foreground")
+              .children("Venta a local"),
+            h.span
+              .class("text-sm font-semibold")
+              .children(
+                entry.design.wholesalePriceMicros === null
+                  ? "—"
+                  : formatMoneyMicros(entry.design.wholesalePriceMicros)
+              )
+          ),
+          h.div.children(
+            h.span
+              .class("block text-muted-foreground")
+              .children("Venta directa"),
+            h.span
+              .class("text-sm font-semibold")
+              .children(
+                entry.design.retailPriceMicros === null
+                  ? "—"
+                  : formatMoneyMicros(entry.design.retailPriceMicros)
+              )
+          )
         ),
 
       entry.photos.length > 0
@@ -340,6 +432,21 @@ const renderDesignCard = (
           )
         : null,
 
+      entry.design.notes.trim().length > 0
+        ? h.div
+            .class(
+              "rounded-xl border border-border/70 bg-background/70 px-3.5 py-2.5 text-xs"
+            )
+            .children(
+              h.p
+                .class("mb-0.5 font-semibold text-muted-foreground")
+                .children("Notas"),
+              h.p
+                .class("whitespace-pre-wrap text-foreground")
+                .children(entry.design.notes)
+            )
+        : null,
+
       entry.recipe.length === 0
         ? h.p
             .class("text-xs text-muted-foreground")
@@ -373,7 +480,7 @@ const renderDesignCard = (
       h.div.class("flex flex-wrap items-center gap-2").children(
         Button(h, {
           props: { disabled: model.busy },
-          onPress: isEditing
+          onPress: isEditingRecipe
             ? AppMessage.ClosedRecipeEditor()
             : AppMessage.OpenedRecipeEditor({ designId: entry.design.id }),
         })
@@ -382,12 +489,22 @@ const renderDesignCard = (
           )
           .children(
             (() => {
-              if (isEditing) return "Cerrar";
+              if (isEditingRecipe) return "Cerrar receta";
               return entry.recipe.length === 0
                 ? "Cargar insumos usados"
                 : "Editar receta";
             })()
           ),
+        Button(h, {
+          props: { disabled: model.busy },
+          onPress: isEditingDetails
+            ? AppMessage.ClosedDesignEditor()
+            : AppMessage.OpenedDesignEditor({ designId: entry.design.id }),
+        })
+          .class(
+            "min-h-10 rounded-xl border border-border bg-surface px-3.5 py-2 text-xs font-semibold hover:bg-muted"
+          )
+          .children(isEditingDetails ? "Cerrar edición" : "Editar modelo"),
         canAddCardPhotos
           ? FileDrop(h, {
               key: `design-photos-${entry.design.id}`,
@@ -423,7 +540,192 @@ const renderDesignCard = (
           : null
       ),
 
-      isEditing
+      isEditingDetails
+        ? h.div
+            .class(
+              "space-y-3.5 rounded-xl border border-border bg-muted/40 p-3.5 text-xs"
+            )
+            .children(
+              h.p.class("text-sm font-semibold").children("Editar modelo"),
+              h.div.class("grid gap-3 sm:grid-cols-2").children(
+                h.label
+                  .class("block space-y-1 font-medium sm:col-span-2")
+                  .children(
+                    h.span.children("Nombre del modelo"),
+                    Input(h, {
+                      props: {
+                        value: model.designEditForm.name,
+                        disabled: model.busy,
+                      },
+                      onUpdate: ({ value }) =>
+                        AppMessage.UpdatedEditDesignField({
+                          field: "name",
+                          value,
+                        }),
+                    }).class(
+                      "min-h-10 w-full rounded-xl border border-border bg-surface px-3 text-base"
+                    )
+                  ),
+                h.div.class("space-y-1.5 font-medium").children(
+                  h.label.class("block space-y-1").children(
+                    h.span.children("Tipo"),
+                    h.select
+                      .attr("aria-label", "Tipo")
+                      .prop("value", model.designEditForm.category)
+                      .on("change", ({ value }) =>
+                        AppMessage.UpdatedEditDesignField({
+                          field: "category",
+                          value,
+                        })
+                      )
+                      .class(
+                        "min-h-10 w-full rounded-xl border border-border bg-surface px-3 text-base"
+                      )
+                      .children(
+                        ...renderSelectOptions(
+                          h,
+                          editTypeOptions,
+                          model.designEditForm.category
+                        )
+                      )
+                  ),
+                  model.designEditForm.category === CUSTOM_DESIGN_CATEGORY_VALUE
+                    ? Input(h, {
+                        props: {
+                          value: model.designEditForm.customCategory,
+                          disabled: model.busy,
+                        },
+                        onUpdate: ({ value }) =>
+                          AppMessage.UpdatedEditDesignField({
+                            field: "customCategory",
+                            value,
+                          }),
+                      })
+                        .attr("aria-label", "Nombre del nuevo tipo")
+                        .attr("placeholder", "Ej: Choker, Llavero, Strap")
+                        .class(
+                          "min-h-10 w-full rounded-xl border border-border bg-surface px-3 text-base"
+                        )
+                    : null
+                ),
+                h.label.class("block space-y-1 font-medium").children(
+                  h.span.children("Tu código (opcional)"),
+                  Input(h, {
+                    props: {
+                      value: model.designEditForm.sku,
+                      disabled: model.busy,
+                    },
+                    onUpdate: ({ value }) =>
+                      AppMessage.UpdatedEditDesignField({
+                        field: "sku",
+                        value,
+                      }),
+                  }).class(
+                    "min-h-10 w-full rounded-xl border border-border bg-surface px-3 text-base"
+                  )
+                )
+              ),
+              h.div.class("space-y-2").children(
+                h.p.class("font-medium").children("Precios (en pesos $)"),
+                h.div.class("grid gap-3 sm:grid-cols-3").children(
+                  h.div
+                    .class(
+                      "flex flex-col justify-center rounded-xl border border-border bg-surface/70 px-3 py-2"
+                    )
+                    .children(
+                      h.span
+                        .class("font-medium text-muted-foreground")
+                        .children("Costo (por insumos)"),
+                      h.span
+                        .class("text-base font-semibold tabular-nums")
+                        .children(formatMoneyMicros(entry.unitCostMicros)),
+                      h.span
+                        .class("text-[11px] text-muted-foreground")
+                        .children("Calculado automáticamente.")
+                    ),
+                  h.label.class("block space-y-1 font-medium").children(
+                    h.span.children("Venta a local ($, opcional)"),
+                    Input(h, {
+                      props: {
+                        value: model.designEditForm.wholesalePrice,
+                        disabled: model.busy,
+                      },
+                      onUpdate: ({ value }) =>
+                        AppMessage.UpdatedEditDesignField({
+                          field: "wholesalePrice",
+                          value,
+                        }),
+                    })
+                      .attr("type", "number")
+                      .attr("step", "any")
+                      .attr("min", "0")
+                      .attr("placeholder", "Ej: 18000")
+                      .class(
+                        "min-h-10 w-full rounded-xl border border-border bg-surface px-3 text-base tabular-nums"
+                      )
+                  ),
+                  h.label.class("block space-y-1 font-medium").children(
+                    h.span.children("Venta directa ($, opcional)"),
+                    Input(h, {
+                      props: {
+                        value: model.designEditForm.retailPrice,
+                        disabled: model.busy,
+                      },
+                      onUpdate: ({ value }) =>
+                        AppMessage.UpdatedEditDesignField({
+                          field: "retailPrice",
+                          value,
+                        }),
+                    })
+                      .attr("type", "number")
+                      .attr("step", "any")
+                      .attr("min", "0")
+                      .attr("placeholder", "Ej: 28000")
+                      .class(
+                        "min-h-10 w-full rounded-xl border border-border bg-surface px-3 text-base tabular-nums"
+                      )
+                  )
+                )
+              ),
+              h.label.class("block space-y-1 font-medium").children(
+                h.span.children("Notas (opcional)"),
+                h.textarea
+                  .attr("rows", "3")
+                  .attr(
+                    "placeholder",
+                    "Ej: Medidas, terminaciones, variantes o formas de uso..."
+                  )
+                  .prop("disabled", model.busy)
+                  .value(model.designEditForm.notes)
+                  .on("input", ({ value }) =>
+                    AppMessage.UpdatedEditDesignField({ field: "notes", value })
+                  )
+                  .class(
+                    "min-h-24 w-full rounded-xl border border-border bg-surface px-3 py-2 text-base"
+                  )
+              ),
+              h.div.class("flex justify-end gap-2").children(
+                Button(h, {
+                  props: { disabled: model.busy },
+                  onPress: AppMessage.ClosedDesignEditor(),
+                })
+                  .class(
+                    "min-h-10 rounded-xl border border-border bg-surface px-4 text-xs font-semibold hover:bg-muted"
+                  )
+                  .children("Cancelar"),
+                Button(h, {
+                  props: { disabled: model.busy, focusableWhenDisabled: true },
+                  onPress: AppMessage.SubmittedEditDesign(),
+                })
+                  .class(
+                    "min-h-10 rounded-xl bg-primary px-5 text-xs font-semibold text-primary-foreground"
+                  )
+                  .children("Guardar cambios")
+              )
+            )
+        : null,
+
+      isEditingRecipe
         ? h.div
             .class(
               "space-y-3 rounded-xl border border-border bg-muted/40 p-3.5 text-xs"

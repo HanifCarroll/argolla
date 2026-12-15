@@ -2,7 +2,7 @@
 import { Router } from "@effect/ui";
 import { BrowserRouter, HtmlHydrate } from "@effect/ui/html";
 import { HtmlLocator, HtmlPlay, ssr } from "@effect/ui/html/testing";
-import { Story, TestHost } from "@effect/ui/testing";
+import { Locator, Story, TestHost } from "@effect/ui/testing";
 import { Effect, Layer, Option } from "effect";
 import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vitest";
@@ -44,7 +44,9 @@ const sampleForecast = {
   recipeLineCount: 1,
   canBuild: 2,
   unitCostMicros: toCostMicros(6300),
+  wholesalePriceMicros: toCostMicros(18_000),
   retailPriceMicros: toCostMicros(28_000),
+  wholesaleMarginPct: 65,
   grossMarginPct: 77.5,
   bottleneckMaterialNames: ["Perla de río 6 mm"],
   lines: [],
@@ -63,8 +65,9 @@ const makeTestCommands = () =>
               name: "Collar Perla Clásico",
               sku: "COL-PRL-01",
               category: "necklace",
+              wholesalePriceMicros: toCostMicros(18_000),
               retailPriceMicros: toCostMicros(28_000),
-              notes: "",
+              notes: "Se puede usar largo o con doble vuelta.",
               createdAt: "2026-12-13T00:00:00.000Z",
               updatedAt: "2026-12-13T00:00:00.000Z",
               archivedAt: null,
@@ -414,6 +417,108 @@ describe("Argolla UI and PWA runtime", () => {
         yield* play
           .expect(HtmlLocator.role("button", { name: "Agregar" }))
           .toExist();
+        yield* play
+          .expect(
+            HtmlLocator.role("spinbutton", {
+              name: "Venta a local ($, opcional)",
+            })
+          )
+          .toExist();
+        yield* play
+          .expect(
+            HtmlLocator.role("spinbutton", {
+              name: "Venta directa ($, opcional)",
+            })
+          )
+          .toExist();
+        yield* play
+          .expect(HtmlLocator.role("textbox", { name: "Notas (opcional)" }))
+          .toExist();
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/designs" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            makeTestCommands()
+          )
+        )
+      )
+    );
+  });
+
+  it("tracks three prices and notes on new and edited designs", async () => {
+    await Effect.runPromise(
+      Effect.sync(() => {
+        const story = Story.start(App, { route: AppRoute.Designs() });
+        story.send(AppMessage.ToggledNewDesignForm());
+        story.send(
+          AppMessage.UpdatedNewDesignField({
+            field: "name",
+            value: "Collar Brisa",
+          })
+        );
+        story.send(
+          AppMessage.UpdatedNewDesignField({
+            field: "wholesalePrice",
+            value: "18000",
+          })
+        );
+        story.send(
+          AppMessage.UpdatedNewDesignField({
+            field: "retailPrice",
+            value: "28000",
+          })
+        );
+        story.send(
+          AppMessage.UpdatedNewDesignField({
+            field: "notes",
+            value: "Largo regulable con doble cierre.",
+          })
+        );
+        expect(story.model.designForm.wholesalePrice).toBe("18000");
+        expect(story.model.designForm.retailPrice).toBe("28000");
+        expect(story.model.designForm.notes).toBe(
+          "Largo regulable con doble cierre."
+        );
+      }).pipe(
+        Effect.provide(Router.memory({ routes: AppRoute, url: "/designs" }))
+      )
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play
+          .expect(Locator.text("Se puede usar largo o con doble vuelta."))
+          .toExist();
+        yield* play.expect(Locator.text("$18.000")).toExist();
+        yield* play.expect(Locator.text("$28.000")).toExist();
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Editar modelo" })
+        );
+        yield* play
+          .expect(
+            HtmlLocator.role("spinbutton", {
+              name: "Venta a local ($, opcional)",
+            })
+          )
+          .toHaveValue("18000");
+        yield* play
+          .expect(
+            HtmlLocator.role("spinbutton", {
+              name: "Venta directa ($, opcional)",
+            })
+          )
+          .toHaveValue("28000");
+        yield* play
+          .expect(HtmlLocator.role("textbox", { name: "Notas (opcional)" }))
+          .toHaveValue("Se puede usar largo o con doble vuelta.");
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Guardar cambios" }))
+          .toExist();
+        yield* play.click(HtmlLocator.role("button", { name: "Cancelar" }));
       }).pipe(
         Effect.scoped,
         Effect.provide(
