@@ -57,6 +57,7 @@ const makeTestCommands = () =>
   ClaspCommandsLayer.pipe(
     Layer.provide(
       ClaspClient.testLayer({
+        suppliers: ["Once Perlas", "Libertad Fornituras"],
         materials: [pearl],
         forecasts: [sampleForecast],
         designs: [
@@ -606,6 +607,99 @@ describe("Argolla UI and PWA runtime", () => {
         yield* play
           .expect(HtmlLocator.role("button", { name: "Guardar copia" }))
           .toExist();
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/materials" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            makeTestCommands()
+          )
+        )
+      )
+    );
+  });
+
+  it("keeps recipe add inputs blank and supports supplier dropdown and material deletion UI", async () => {
+    await Effect.runPromise(
+      Effect.sync(() => {
+        const story = Story.start(App, { route: AppRoute.Designs() });
+        story.send(
+          AppMessage.CompletedLoadWorkspace({
+            ok: true,
+            snapshot: {
+              user: null,
+              materials: [pearl],
+              designs: [],
+              customDesignTypes: [],
+              suppliers: ["Once Perlas"],
+              forecasts: [],
+              lowStockMaterials: [],
+              recentBuilds: [],
+              benchmarkSummary: {
+                totalBenchmarks: 0,
+                verifiedCount: 0,
+                avgExactMatchPct: null,
+                avgMapePct: null,
+                avgRecallPct: null,
+                avgPrecisionPct: null,
+              },
+              benchmarks: [],
+            },
+            error: Option.none(),
+          })
+        );
+        story.send(AppMessage.OpenedRecipeEditor({ designId: "des-1" }));
+        expect(story.model.recipeEditor.addMaterialId).toBe("");
+        expect(story.model.recipeEditor.addQty).toBe("");
+
+        story.send(
+          AppMessage.UpdatedRecipeAddField({
+            field: "addMaterialId",
+            value: "mat-pearl",
+          })
+        );
+        story.send(
+          AppMessage.UpdatedRecipeAddField({ field: "addQty", value: "12" })
+        );
+        story.send(AppMessage.AddedRecipeDraftLine());
+        expect(story.model.recipeEditor.lines).toHaveLength(1);
+        expect(story.model.recipeEditor.addMaterialId).toBe("");
+        expect(story.model.recipeEditor.addQty).toBe("");
+      }).pipe(
+        Effect.provide(Router.memory({ routes: AppRoute, url: "/designs" }))
+      )
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play.click(
+          HtmlLocator.role("button", { name: "+ Agregar insumo" })
+        );
+        yield* play
+          .expect(HtmlLocator.role("combobox", { name: "¿Dónde lo comprás?" }))
+          .toHaveValue("");
+        yield* play.change(
+          HtmlLocator.role("combobox", { name: "¿Dónde lo comprás?" }),
+          "__custom__"
+        );
+        yield* play
+          .expect(
+            HtmlLocator.role("textbox", { name: "Nombre del nuevo local" })
+          )
+          .toExist();
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Agregar" }))
+          .toExist();
+        yield* play.click(HtmlLocator.role("button", { name: "Cerrar" }));
+
+        yield* play.click(HtmlLocator.role("button", { name: "Eliminar" }));
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Sí, eliminar" }))
+          .toExist();
+        yield* play.click(HtmlLocator.role("button", { name: "Cancelar" }));
       }).pipe(
         Effect.scoped,
         Effect.provide(

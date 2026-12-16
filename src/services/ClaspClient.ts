@@ -46,6 +46,7 @@ export const WorkspaceSnapshotSchema = Schema.Struct({
   materials: Schema.Array(MaterialSchema),
   designs: Schema.Array(DesignWithRecipeSchema),
   customDesignTypes: Schema.Array(Schema.String),
+  suppliers: Schema.Array(Schema.String),
   forecasts: Schema.Array(DesignForecastSchema),
   lowStockMaterials: Schema.Array(MaterialSchema),
   recentBuilds: Schema.Array(BuildRecordSchema),
@@ -148,6 +149,21 @@ export const AddDesignTypeCommandResultSchema = Schema.Union([
 ]);
 export type AddDesignTypeCommandResult =
   typeof AddDesignTypeCommandResultSchema.Type;
+
+export const AddSupplierCommandResultSchema = Schema.Union([
+  Schema.Struct({
+    ok: Schema.Literal(true),
+    name: Schema.String,
+    suppliers: Schema.Array(Schema.String),
+    message: Schema.String,
+  }),
+  Schema.Struct({
+    ok: Schema.Literal(false),
+    message: Schema.String,
+  }),
+]);
+export type AddSupplierCommandResult =
+  typeof AddSupplierCommandResultSchema.Type;
 
 export const VisionEstimateCommandResultSchema = Schema.Union([
   Schema.Struct({
@@ -269,6 +285,19 @@ export interface ClaspClientService {
   readonly updateMaterial: (
     payload: UpdateMaterialPayload
   ) => Effect.Effect<Material, ClaspActionError>;
+  readonly deleteMaterial: (
+    materialId: string
+  ) => Effect.Effect<
+    { readonly deletedId: string; readonly name: string },
+    ClaspActionError
+  >;
+  readonly addSupplier: (name: string) => Effect.Effect<
+    {
+      readonly name: string;
+      readonly suppliers: ReadonlyArray<string>;
+    },
+    ClaspActionError
+  >;
   readonly recordPurchase: (
     payload: RecordPurchasePayload
   ) => Effect.Effect<void, ClaspActionError>;
@@ -447,6 +476,7 @@ export const EMPTY_WORKSPACE: WorkspaceSnapshot = {
   materials: [],
   designs: [],
   customDesignTypes: [],
+  suppliers: [],
   forecasts: [],
   lowStockMaterials: [],
   recentBuilds: [],
@@ -526,6 +556,38 @@ export class ClaspClient extends Context.Service<
                 }),
               }
             ),
+          catch: (cause) =>
+            new ClaspActionError({
+              message: cause instanceof Error ? cause.message : String(cause),
+            }),
+        }),
+
+      deleteMaterial: (materialId) =>
+        Effect.tryPromise({
+          try: async () =>
+            await fetchJson<{
+              readonly deletedId: string;
+              readonly name: string;
+            }>(`/api/materials/${encodeURIComponent(materialId)}`, {
+              method: "DELETE",
+            }),
+          catch: (cause) =>
+            new ClaspActionError({
+              message: cause instanceof Error ? cause.message : String(cause),
+            }),
+        }),
+
+      addSupplier: (name) =>
+        Effect.tryPromise({
+          try: async () =>
+            await fetchJson<{
+              readonly name: string;
+              readonly suppliers: ReadonlyArray<string>;
+            }>("/api/suppliers", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ name }),
+            }),
           catch: (cause) =>
             new ClaspActionError({
               message: cause instanceof Error ? cause.message : String(cause),
@@ -870,6 +932,13 @@ export class ClaspClient extends Context.Service<
           updatedAt: "2026-12-13T00:00:00.000Z",
           archivedAt: null,
         }),
+      deleteMaterial: (materialId) =>
+        Effect.succeed({ deletedId: materialId, name: "Insumo eliminado" }),
+      addSupplier: (name) =>
+        Effect.succeed({
+          name: name.trim(),
+          suppliers: [...new Set([...snapshot.suppliers, name.trim()])],
+        }),
       recordPurchase: () => Effect.void,
       recordAdjustment: () => Effect.void,
       createDesign: (payload) =>
@@ -1197,6 +1266,52 @@ export class UpdateMaterialCommand extends Command.Service<UpdateMaterialCommand
           }
         );
       };
+    })
+  );
+}
+
+export class DeleteMaterialCommand extends Command.Service<DeleteMaterialCommand>()(
+  "argolla/DeleteMaterial",
+  {
+    args: { materialId: Schema.String },
+    success: SimpleMutationResultSchema,
+  }
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const client = yield* ClaspClient;
+      return ({ materialId }) =>
+        Effect.match(client.deleteMaterial(materialId), {
+          onSuccess: (res) => ({
+            ok: true as const,
+            message: `Insumo «${res.name}» eliminado.`,
+          }),
+          onFailure: (err) => ({ ok: false as const, message: err.message }),
+        });
+    })
+  );
+}
+
+export class AddSupplierCommand extends Command.Service<AddSupplierCommand>()(
+  "argolla/AddSupplier",
+  {
+    args: { name: Schema.String },
+    success: AddSupplierCommandResultSchema,
+  }
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const client = yield* ClaspClient;
+      return ({ name }) =>
+        Effect.match(client.addSupplier(name), {
+          onSuccess: (res) => ({
+            ok: true as const,
+            name: res.name,
+            suppliers: [...res.suppliers],
+            message: `Local «${res.name}» guardado en la lista.`,
+          }),
+          onFailure: (err) => ({ ok: false as const, message: err.message }),
+        });
     })
   );
 }
@@ -1628,6 +1743,8 @@ export const ClaspCommandsLayer = Layer.mergeAll(
   LoadMaterialHistoryCommand.layer,
   CreateMaterialCommand.layer,
   UpdateMaterialCommand.layer,
+  DeleteMaterialCommand.layer,
+  AddSupplierCommand.layer,
   RecordPurchaseCommand.layer,
   RecordAdjustmentCommand.layer,
   CreateDesignCommand.layer,

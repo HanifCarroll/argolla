@@ -25,6 +25,7 @@ import {
   BenchmarkStatusSchema,
   BuildStatusSchema,
   CUSTOM_DESIGN_CATEGORY_VALUE,
+  CUSTOM_SUPPLIER_VALUE,
   DESIGN_CATEGORIES,
   DesignCategorySchema,
   MAX_DESIGN_PHOTOS,
@@ -188,6 +189,16 @@ export interface AddDesignTypeResult {
   readonly customDesignTypes: ReadonlyArray<string>;
 }
 
+export interface AddSupplierResult {
+  readonly name: string;
+  readonly suppliers: ReadonlyArray<string>;
+}
+
+export interface DeleteMaterialResult {
+  readonly deletedId: string;
+  readonly name: string;
+}
+
 export interface CreateDesignInput {
   readonly name: string;
   readonly sku?: string | undefined;
@@ -308,6 +319,16 @@ export interface DbService {
   readonly getMaterialPhotoBinary: (
     photoId: string
   ) => Effect.Effect<MaterialPhotoBinary, DbError | NotFoundError>;
+  readonly deleteMaterial: (
+    id: string
+  ) => Effect.Effect<
+    DeleteMaterialResult,
+    DbError | ValidationError | NotFoundError
+  >;
+  readonly listSuppliers: Effect.Effect<ReadonlyArray<string>, DbError>;
+  readonly addSupplier: (
+    name: string
+  ) => Effect.Effect<AddSupplierResult, DbError | ValidationError>;
 
   readonly listDesigns: Effect.Effect<ReadonlyArray<DesignWithRecipe>, DbError>;
   readonly getDesignWithRecipe: (
@@ -473,6 +494,18 @@ interface DesignTypeRow {
 
 interface DesignCategoryRow {
   readonly category: string;
+}
+
+interface SupplierRow {
+  readonly name: string;
+}
+
+interface MaterialSupplierRow {
+  readonly supplier_name: string;
+}
+
+interface ReferencingDesignRow {
+  readonly name: string;
 }
 
 interface BuildRow {
@@ -896,6 +929,28 @@ const buildDesignForecastsAndLists = (
   return { materialsById, recipesByDesign, designsWithRecipes, forecasts };
 };
 
+const normalizeSupplierName = (
+  raw: string,
+  existingSuppliers: ReadonlyArray<string>
+): Effect.Effect<string, ValidationError> => {
+  const trimmed = raw.trim().replaceAll(/\s+/gu, " ");
+  if (trimmed.length === 0 || trimmed === CUSTOM_SUPPLIER_VALUE) {
+    return Effect.fail(
+      new ValidationError({ message: "Escribí el nombre del local." })
+    );
+  }
+  if (trimmed.length > MAX_NAME_LEN) {
+    return Effect.fail(
+      new ValidationError({
+        message: `El nombre del local no puede superar ${MAX_NAME_LEN} caracteres.`,
+      })
+    );
+  }
+  const lower = trimmed.toLowerCase();
+  const matched = existingSuppliers.find((s) => s.toLowerCase() === lower);
+  return Effect.succeed(matched ?? trimmed);
+};
+
 const makeD1Service = (
   getDb: () => Effect.Effect<D1Database, DbUnavailableError>
 ): DbService => {
@@ -1000,6 +1055,40 @@ const makeD1Service = (
         }
         const lower = trimmed.toLowerCase();
         if (builtInLower.has(lower) || seenLower.has(lower)) continue;
+        seenLower.add(lower);
+        out.push(trimmed);
+      }
+      out.sort((a, b) => a.localeCompare(b, "es-AR", { sensitivity: "base" }));
+      return out;
+    })
+  );
+
+  const loadSuppliers = withD1Client(getDb, (sql) =>
+    Effect.gen(function* () {
+      const [supplierRows, materialRows] = yield* Effect.all([
+        sql<SupplierRow>`
+          SELECT name
+          FROM suppliers
+          ORDER BY name COLLATE NOCASE ASC
+        `,
+        sql<MaterialSupplierRow>`
+          SELECT DISTINCT supplier_name
+          FROM materials
+          WHERE archived_at IS NULL
+        `,
+      ]);
+      const seenLower = new Set<string>();
+      const out: Array<string> = [];
+      for (const candidate of [
+        ...supplierRows.map((r) => r.name),
+        ...materialRows.map((r) => r.supplier_name),
+      ]) {
+        const trimmed = candidate.trim().replaceAll(/\s+/gu, " ");
+        if (trimmed.length === 0 || trimmed === CUSTOM_SUPPLIER_VALUE) {
+          continue;
+        }
+        const lower = trimmed.toLowerCase();
+        if (seenLower.has(lower)) continue;
         seenLower.add(lower);
         out.push(trimmed);
       }
@@ -1314,10 +1403,10 @@ const makeD1Service = (
           "Material name",
           MAX_NAME_LEN
         );
-        const supplierName = yield* requireTrimmed(
+        const existingSuppliers = yield* loadSuppliers;
+        const supplierName = yield* normalizeSupplierName(
           input.supplierName,
-          "Supplier name",
-          MAX_NAME_LEN
+          existingSuppliers
         );
         const supplierCode = yield* optionalTrimmed(
           input.supplierCode,
@@ -1411,6 +1500,12 @@ const makeD1Service = (
               `
             );
           }
+          stmts.push(
+            sql`
+              INSERT OR IGNORE INTO suppliers (name, created_at)
+              VALUES (${supplierName}, ${createdAt})
+            `
+          );
           if (normalizedPhoto && photoId) {
             stmts.push(
               sql`
@@ -1456,12 +1551,14 @@ const makeD1Service = (
           );
         }
         let { supplierName } = existing;
+        let saveSupplier = false;
         if (input.supplierName !== undefined) {
-          supplierName = yield* requireTrimmed(
+          const existingSuppliers = yield* loadSuppliers;
+          supplierName = yield* normalizeSupplierName(
             input.supplierName,
-            "Supplier name",
-            MAX_NAME_LEN
+            existingSuppliers
           );
+          saveSupplier = true;
         }
         let { supplierCode } = existing;
         if (input.supplierCode !== undefined) {
@@ -1540,6 +1637,14 @@ const makeD1Service = (
               WHERE id = ${id}
             `,
           ];
+          if (saveSupplier) {
+            stmts.push(
+              sql`
+                INSERT OR IGNORE INTO suppliers (name, created_at)
+                VALUES (${supplierName}, ${updatedAt})
+              `
+            );
+          }
           if (photoAction.kind === "remove") {
             stmts.push(
               sql`DELETE FROM material_photos WHERE material_id = ${id}`
@@ -1607,6 +1712,63 @@ const makeD1Service = (
           mimeType: rowOpt.value.mime_type,
           dataBase64: rowOpt.value.data_base64,
         };
+      }),
+
+    deleteMaterial: (id) =>
+      Effect.gen(function* () {
+        const existing = yield* getMaterialEffect(id);
+        const referencing = yield* withD1Client(
+          getDb,
+          (sql) =>
+            sql<ReferencingDesignRow>`
+            SELECT d.name
+            FROM recipe_lines rl
+            INNER JOIN designs d ON d.id = rl.design_id
+            WHERE rl.material_id = ${id} AND d.archived_at IS NULL
+            ORDER BY d.name ASC
+            LIMIT 5
+          `
+        );
+        if (referencing.length > 0) {
+          const names = referencing.map((r) => `«${r.name}»`).join(", ");
+          return yield* new ValidationError({
+            message: `No podés eliminar este insumo porque se usa en ${names}. Quitalo de la receta primero.`,
+          });
+        }
+        const deletedAt = yield* nowIso;
+        yield* withD1Client(getDb, (sql) =>
+          sql.batch([
+            sql`
+              UPDATE materials
+              SET archived_at = ${deletedAt},
+                  updated_at = ${deletedAt}
+              WHERE id = ${id}
+            `,
+            sql`DELETE FROM material_photos WHERE material_id = ${id}`,
+          ])
+        );
+        return { deletedId: id, name: existing.name };
+      }),
+
+    listSuppliers: loadSuppliers,
+
+    addSupplier: (name) =>
+      Effect.gen(function* () {
+        const existingSuppliers = yield* loadSuppliers;
+        const normalized = yield* normalizeSupplierName(
+          name,
+          existingSuppliers
+        );
+        const createdAt = yield* nowIso;
+        yield* withD1Client(
+          getDb,
+          (sql) => sql`
+            INSERT OR IGNORE INTO suppliers (name, created_at)
+            VALUES (${normalized}, ${createdAt})
+          `
+        );
+        const suppliers = yield* loadSuppliers;
+        return { name: normalized, suppliers };
       }),
 
     recordPurchase: (materialId, input) =>

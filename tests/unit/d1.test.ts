@@ -706,6 +706,46 @@ describe("Clasp D1 persistence and end-to-end HTTP workflows via Miniflare", () 
       );
       expect(removedFetchRes.status).toBe(404);
 
+      const addSupplierRes = await handler.handler(
+        new Request(`${ORIGIN}/api/suppliers`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({ name: "Taller Central Bijou" }),
+        })
+      );
+      expect(addSupplierRes.status).toBe(201);
+      const addSupplierBody = (await addSupplierRes.json()) as {
+        readonly name: string;
+        readonly suppliers: ReadonlyArray<string>;
+      };
+      expect(addSupplierBody.name).toBe("Taller Central Bijou");
+      expect(addSupplierBody.suppliers).toContain("Taller Central Bijou");
+
+      const blockedDeleteRes = await handler.handler(
+        new Request(`${ORIGIN}/api/materials/${pearl.id}`, {
+          method: "DELETE",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(blockedDeleteRes.status).toBe(400);
+
+      const deleteUnusedRes = await handler.handler(
+        new Request(`${ORIGIN}/api/materials/${duplicatedMat.id}`, {
+          method: "DELETE",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(deleteUnusedRes.status).toBe(200);
+      const deleteUnusedBody = (await deleteUnusedRes.json()) as {
+        readonly deletedId: string;
+      };
+      expect(deleteUnusedBody.deletedId).toBe(duplicatedMat.id);
+
+      const deletedPhotoFetch = await handler.handler(
+        new Request(`${ORIGIN}${duplicatedMat.photoUrl}`)
+      );
+      expect(deletedPhotoFetch.status).toBe(404);
+
       const seedResult = await Effect.runPromise(runSyntheticSeed(d1));
       expect(seedResult.seeded).toBeFalsy();
     } finally {

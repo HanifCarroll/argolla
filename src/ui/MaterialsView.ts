@@ -3,6 +3,7 @@ import type { Html } from "@effect/ui/html";
 import { Option } from "effect";
 
 import {
+  CUSTOM_SUPPLIER_VALUE,
   MATERIAL_CATEGORIES,
   formatMoneyMicros,
   formatQtyWithUnit,
@@ -45,6 +46,91 @@ const MOVEMENT_LABELS: Record<StockMovementKind, string> = {
   adjustment: "Ajuste manual",
   build: "Usado en pieza",
   build_void: "Devuelto (Deshecho)",
+};
+
+const buildSupplierOptions = (
+  suppliers: ReadonlyArray<string>,
+  currentValue: string
+) => {
+  const trimmed = currentValue.trim();
+  const hasCurrent =
+    trimmed.length === 0 ||
+    trimmed === CUSTOM_SUPPLIER_VALUE ||
+    suppliers.some((s) => s === trimmed);
+  return [
+    { value: "", label: "Elegí un local..." },
+    ...(hasCurrent ? [] : [{ value: trimmed, label: trimmed }]),
+    ...suppliers.map((name) => ({ value: name, label: name })),
+    { value: CUSTOM_SUPPLIER_VALUE, label: "Otro (escribir nuevo)..." },
+  ];
+};
+
+const renderSupplierSelectField = (
+  h: Html.H<AppMessage>,
+  options: {
+    readonly suppliers: ReadonlyArray<string>;
+    readonly value: string;
+    readonly customValue: string;
+    readonly savingCustom: boolean;
+    readonly disabled: boolean;
+    readonly fieldBg: string;
+    readonly controlHeight: string;
+    readonly onSelectChange: (value: string) => AppMessage;
+    readonly onCustomInput: (value: string) => AppMessage;
+    readonly onAddCustom?: (() => AppMessage) | undefined;
+  }
+) => {
+  const supplierOptions = buildSupplierOptions(
+    options.suppliers,
+    options.value
+  );
+  return h.div.class("space-y-1.5 text-xs font-medium").children(
+    h.label.class("block space-y-1").children(
+      h.span.children("¿Dónde lo comprás?"),
+      h.select
+        .attr("aria-label", "¿Dónde lo comprás?")
+        .prop("value", options.value)
+        .on("change", ({ value }) => options.onSelectChange(value))
+        .class(
+          `${options.controlHeight} w-full rounded-xl border border-border ${options.fieldBg} px-3.5 text-base`
+        )
+        .children(...renderSelectOptions(h, supplierOptions, options.value))
+    ),
+    options.value === CUSTOM_SUPPLIER_VALUE
+      ? h.div.class("space-y-1 pt-0.5").children(
+          h.div.class("flex items-center gap-2").children(
+            Input(h, {
+              props: {
+                value: options.customValue,
+                disabled: options.disabled || options.savingCustom,
+              },
+              onUpdate: ({ value }) => options.onCustomInput(value),
+            })
+              .attr("aria-label", "Nombre del nuevo local")
+              .attr("placeholder", "Ej: Local de Once")
+              .class(
+                `${options.controlHeight} min-w-0 flex-1 rounded-xl border border-border ${options.fieldBg} px-3.5 text-base`
+              ),
+            options.onAddCustom
+              ? Button(h, {
+                  props: {
+                    disabled: options.disabled || options.savingCustom,
+                    focusableWhenDisabled: true,
+                  },
+                  onPress: options.onAddCustom(),
+                })
+                  .class(
+                    `${options.controlHeight} shrink-0 rounded-xl bg-accent px-4 text-sm font-semibold hover:opacity-90`
+                  )
+                  .children(options.savingCustom ? "Guardando..." : "Agregar")
+              : null
+          ),
+          h.p
+            .class("text-xs font-normal text-muted-foreground")
+            .children("Queda guardado en la lista para futuros insumos.")
+        )
+      : null
+  );
 };
 
 const renderMaterialPhotoField = (
@@ -276,21 +362,23 @@ const renderMaterialCreateForm = (
             )
           )
       ),
-      h.label.class("block space-y-1 text-xs font-medium").children(
-        h.span.children("¿Dónde lo comprás?"),
-        Input(h, {
-          props: { value: f.supplierName, disabled: model.busy },
-          onUpdate: ({ value }) =>
-            AppMessage.UpdatedNewMaterialField({
-              field: "supplierName",
-              value,
-            }),
-        })
-          .attr("placeholder", "Ej: Local de Once")
-          .class(
-            `min-h-11 w-full rounded-xl border border-border ${fieldBg} px-3.5 text-base`
-          )
-      ),
+      renderSupplierSelectField(h, {
+        suppliers: model.workspace.suppliers,
+        value: f.supplierName,
+        customValue: f.customSupplierName,
+        savingCustom: f.savingCustomSupplier,
+        disabled: model.busy,
+        fieldBg,
+        controlHeight: "min-h-11",
+        onSelectChange: (value) =>
+          AppMessage.UpdatedNewMaterialField({ field: "supplierName", value }),
+        onCustomInput: (value) =>
+          AppMessage.UpdatedNewMaterialField({
+            field: "customSupplierName",
+            value,
+          }),
+        onAddCustom: () => AppMessage.SubmittedNewSupplier(),
+      }),
       h.label.class("block space-y-1 text-xs font-medium").children(
         h.span.children("Código del local (opcional)"),
         Input(h, {
@@ -350,6 +438,7 @@ const renderMaterialCreateForm = (
             .attr("type", "number")
             .attr("step", "any")
             .attr("min", "0")
+            .attr("placeholder", "Ej: 10 (opcional)")
             .class(
               `min-h-11 w-full rounded-xl border border-border ${fieldBg} px-3.5 text-base tabular-nums`
             )
@@ -400,7 +489,7 @@ const renderMaterialCreateForm = (
         .children("Cancelar"),
       Button(h, {
         props: {
-          disabled: model.busy || f.preparingPhoto,
+          disabled: model.busy || f.preparingPhoto || f.savingCustomSupplier,
           focusableWhenDisabled: true,
         },
         onPress: AppMessage.SubmittedNewMaterial(),
@@ -466,19 +555,25 @@ const renderMaterialEditPanel = (
               )
             )
         ),
-        h.label.class("block space-y-1 font-medium").children(
-          h.span.children("¿Dónde lo comprás?"),
-          Input(h, {
-            props: { value: f.supplierName, disabled: model.busy },
-            onUpdate: ({ value }) =>
-              AppMessage.UpdatedEditMaterialField({
-                field: "supplierName",
-                value,
-              }),
-          }).class(
-            "min-h-10 w-full rounded-xl border border-border bg-surface px-3 text-base"
-          )
-        ),
+        renderSupplierSelectField(h, {
+          suppliers: model.workspace.suppliers,
+          value: f.supplierName,
+          customValue: f.customSupplierName,
+          savingCustom: false,
+          disabled: model.busy,
+          fieldBg: "bg-surface",
+          controlHeight: "min-h-10",
+          onSelectChange: (value) =>
+            AppMessage.UpdatedEditMaterialField({
+              field: "supplierName",
+              value,
+            }),
+          onCustomInput: (value) =>
+            AppMessage.UpdatedEditMaterialField({
+              field: "customSupplierName",
+              value,
+            }),
+        }),
         h.label.class("block space-y-1 font-medium").children(
           h.span.children("Código del local (opcional)"),
           Input(h, {
@@ -830,6 +925,7 @@ const renderMaterialCard = (
   const isEditing = model.materialEditForm.materialId === m.id;
   const isDuplicating =
     model.materialForm.open && model.materialForm.anchorMaterialId === m.id;
+  const isConfirmingDelete = model.confirmDeleteMaterialId === m.id;
   const isHistoryOpen = model.expandedHistoryMaterialId === m.id;
   const unitLabel = formatUnitShort(m.unit);
 
@@ -964,8 +1060,51 @@ const renderMaterialCard = (
           .class(
             "min-h-10 rounded-xl border border-border px-3.5 py-2 text-xs font-semibold hover:bg-muted"
           )
-          .children(isHistoryOpen ? "Ocultar historial" : "Historial")
+          .children(isHistoryOpen ? "Ocultar historial" : "Historial"),
+
+        Button(h, {
+          props: { disabled: model.busy },
+          onPress: AppMessage.RequestedConfirmDeleteMaterial({
+            materialId: m.id,
+          }),
+        })
+          .class(
+            "min-h-10 rounded-xl border border-danger/35 px-3.5 py-2 text-xs font-semibold text-danger hover:bg-danger/10"
+          )
+          .children("Eliminar")
       ),
+
+      isConfirmingDelete
+        ? h.div
+            .class(
+              "flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/40 bg-danger/10 px-3.5 py-3 text-xs"
+            )
+            .children(
+              h.p
+                .class("font-medium text-danger")
+                .children(`¿Seguro que querés eliminar «${m.name}»?`),
+              h.div.class("flex items-center gap-2").children(
+                Button(h, {
+                  props: { disabled: model.busy },
+                  onPress: AppMessage.CancelledDeleteMaterial(),
+                })
+                  .class(
+                    "min-h-9 rounded-lg border border-border bg-surface px-3 font-semibold text-foreground hover:bg-muted"
+                  )
+                  .children("Cancelar"),
+                Button(h, {
+                  props: { disabled: model.busy },
+                  onPress: AppMessage.ConfirmedDeleteMaterial({
+                    materialId: m.id,
+                  }),
+                })
+                  .class(
+                    "min-h-9 rounded-lg bg-danger px-3.5 font-semibold text-white hover:opacity-95"
+                  )
+                  .children("Sí, eliminar")
+              )
+            )
+        : null,
 
       isPurchasing ? renderPurchasePanel(h, unitLabel, model) : null,
       isAdjusting ? renderAdjustmentPanel(h, unitLabel, model) : null,

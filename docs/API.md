@@ -8,7 +8,7 @@ Quantities on the wire use integer `qtyMillis` (`1000 = 1.000` unit) and costs u
 
 - `GET /api/health` → `200 { ok, runtime, dbOk, visionProvider, authConfigured }`
 - `GET /api/me` → `200 { email, displayName, expiresAt } | null`
-- `GET /api/workspace` → `200 { user, materials, designs, forecasts, lowStockMaterials, recentBuilds, benchmarkSummary, benchmarks }`
+- `GET /api/workspace` → `200 { user, materials, designs, customDesignTypes, suppliers, forecasts, lowStockMaterials, recentBuilds, benchmarkSummary, benchmarks }`
 - `GET /auth/google` → `302` redirect to Google OAuth consent with PKCE `S256` + `HttpOnly` `clasp_oauth_tx` cookie
 - `GET /auth/google/callback` → verifies `state` + PKCE, checks `email_verified && ALLOWED_EMAILS`, creates D1 session, sets 1-year `argolla_session` cookie, redirects `302` to `/`
 - `POST /auth/logout` → deletes D1 session, clears `argolla_session` cookie, redirects `302` to `/login` (or `200 { ok: true }` for JSON `Accept`)
@@ -20,6 +20,8 @@ Quantities on the wire use integer `qtyMillis` (`1000 = 1.000` unit) and costs u
   - Payload: `{ name, category, supplierName, supplierCode?, unit ("pcs" | "strand" | "cm" | "g"), stockQtyMillis, lowStockThresholdMillis?, currentUnitCostMicros, currency?, notes?, photo?, copyPhotoFromMaterialId? }`
 - `PATCH /api/materials/:id` → `200 Material`
   - Payload: `{ name?, category?, supplierName?, supplierCode?, unit?, lowStockThresholdMillis?, currentUnitCostMicros?, notes?, photo? (upload or null to remove), archived? }`
+- `DELETE /api/materials/:id` → `200 { deletedId, name }` (rejects with `400` if referenced by an active Design Recipe)
+- `POST /api/suppliers` → `201 { name, suppliers }`
 - `GET /api/material-photos/:photoId` → `200` auth-gated image binary (`image/jpeg`, `image/png`, or `image/webp`)
 - `POST /api/materials/:id/purchases` → `201 { material, priceHistoryEntry, movement }`
   - Payload: `{ quantityMillis, totalCostMicros, supplierName?, notes? }`

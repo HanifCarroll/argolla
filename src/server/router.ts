@@ -136,6 +136,7 @@ const SystemHandlers = HttpApiBuilder.group(AppApi, "system", (handlers) =>
           materials,
           designs,
           customDesignTypes,
+          suppliers,
           forecast,
           benchmarks,
         ] = yield* Effect.all([
@@ -143,6 +144,7 @@ const SystemHandlers = HttpApiBuilder.group(AppApi, "system", (handlers) =>
           db.listMaterials(),
           db.listDesigns,
           db.listDesignTypes,
+          db.listSuppliers,
           db.getForecastSnapshot,
           db.listVisionBenchmarks,
         ]);
@@ -152,6 +154,7 @@ const SystemHandlers = HttpApiBuilder.group(AppApi, "system", (handlers) =>
           materials: [...materials],
           designs: [...designs],
           customDesignTypes: [...customDesignTypes],
+          suppliers: [...suppliers],
           forecasts: [...forecast.forecasts],
           lowStockMaterials: [...forecast.lowStockMaterials],
           recentBuilds: [...forecast.recentBuilds],
@@ -201,6 +204,22 @@ const MaterialsHandlers = HttpApiBuilder.group(
         Effect.gen(function* () {
           const db = yield* Db;
           return yield* db.updateMaterial(params.id, payload);
+        })
+      )
+      .handle("remove", ({ params }) =>
+        Effect.gen(function* () {
+          const db = yield* Db;
+          return yield* db.deleteMaterial(params.id);
+        })
+      )
+      .handle("createSupplier", ({ payload }) =>
+        Effect.gen(function* () {
+          const db = yield* Db;
+          const result = yield* db.addSupplier(payload.name);
+          return {
+            name: result.name,
+            suppliers: [...result.suppliers],
+          };
         })
       )
       .handle("purchase", ({ params, payload }) =>

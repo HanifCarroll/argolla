@@ -23,20 +23,28 @@ export const ClaspClientServerLayer: Layer.Layer<
 
     return {
       loadWorkspace: Effect.gen(function* () {
-        const [materials, designs, customDesignTypes, forecast, benchmarks] =
-          yield* Effect.all([
-            db.listMaterials(),
-            db.listDesigns,
-            db.listDesignTypes,
-            db.getForecastSnapshot,
-            db.listVisionBenchmarks,
-          ]).pipe(Effect.mapError(toActionError));
+        const [
+          materials,
+          designs,
+          customDesignTypes,
+          suppliers,
+          forecast,
+          benchmarks,
+        ] = yield* Effect.all([
+          db.listMaterials(),
+          db.listDesigns,
+          db.listDesignTypes,
+          db.listSuppliers,
+          db.getForecastSnapshot,
+          db.listVisionBenchmarks,
+        ]).pipe(Effect.mapError(toActionError));
 
         const snapshot: WorkspaceSnapshot = {
           user: null,
           materials: [...materials],
           designs: [...designs],
           customDesignTypes: [...customDesignTypes],
+          suppliers: [...suppliers],
           forecasts: [...forecast.forecasts],
           lowStockMaterials: [...forecast.lowStockMaterials],
           recentBuilds: [...forecast.recentBuilds],
@@ -90,6 +98,22 @@ export const ClaspClientServerLayer: Layer.Layer<
                 })
             )
           ),
+
+      deleteMaterial: (materialId) =>
+        db.deleteMaterial(materialId).pipe(
+          Effect.mapError(
+            (failure) =>
+              new ClaspActionError({
+                message:
+                  failure._tag === "NotFoundError"
+                    ? `${failure.entity} not found`
+                    : failure.message,
+              })
+          )
+        ),
+
+      addSupplier: (name) =>
+        db.addSupplier(name).pipe(Effect.mapError(toActionError)),
 
       recordPurchase: (payload) =>
         db

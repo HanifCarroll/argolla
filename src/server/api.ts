@@ -104,6 +104,20 @@ export const MaterialHistoryResponseSchema = Schema.Struct({
   movements: Schema.Array(StockMovementSchema),
 });
 
+export const DeleteMaterialResponseSchema = Schema.Struct({
+  deletedId: Schema.String,
+  name: Schema.String,
+});
+
+export const CreateSupplierPayloadSchema = Schema.Struct({
+  name: Schema.String,
+});
+
+export const CreateSupplierResponseSchema = Schema.Struct({
+  name: Schema.String,
+  suppliers: Schema.Array(Schema.String),
+});
+
 export const DesignsListResponseSchema = Schema.Struct({
   designs: Schema.Array(DesignWithRecipeSchema),
 });
@@ -263,6 +277,27 @@ export class AppApi extends HttpApi.make("clasp")
           error: [
             ValidationError.pipe(HttpApiSchema.status(400)),
             NotFoundError.pipe(HttpApiSchema.status(404)),
+            ...DB_ERRORS,
+          ],
+        })
+      )
+      .add(
+        HttpApiEndpoint.delete("remove", "/api/materials/:id", {
+          params: { id: Schema.String },
+          success: DeleteMaterialResponseSchema,
+          error: [
+            ValidationError.pipe(HttpApiSchema.status(400)),
+            NotFoundError.pipe(HttpApiSchema.status(404)),
+            ...DB_ERRORS,
+          ],
+        })
+      )
+      .add(
+        HttpApiEndpoint.post("createSupplier", "/api/suppliers", {
+          payload: CreateSupplierPayloadSchema,
+          success: CreateSupplierResponseSchema.pipe(HttpApiSchema.status(201)),
+          error: [
+            ValidationError.pipe(HttpApiSchema.status(400)),
             ...DB_ERRORS,
           ],
         })

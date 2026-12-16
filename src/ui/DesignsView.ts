@@ -801,6 +801,8 @@ const renderDesignCard = (
                     )
                 : h.div.class("flex flex-wrap items-center gap-2").children(
                     h.select
+                      .attr("aria-label", "Insumo para agregar")
+                      .prop("value", model.recipeEditor.addMaterialId)
                       .on("change", ({ value }) =>
                         AppMessage.UpdatedRecipeAddField({
                           field: "addMaterialId",
@@ -813,10 +815,13 @@ const renderDesignCard = (
                       .children(
                         ...renderSelectOptions(
                           h,
-                          allMaterials.map((m) => ({
-                            value: m.id,
-                            label: `${m.name} (${formatUnitShort(m.unit)})`,
-                          })),
+                          [
+                            { value: "", label: "Elegí un insumo..." },
+                            ...allMaterials.map((m) => ({
+                              value: m.id,
+                              label: `${m.name} (${formatUnitShort(m.unit)})`,
+                            })),
+                          ],
                           model.recipeEditor.addMaterialId
                         )
                       ),
@@ -831,10 +836,13 @@ const renderDesignCard = (
                           value,
                         }),
                     })
+                      .attr("aria-label", "Cantidad de insumo")
                       .attr("type", "number")
                       .attr("step", "any")
+                      .attr("min", "0")
+                      .attr("placeholder", "Cant.")
                       .class(
-                        "min-h-10 w-20 rounded-xl border border-border bg-surface px-2 text-center text-base tabular-nums"
+                        "min-h-10 w-24 rounded-xl border border-border bg-surface px-2 text-center text-base tabular-nums"
                       ),
                     Button(h, {
                       props: { disabled: model.busy },

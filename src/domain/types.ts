@@ -63,6 +63,7 @@ export const BUILT_IN_DESIGN_CATEGORY_LABELS: Readonly<Record<string, string>> =
   };
 
 export const CUSTOM_DESIGN_CATEGORY_VALUE = "__custom__";
+export const CUSTOM_SUPPLIER_VALUE = "__custom__";
 
 export const formatDesignCategoryLabel = (category: string): string =>
   BUILT_IN_DESIGN_CATEGORY_LABELS[category] ?? category;

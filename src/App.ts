@@ -5,6 +5,7 @@ import { Option, Schema, Stream } from "effect";
 
 import {
   CUSTOM_DESIGN_CATEGORY_VALUE,
+  CUSTOM_SUPPLIER_VALUE,
   MATERIAL_CATEGORIES,
   MATERIAL_UNITS,
   MAX_DESIGN_PHOTOS,
@@ -16,10 +17,12 @@ import { AppRoute } from "./routes.ts";
 import {
   AddDesignPhotosCommand,
   AddDesignTypeCommand,
+  AddSupplierCommand,
   ComputeBatchPlanCommand,
   CreateDesignCommand,
   CreateMaterialCommand,
   DeleteDesignPhotoCommand,
+  DeleteMaterialCommand,
   EMPTY_WORKSPACE,
   EstimateVisionCommand,
   LoadMaterialHistoryCommand,
@@ -35,6 +38,7 @@ import {
   UpdateMaterialCommand,
   VoidBuildCommand,
   type AddDesignTypeCommandResult,
+  type AddSupplierCommandResult,
   type BatchPlanCommandResult,
   type MaterialHistoryCommandResult,
   type PreparedPhotoResult,
@@ -153,6 +157,30 @@ const mapAddDesignType = (res: AddDesignTypeCommandResult): AppMessage =>
         customDesignTypes: [],
         message: res.message,
       });
+
+const mapAddSupplier = (res: AddSupplierCommandResult): AppMessage =>
+  res.ok
+    ? AppMessage.CompletedAddSupplier({
+        ok: true,
+        name: res.name,
+        suppliers: [...res.suppliers],
+        message: res.message,
+      })
+    : AppMessage.CompletedAddSupplier({
+        ok: false,
+        name: "",
+        suppliers: [],
+        message: res.message,
+      });
+
+const matchCanonicalSupplier = (
+  raw: string,
+  suppliers: ReadonlyArray<string>
+): string => {
+  const lower = raw.trim().toLowerCase();
+  if (lower.length === 0) return "";
+  return suppliers.find((s) => s.toLowerCase() === lower) ?? raw.trim();
+};
 
 const rejectPhotoMessage = (reason: string): string => {
   if (reason === "invalid-type") {
@@ -312,6 +340,7 @@ export const App = Html.component({
       materialLowStockOnly: false,
       materialForm: EMPTY_MATERIAL_FORM,
       materialEditForm: EMPTY_MATERIAL_EDIT_FORM,
+      confirmDeleteMaterialId: null,
       purchaseForm: EMPTY_PURCHASE_FORM,
       adjustmentForm: EMPTY_ADJUSTMENT_FORM,
       expandedHistoryMaterialId: null,
@@ -461,6 +490,7 @@ export const App = Html.component({
         materialEditForm: isTopOpen
           ? $.model.materialEditForm
           : EMPTY_MATERIAL_EDIT_FORM,
+        confirmDeleteMaterialId: null,
       });
     },
 
@@ -477,6 +507,7 @@ export const App = Html.component({
       if (!found) return $.model;
       return $.evolve({
         materialEditForm: EMPTY_MATERIAL_EDIT_FORM,
+        confirmDeleteMaterialId: null,
         purchaseForm: EMPTY_PURCHASE_FORM,
         adjustmentForm: EMPTY_ADJUSTMENT_FORM,
         materialForm: {
@@ -484,7 +515,12 @@ export const App = Html.component({
           anchorMaterialId: found.id,
           name: `${found.name} (copia)`,
           category: found.category,
-          supplierName: found.supplierName,
+          supplierName: matchCanonicalSupplier(
+            found.supplierName,
+            $.model.workspace.suppliers
+          ),
+          customSupplierName: "",
+          savingCustomSupplier: false,
           supplierCode: found.supplierCode,
           unit: found.unit,
           stockQty: formatInputQty(found.stockQtyMillis),
@@ -513,7 +549,14 @@ export const App = Html.component({
       else if (field === "category")
         next = { ...prev, category: parseMaterialCategory(value) };
       else if (field === "supplierName")
-        next = { ...prev, supplierName: value };
+        next = {
+          ...prev,
+          supplierName: value,
+          customSupplierName:
+            value === CUSTOM_SUPPLIER_VALUE ? prev.customSupplierName : "",
+        };
+      else if (field === "customSupplierName")
+        next = { ...prev, customSupplierName: value };
       else if (field === "supplierCode")
         next = { ...prev, supplierCode: value };
       else if (field === "unit")
@@ -597,17 +640,89 @@ export const App = Html.component({
         },
       }),
 
+    SubmittedNewSupplier: ($) => {
+      const rawName = $.model.materialForm.customSupplierName.trim();
+      if (rawName.length === 0) {
+        return $.evolve({
+          statusBanner: failBanner("Escribí el nombre del nuevo local."),
+        });
+      }
+      return $.evolve({
+        materialForm: { ...$.model.materialForm, savingCustomSupplier: true },
+        statusBanner: Option.none(),
+      }).run(
+        AddSupplierCommand.make({ name: rawName }).pipe(
+          Command.map(mapAddSupplier)
+        )
+      );
+    },
+
+    CompletedAddSupplier: ($, { ok, name, suppliers, message }) => {
+      if (!ok) {
+        return $.evolve({
+          materialForm: {
+            ...$.model.materialForm,
+            savingCustomSupplier: false,
+          },
+          statusBanner: failBanner(message),
+        });
+      }
+      return $.evolve({
+        workspace: {
+          ...$.model.workspace,
+          suppliers: [...suppliers],
+        },
+        materialForm: {
+          ...$.model.materialForm,
+          supplierName: name,
+          customSupplierName: "",
+          savingCustomSupplier: false,
+        },
+        statusBanner: okBanner(message),
+      });
+    },
+
+    RequestedConfirmDeleteMaterial: ($, { materialId }) =>
+      $.evolve({
+        confirmDeleteMaterialId:
+          $.model.confirmDeleteMaterialId === materialId ? null : materialId,
+        purchaseForm: EMPTY_PURCHASE_FORM,
+        adjustmentForm: EMPTY_ADJUSTMENT_FORM,
+        materialEditForm: EMPTY_MATERIAL_EDIT_FORM,
+        materialForm:
+          $.model.materialForm.anchorMaterialId === null
+            ? $.model.materialForm
+            : EMPTY_MATERIAL_FORM,
+      }),
+
+    CancelledDeleteMaterial: ($) => $.evolve({ confirmDeleteMaterialId: null }),
+
+    ConfirmedDeleteMaterial: ($, { materialId }) =>
+      $.evolve({
+        busy: true,
+        confirmDeleteMaterialId: null,
+        statusBanner: Option.none(),
+      }).run(
+        DeleteMaterialCommand.make({ materialId }).pipe(
+          Command.map((res) => mapMutation(res))
+        )
+      ),
+
     SubmittedNewMaterial: ($) => {
       const f = $.model.materialForm;
-      if (f.preparingPhoto) {
+      if (f.preparingPhoto || f.savingCustomSupplier) {
         return $.evolve({
           statusBanner: failBanner("Esperá un segundo antes de guardar."),
         });
       }
-      if (f.name.trim().length === 0 || f.supplierName.trim().length === 0) {
+      const resolvedSupplier =
+        f.supplierName === CUSTOM_SUPPLIER_VALUE
+          ? f.customSupplierName.trim()
+          : f.supplierName.trim();
+      if (f.name.trim().length === 0 || resolvedSupplier.length === 0) {
         return $.evolve({
           statusBanner: failBanner(
-            "Escribí qué insumo es y en qué local lo comprás."
+            "Escribí qué insumo es y elegí o escribí en qué local lo comprás."
           ),
         });
       }
@@ -640,7 +755,7 @@ export const App = Html.component({
         CreateMaterialCommand.make({
           name: f.name.trim(),
           category: f.category,
-          supplierName: f.supplierName.trim(),
+          supplierName: resolvedSupplier,
           supplierCode: f.supplierCode.trim(),
           unit: f.unit,
           stockQtyMillis: stockOpt.value,
@@ -661,6 +776,7 @@ export const App = Html.component({
       );
       if (!found) return $.model;
       return $.evolve({
+        confirmDeleteMaterialId: null,
         purchaseForm: EMPTY_PURCHASE_FORM,
         adjustmentForm: EMPTY_ADJUSTMENT_FORM,
         materialForm:
@@ -671,7 +787,11 @@ export const App = Html.component({
           materialId: found.id,
           name: found.name,
           category: found.category,
-          supplierName: found.supplierName,
+          supplierName: matchCanonicalSupplier(
+            found.supplierName,
+            $.model.workspace.suppliers
+          ),
+          customSupplierName: "",
           supplierCode: found.supplierCode,
           unit: found.unit,
           lowStockThreshold: formatInputQty(found.lowStockThresholdMillis),
@@ -695,7 +815,14 @@ export const App = Html.component({
       else if (field === "category")
         next = { ...prev, category: parseMaterialCategory(value) };
       else if (field === "supplierName")
-        next = { ...prev, supplierName: value };
+        next = {
+          ...prev,
+          supplierName: value,
+          customSupplierName:
+            value === CUSTOM_SUPPLIER_VALUE ? prev.customSupplierName : "",
+        };
+      else if (field === "customSupplierName")
+        next = { ...prev, customSupplierName: value };
       else if (field === "supplierCode")
         next = { ...prev, supplierCode: value };
       else if (field === "unit")
@@ -785,10 +912,14 @@ export const App = Html.component({
           statusBanner: failBanner("Esperá un segundo antes de guardar."),
         });
       }
-      if (f.name.trim().length === 0 || f.supplierName.trim().length === 0) {
+      const resolvedSupplier =
+        f.supplierName === CUSTOM_SUPPLIER_VALUE
+          ? f.customSupplierName.trim()
+          : f.supplierName.trim();
+      if (f.name.trim().length === 0 || resolvedSupplier.length === 0) {
         return $.evolve({
           statusBanner: failBanner(
-            "Escribí qué insumo es y en qué local lo comprás."
+            "Escribí qué insumo es y elegí o escribí en qué local lo comprás."
           ),
         });
       }
@@ -821,7 +952,7 @@ export const App = Html.component({
           materialId: f.materialId,
           name: f.name.trim(),
           category: f.category,
-          supplierName: f.supplierName.trim(),
+          supplierName: resolvedSupplier,
           supplierCode: f.supplierCode.trim(),
           unit: f.unit,
           lowStockThresholdMillis: thresholdOpt.value,
@@ -837,6 +968,7 @@ export const App = Html.component({
 
     OpenedPurchaseForm: ($, { materialId, supplierName }) =>
       $.evolve({
+        confirmDeleteMaterialId: null,
         purchaseForm: {
           ...EMPTY_PURCHASE_FORM,
           materialId,
@@ -888,6 +1020,7 @@ export const App = Html.component({
 
     OpenedAdjustmentForm: ($, { materialId }) =>
       $.evolve({
+        confirmDeleteMaterialId: null,
         adjustmentForm: { ...EMPTY_ADJUSTMENT_FORM, materialId },
         purchaseForm: EMPTY_PURCHASE_FORM,
         materialEditForm: EMPTY_MATERIAL_EDIT_FORM,
@@ -1333,7 +1466,6 @@ export const App = Html.component({
       const found = $.model.workspace.designs.find(
         (d) => d.design.id === designId
       );
-      const firstMaterialId = $.model.workspace.materials[0]?.id ?? "";
       return $.evolve({
         designEditForm: EMPTY_DESIGN_EDIT_FORM,
         recipeEditor: {
@@ -1345,8 +1477,8 @@ export const App = Html.component({
                 notes: l.notes,
               }))
             : [],
-          addMaterialId: firstMaterialId,
-          addQty: "1",
+          addMaterialId: "",
+          addQty: "",
         },
       });
     },
@@ -1363,9 +1495,12 @@ export const App = Html.component({
 
     AddedRecipeDraftLine: ($) => {
       const ed = $.model.recipeEditor;
-      const matId =
-        ed.addMaterialId || $.model.workspace.materials[0]?.id || "";
-      if (!matId) return $.model;
+      const matId = ed.addMaterialId.trim();
+      if (matId.length === 0) {
+        return $.evolve({
+          statusBanner: failBanner("Elegí un insumo de la lista."),
+        });
+      }
       const qtyOpt = parsePositiveDecimal(ed.addQty);
       if (Option.isNone(qtyOpt)) {
         return $.evolve({
@@ -1380,11 +1515,14 @@ export const App = Html.component({
         });
       }
       return $.evolve({
+        statusBanner: Option.none(),
         recipeEditor: {
           ...ed,
+          addMaterialId: "",
+          addQty: "",
           lines: [
             ...ed.lines,
-            { materialId: matId, qty: ed.addQty, notes: "" },
+            { materialId: matId, qty: ed.addQty.trim(), notes: "" },
           ],
         },
       });
@@ -1687,6 +1825,7 @@ export const App = Html.component({
         materialEditForm: ok
           ? EMPTY_MATERIAL_EDIT_FORM
           : $.model.materialEditForm,
+        confirmDeleteMaterialId: ok ? null : $.model.confirmDeleteMaterialId,
         purchaseForm: ok ? EMPTY_PURCHASE_FORM : $.model.purchaseForm,
         adjustmentForm: ok ? EMPTY_ADJUSTMENT_FORM : $.model.adjustmentForm,
         designForm: ok ? EMPTY_DESIGN_FORM : $.model.designForm,
