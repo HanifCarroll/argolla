@@ -10,8 +10,10 @@ import {
   StockMovementSchema,
   VisionEstimateResultSchema,
   VisionProviderSchema,
+  formatUnitShort,
   toCostMicros,
   toQtyMillis,
+  type Material,
 } from "../domain/types.ts";
 import { AppRoute } from "../routes.ts";
 import {
@@ -115,6 +117,8 @@ export const RecipeEditorStateSchema = Schema.Struct({
   designId: Schema.NullOr(Schema.String),
   lines: Schema.Array(RecipeDraftLineSchema),
   addMaterialId: Schema.String,
+  addMaterialQuery: Schema.String,
+  addMaterialOpen: Schema.Boolean,
   addQty: Schema.String,
 });
 export type RecipeEditorState = typeof RecipeEditorStateSchema.Type;
@@ -319,6 +323,12 @@ export const AppMessage = UiSchema.TaggedEnum({
   OpenedRecipeEditor: { designId: Schema.String },
   ClosedRecipeEditor: {},
   UpdatedRecipeAddField: { field: Schema.String, value: Schema.String },
+  ToggledRecipeMaterialPicker: { open: Schema.Boolean },
+  PickedRecipeMaterial: { materialId: Schema.Option(Schema.String) },
+  UpdatedRecipeMaterialQuery: {
+    query: Schema.String,
+    clearSelection: Schema.Boolean,
+  },
   AddedRecipeDraftLine: {},
   UpdatedRecipeLineQty: { materialId: Schema.String, value: Schema.String },
   RemovedRecipeDraftLine: { materialId: Schema.String },
@@ -439,6 +449,8 @@ export const EMPTY_RECIPE_EDITOR: RecipeEditorState = {
   designId: null,
   lines: [],
   addMaterialId: "",
+  addMaterialQuery: "",
+  addMaterialOpen: false,
   addQty: "",
 };
 
@@ -539,4 +551,31 @@ export const computeDraftRecipeCostMicros = (
     }
   }
   return total;
+};
+
+export const normalizeSearchText = (value: string): string =>
+  value
+    .normalize("NFD")
+    .replaceAll(/\p{Diacritic}/gu, "")
+    .trim()
+    .toLowerCase();
+
+export const formatMaterialOptionLabel = (
+  material: Pick<Material, "name" | "unit">
+): string => `${material.name} (${formatUnitShort(material.unit)})`;
+
+export const filterRecipeMaterials = (
+  materials: ReadonlyArray<Material>,
+  query: string
+): ReadonlyArray<Material> => {
+  const normalized = normalizeSearchText(query);
+  if (normalized.length === 0) return materials;
+  const tokens = normalized.split(/\s+/u).filter((token) => token.length > 0);
+  if (tokens.length === 0) return materials;
+  return materials.filter((m) => {
+    const haystack = normalizeSearchText(
+      `${m.name} ${m.supplierName} ${m.supplierCode} ${formatUnitShort(m.unit)} ${m.notes}`
+    );
+    return tokens.every((token) => haystack.includes(token));
+  });
 };

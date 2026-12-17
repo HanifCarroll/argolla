@@ -16,7 +16,10 @@ import {
   ClaspClient,
   ClaspCommandsLayer,
 } from "../../src/services/ClaspClient.ts";
-import { computeMaterialUnitCostMicros } from "../../src/ui/model.ts";
+import {
+  computeMaterialUnitCostMicros,
+  filterRecipeMaterials,
+} from "../../src/ui/model.ts";
 
 const pearl = {
   id: "mat-pearl",
@@ -708,6 +711,135 @@ describe("Argolla UI and PWA runtime", () => {
             TestHost.layer(),
             TestClock.layer(),
             makeTestCommands()
+          )
+        )
+      )
+    );
+  });
+
+  it("filters recipe materials accent-insensitively and supports inline combobox picking", async () => {
+    const jumpRing = {
+      id: "mat-ring",
+      name: "Argolla dorada 6 mm",
+      category: "finding" as const,
+      supplierName: "Libertad Fornituras",
+      supplierCode: "ARG-06",
+      unit: "pcs" as const,
+      stockQtyMillis: toQtyMillis(120),
+      lowStockThresholdMillis: toQtyMillis(30),
+      currentUnitCostMicros: toCostMicros(45),
+      currency: "ARS",
+      notes: "Acero quirúrgico baño oro.",
+      photoUrl: null,
+      createdAt: "2026-12-13T00:00:00.000Z",
+      updatedAt: "2026-12-13T00:00:00.000Z",
+      archivedAt: null,
+    };
+
+    expect(
+      filterRecipeMaterials([pearl, jumpRing], "perla rio").map((m) => m.id)
+    ).toEqual(["mat-pearl"]);
+    expect(
+      filterRecipeMaterials([pearl, jumpRing], "arg-06").map((m) => m.id)
+    ).toEqual(["mat-ring"]);
+    expect(
+      filterRecipeMaterials([pearl, jumpRing], "libertad oro").map((m) => m.id)
+    ).toEqual(["mat-ring"]);
+    expect(filterRecipeMaterials([pearl, jumpRing], "zzzz")).toEqual([]);
+
+    const twoMaterialCommands = ClaspCommandsLayer.pipe(
+      Layer.provide(
+        ClaspClient.testLayer({
+          suppliers: ["Once Perlas", "Libertad Fornituras"],
+          materials: [pearl, jumpRing],
+          forecasts: [sampleForecast],
+          designs: [
+            {
+              design: {
+                id: "des-1",
+                name: "Collar Perla Clásico",
+                sku: "COL-PRL-01",
+                category: "necklace",
+                wholesalePriceMicros: toCostMicros(18_000),
+                retailPriceMicros: toCostMicros(28_000),
+                notes: "Se puede usar largo o con doble vuelta.",
+                createdAt: "2026-12-13T00:00:00.000Z",
+                updatedAt: "2026-12-13T00:00:00.000Z",
+                archivedAt: null,
+              },
+              recipe: [
+                {
+                  designId: "des-1",
+                  materialId: "mat-pearl",
+                  qtyPerUnitMillis: toQtyMillis(42),
+                  notes: "",
+                },
+              ],
+              photos: [],
+              unitCostMicros: toCostMicros(6300),
+              canBuild: 2,
+            },
+          ],
+        })
+      )
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Editar receta" })
+        );
+
+        const combobox = HtmlLocator.role("combobox", {
+          name: "Insumo para agregar",
+        });
+        yield* play.expect(combobox).toHaveValue("");
+
+        yield* play.type(combobox, "arg-06");
+        yield* play
+          .expect(HtmlLocator.role("option", { name: /Argolla dorada 6 mm/u }))
+          .toExist();
+        yield* play
+          .expect(HtmlLocator.role("option", { name: /Perla de río 6 mm/u }))
+          .toBeAbsent();
+
+        yield* play.click(
+          HtmlLocator.role("option", { name: /Argolla dorada 6 mm/u })
+        );
+        yield* play.expect(combobox).toHaveValue("Argolla dorada 6 mm (u.)");
+
+        yield* play.type(combobox, "zzzz");
+        yield* play
+          .expect(Locator.text("No encontramos insumos con ese texto."))
+          .toExist();
+        yield* play.click(HtmlLocator.role("button", { name: "+ Agregar" }));
+        yield* play
+          .expect(Locator.text("Elegí un insumo de la lista."))
+          .toExist();
+
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Limpiar insumo" })
+        );
+        yield* play.type(combobox, "argolla");
+        yield* play.click(
+          HtmlLocator.role("option", { name: /Argolla dorada 6 mm/u })
+        );
+        yield* play.type(
+          HtmlLocator.role("spinbutton", { name: "Cantidad de insumo" }),
+          "4"
+        );
+        yield* play.click(HtmlLocator.role("button", { name: "+ Agregar" }));
+        yield* play.expect(combobox).toHaveValue("");
+        yield* play.expect(Locator.text("Argolla dorada 6 mm (u.)")).toExist();
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/designs" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            twoMaterialCommands
           )
         )
       )

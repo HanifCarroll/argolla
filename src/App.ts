@@ -66,6 +66,7 @@ import {
   EMPTY_MATERIAL_FORM,
   EMPTY_PURCHASE_FORM,
   EMPTY_RECIPE_EDITOR,
+  formatMaterialOptionLabel,
   EMPTY_VISION_LAB,
   computeMaterialUnitCostMicros,
   formatInputMoney,
@@ -1478,6 +1479,8 @@ export const App = Html.component({
               }))
             : [],
           addMaterialId: "",
+          addMaterialQuery: "",
+          addMaterialOpen: false,
           addQty: "",
         },
       });
@@ -1488,9 +1491,60 @@ export const App = Html.component({
     UpdatedRecipeAddField: ($, { field, value }) => {
       const prev = $.model.recipeEditor;
       let next = prev;
-      if (field === "addMaterialId") next = { ...prev, addMaterialId: value };
-      else if (field === "addQty") next = { ...prev, addQty: value };
+      if (field === "addMaterialId") {
+        const selected = $.model.workspace.materials.find(
+          (m) => m.id === value
+        );
+        next = {
+          ...prev,
+          addMaterialId: value,
+          addMaterialQuery: selected ? formatMaterialOptionLabel(selected) : "",
+          addMaterialOpen: false,
+        };
+      } else if (field === "addQty") {
+        next = { ...prev, addQty: value };
+      }
       return $.evolve({ recipeEditor: next });
+    },
+
+    ToggledRecipeMaterialPicker: ($, { open }) =>
+      $.evolve({
+        recipeEditor: {
+          ...$.model.recipeEditor,
+          addMaterialOpen: open,
+        },
+      }),
+
+    PickedRecipeMaterial: ($, { materialId }) => {
+      const nextId = Option.getOrElse(materialId, () => "");
+      return $.evolve({
+        statusBanner: Option.isSome(materialId)
+          ? Option.none()
+          : $.model.statusBanner,
+        recipeEditor: {
+          ...$.model.recipeEditor,
+          addMaterialId: nextId,
+        },
+      });
+    },
+
+    UpdatedRecipeMaterialQuery: ($, { query, clearSelection }) => {
+      const prev = $.model.recipeEditor;
+      const selected =
+        prev.addMaterialId.length > 0
+          ? $.model.workspace.materials.find((m) => m.id === prev.addMaterialId)
+          : undefined;
+      const shouldClearId =
+        clearSelection &&
+        prev.addMaterialId.length > 0 &&
+        (!selected || formatMaterialOptionLabel(selected) !== query);
+      return $.evolve({
+        recipeEditor: {
+          ...prev,
+          addMaterialId: shouldClearId ? "" : prev.addMaterialId,
+          addMaterialQuery: query,
+        },
+      });
     },
 
     AddedRecipeDraftLine: ($) => {
@@ -1519,6 +1573,8 @@ export const App = Html.component({
         recipeEditor: {
           ...ed,
           addMaterialId: "",
+          addMaterialQuery: "",
+          addMaterialOpen: false,
           addQty: "",
           lines: [
             ...ed.lines,

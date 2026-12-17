@@ -1,5 +1,6 @@
-import { Button, FileDrop, Input } from "@effect/ui-kit";
+import { Button, Combobox, FileDrop, Input } from "@effect/ui-kit";
 import type { Html } from "@effect/ui/html";
+import { Function, Option } from "effect";
 
 import {
   CUSTOM_DESIGN_CATEGORY_VALUE,
@@ -8,15 +9,19 @@ import {
   computeLineCostMicros,
   formatDesignCategoryLabel,
   formatMoneyMicros,
+  formatQtyNumber,
   formatQtyWithUnit,
   formatUnitShort,
   type DesignWithRecipe,
   type Material,
 } from "../domain/types.ts";
 import { AppRoute } from "../routes.ts";
+import { makeChevronDownIcon, makeSearchIcon } from "./icons.ts";
 import {
   AppMessage,
   computeDraftRecipeCostMicros,
+  filterRecipeMaterials,
+  formatMaterialOptionLabel,
   type AppModel,
 } from "./model.ts";
 import { renderSelectOptions } from "./shared.ts";
@@ -799,60 +804,263 @@ const renderDesignCard = (
                         )
                         .children("Ir a Insumos →")
                     )
-                : h.div.class("flex flex-wrap items-center gap-2").children(
-                    h.select
-                      .attr("aria-label", "Insumo para agregar")
-                      .prop("value", model.recipeEditor.addMaterialId)
-                      .on("change", ({ value }) =>
-                        AppMessage.UpdatedRecipeAddField({
-                          field: "addMaterialId",
-                          value,
-                        })
-                      )
-                      .class(
-                        "min-h-10 min-w-44 flex-1 rounded-xl border border-border bg-surface px-3 text-base"
-                      )
+                : (() => {
+                    const recipeLineIds = new Set(
+                      model.recipeEditor.lines.map((line) => line.materialId)
+                    );
+                    const allItems = allMaterials.map((m) => ({
+                      value: m.id,
+                      label: formatMaterialOptionLabel(m),
+                    }));
+                    const filteredItems = filterRecipeMaterials(
+                      allMaterials,
+                      model.recipeEditor.addMaterialQuery
+                    ).map((m) => ({
+                      value: m.id,
+                      label: formatMaterialOptionLabel(m),
+                    }));
+                    return h.div
+                      .class("flex flex-wrap items-center gap-2")
                       .children(
-                        ...renderSelectOptions(
-                          h,
-                          [
-                            { value: "", label: "Elegí un insumo..." },
-                            ...allMaterials.map((m) => ({
-                              value: m.id,
-                              label: `${m.name} (${formatUnitShort(m.unit)})`,
-                            })),
-                          ],
-                          model.recipeEditor.addMaterialId
-                        )
-                      ),
-                    Input(h, {
-                      props: {
-                        value: model.recipeEditor.addQty,
-                        disabled: model.busy,
-                      },
-                      onUpdate: ({ value }) =>
-                        AppMessage.UpdatedRecipeAddField({
-                          field: "addQty",
-                          value,
+                        Combobox(h, {
+                          key: `recipe-material-picker-${entry.design.id}`,
+                          props: {
+                            open: model.recipeEditor.addMaterialOpen,
+                            value:
+                              model.recipeEditor.addMaterialId === ""
+                                ? null
+                                : model.recipeEditor.addMaterialId,
+                            inputValue: model.recipeEditor.addMaterialQuery,
+                            items: allItems,
+                            filteredItems,
+                            autoHighlight: true,
+                            openOnInputClick: true,
+                            disabled: model.busy,
+                            side: "bottom",
+                            align: "start",
+                            sideOffset: 6,
+                            collisionAvoidance: {
+                              side: "flip",
+                              align: "shift",
+                            },
+                            collisionPadding: 12,
+                            placeholder: "Buscá un insumo...",
+                            dismissLabel: "Cerrar lista de insumos",
+                          },
+                          onEmit: {
+                            RequestedOpen: () =>
+                              AppMessage.ToggledRecipeMaterialPicker({
+                                open: true,
+                              }),
+                            RequestedClose: () =>
+                              AppMessage.ToggledRecipeMaterialPicker({
+                                open: false,
+                              }),
+                            Picked: ({ value }) =>
+                              AppMessage.PickedRecipeMaterial({
+                                materialId:
+                                  typeof value === "string" && value.length > 0
+                                    ? Option.some(value)
+                                    : Option.none(),
+                              }),
+                            RequestedInputValue: ({ inputValue, reason }) =>
+                              AppMessage.UpdatedRecipeMaterialQuery({
+                                query: inputValue,
+                                clearSelection:
+                                  reason === "input-change" ||
+                                  reason === "input-clear" ||
+                                  reason === "clear-press",
+                              }),
+                            Highlighted: Function.constUndefined,
+                            Settled: Function.constUndefined,
+                          },
+                          view: (combobox) =>
+                            h.div.class("min-w-44 flex-1").children(
+                              combobox
+                                .inputGroup(
+                                  h.div.class(
+                                    "flex min-h-10 w-full items-center gap-1.5 rounded-xl border border-border bg-surface pl-2.5 pr-1 text-foreground transition-colors focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20 data-[popup-open]:border-primary"
+                                  )
+                                )
+                                .children(
+                                  makeSearchIcon(
+                                    h,
+                                    "h-4 w-4 shrink-0 text-muted-foreground"
+                                  ),
+                                  combobox.input(
+                                    h.input
+                                      .attr("aria-label", "Insumo para agregar")
+                                      .class(
+                                        "min-h-10 min-w-0 flex-1 bg-transparent py-1.5 text-base text-foreground placeholder:text-muted-foreground focus:outline-none"
+                                      )
+                                  ),
+                                  model.recipeEditor.addMaterialQuery.length >
+                                    0 ||
+                                    model.recipeEditor.addMaterialId.length > 0
+                                    ? combobox
+                                        .clear({
+                                          element: h.button
+                                            .attr(
+                                              "aria-label",
+                                              "Limpiar insumo"
+                                            )
+                                            .class(
+                                              "flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
+                                            ),
+                                          keepMounted: true,
+                                        })
+                                        ?.children("×")
+                                    : null,
+                                  combobox
+                                    .trigger(
+                                      h.button
+                                        .attr(
+                                          "aria-label",
+                                          "Abrir lista de insumos"
+                                        )
+                                        .class(
+                                          "flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
+                                        )
+                                    )
+                                    .children(
+                                      combobox
+                                        .icon(
+                                          h.span.class(
+                                            "inline-flex transition-transform data-[popup-open]:rotate-180"
+                                          )
+                                        )
+                                        .children(
+                                          makeChevronDownIcon(h, "h-4 w-4")
+                                        )
+                                    )
+                                ),
+                              combobox
+                                .positioner(
+                                  h.div.class(
+                                    "z-50 m-0 w-[min(calc(100vw-3rem),max(var(--anchor-width),22rem))] overflow-visible border-0 bg-transparent p-0"
+                                  )
+                                )
+                                .children(
+                                  combobox
+                                    .popup(
+                                      h.div.class(
+                                        "overflow-hidden rounded-xl border border-border bg-surface text-foreground shadow-lg"
+                                      )
+                                    )
+                                    .children(
+                                      combobox
+                                        .empty(
+                                          h.div.class(
+                                            "px-3 py-3 text-xs text-muted-foreground empty:hidden"
+                                          )
+                                        )
+                                        .children(
+                                          "No encontramos insumos con ese texto."
+                                        ),
+                                      combobox
+                                        .list(
+                                          h.div.class(
+                                            "max-h-[min(15rem,calc(var(--available-height,15rem)-0.5rem))] divide-y divide-border/60 overflow-y-auto overscroll-contain"
+                                          )
+                                        )
+                                        .children(
+                                          ...combobox.items.map(({ value }) => {
+                                            const mat =
+                                              materialsById.get(value);
+                                            if (!mat) return null;
+                                            const supplier =
+                                              mat.supplierName.trim();
+                                            const code =
+                                              mat.supplierCode.trim();
+                                            const metaLine = [
+                                              formatUnitShort(mat.unit),
+                                              supplier,
+                                              code.length > 0 ? `#${code}` : "",
+                                              `Stock: ${formatQtyNumber(mat.stockQtyMillis)}`,
+                                            ]
+                                              .filter((part) => part.length > 0)
+                                              .join(" · ");
+                                            const alreadyInRecipe =
+                                              recipeLineIds.has(mat.id);
+                                            return combobox
+                                              .item({
+                                                element: h.div.class(
+                                                  "flex cursor-pointer items-center justify-between gap-2 px-3 py-2.5 text-left transition-colors data-[highlighted]:bg-accent/70 data-[selected]:bg-accent/50"
+                                                ),
+                                                value,
+                                              })
+                                              .children(
+                                                h.div
+                                                  .class("min-w-0 flex-1")
+                                                  .children(
+                                                    h.p
+                                                      .class(
+                                                        "truncate text-sm font-medium text-foreground"
+                                                      )
+                                                      .children(mat.name),
+                                                    h.p
+                                                      .class(
+                                                        "truncate text-[11px] text-muted-foreground tabular-nums"
+                                                      )
+                                                      .children(metaLine)
+                                                  ),
+                                                h.div
+                                                  .class(
+                                                    "flex shrink-0 items-center gap-1.5"
+                                                  )
+                                                  .children(
+                                                    alreadyInRecipe
+                                                      ? h.span
+                                                          .class(
+                                                            "rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                                                          )
+                                                          .children("En receta")
+                                                      : null,
+                                                    combobox
+                                                      .itemIndicator({
+                                                        element: h.span.class(
+                                                          "text-xs font-semibold text-primary"
+                                                        ),
+                                                        value,
+                                                      })
+                                                      ?.children("✓")
+                                                  )
+                                              );
+                                          })
+                                        )
+                                    )
+                                )
+                            ),
                         }),
-                    })
-                      .attr("aria-label", "Cantidad de insumo")
-                      .attr("type", "number")
-                      .attr("step", "any")
-                      .attr("min", "0")
-                      .attr("placeholder", "Cant.")
-                      .class(
-                        "min-h-10 w-24 rounded-xl border border-border bg-surface px-2 text-center text-base tabular-nums"
-                      ),
-                    Button(h, {
-                      props: { disabled: model.busy },
-                      onPress: AppMessage.AddedRecipeDraftLine(),
-                    })
-                      .class(
-                        "min-h-10 rounded-xl border border-border bg-surface px-3.5 text-xs font-semibold hover:bg-muted"
-                      )
-                      .children("+ Agregar")
-                  ),
+                        Input(h, {
+                          props: {
+                            value: model.recipeEditor.addQty,
+                            disabled: model.busy,
+                          },
+                          onUpdate: ({ value }) =>
+                            AppMessage.UpdatedRecipeAddField({
+                              field: "addQty",
+                              value,
+                            }),
+                        })
+                          .attr("aria-label", "Cantidad de insumo")
+                          .attr("type", "number")
+                          .attr("step", "any")
+                          .attr("min", "0")
+                          .attr("placeholder", "Cant.")
+                          .class(
+                            "min-h-10 w-24 rounded-xl border border-border bg-surface px-2 text-center text-base tabular-nums"
+                          ),
+                        Button(h, {
+                          props: { disabled: model.busy },
+                          onPress: AppMessage.AddedRecipeDraftLine(),
+                        })
+                          .class(
+                            "min-h-10 rounded-xl border border-border bg-surface px-3.5 text-xs font-semibold hover:bg-muted"
+                          )
+                          .children("+ Agregar")
+                      );
+                  })(),
 
               h.div.class("flex justify-end").children(
                 Button(h, {

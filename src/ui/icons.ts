@@ -116,3 +116,30 @@ export const makeGoogleGIcon = <M>(h: Html.H<M>, className = "h-5 w-5") =>
           "M21.5 14.3c0-.6-.1-1.2-.2-1.7H12v3.9h5.4c-.3 1.4-1.1 2.4-2.1 3.1l3 2.5c1.8-1.7 3.2-4.2 3.2-7.8z"
         )
     );
+
+export const makeSearchIcon = <M>(h: Html.H<M>, className = "h-4 w-4") =>
+  h.svg
+    .attr("viewBox", "0 0 24 24")
+    .attr("fill", "none")
+    .attr("stroke", "currentColor")
+    .attr("stroke-width", "2")
+    .attr("stroke-linecap", "round")
+    .attr("stroke-linejoin", "round")
+    .attr("aria-hidden", "true")
+    .class(className)
+    .children(
+      h.circle.attr("cx", "11").attr("cy", "11").attr("r", "7"),
+      h.path.attr("d", "m20 20-3.5-3.5")
+    );
+
+export const makeChevronDownIcon = <M>(h: Html.H<M>, className = "h-4 w-4") =>
+  h.svg
+    .attr("viewBox", "0 0 24 24")
+    .attr("fill", "none")
+    .attr("stroke", "currentColor")
+    .attr("stroke-width", "2")
+    .attr("stroke-linecap", "round")
+    .attr("stroke-linejoin", "round")
+    .attr("aria-hidden", "true")
+    .class(className)
+    .children(h.path.attr("d", "m6 9 6 6 6-6"));

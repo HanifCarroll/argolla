@@ -47,6 +47,7 @@ See [GLOSSARY.md](./GLOSSARY.md): **Material**, **Design**, **Recipe**, **Build*
 ### FR-3: Designs & Once-Per-Design Recipes
 - A Design represents a finished accessory (`name`, `category`, optional `sku`, optional `retailPrice`, `notes`).
 - The maker builds a sample once and records its **Recipe** (e.g., `42 pcs` Pearl + `38 cm` Box Chain + `1 pcs` Argolla + `2 pcs` Jump Ring).
+- Adding a Material to a Recipe uses an inline searchable combobox that opens on tap and filters live (accent-insensitive) across Material name, supplier name, supplier code, unit, and notes.
 - Recipes reject duplicate Materials and zero/negative quantities.
 - Live Recipe editor previews the exact **Material Cost per Unit** and **Gross Margin** before saving.
 
