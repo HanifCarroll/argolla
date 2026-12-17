@@ -44,282 +44,413 @@ const buildTypeOptions = (customDesignTypes: ReadonlyArray<string>) => [
   },
 ];
 
-const renderNewDesignForm = (h: Html.H<AppMessage>, model: AppModel) => {
+const computeCopiedRecipeCostMicros = (
+  lines: ReadonlyArray<{
+    readonly materialId: string;
+    readonly qtyPerUnitMillis: number;
+  }>,
+  materialsById: ReadonlyMap<string, Material>
+): number => {
+  let total = 0;
+  for (const line of lines) {
+    const mat = materialsById.get(line.materialId);
+    if (mat) {
+      total += computeLineCostMicros(
+        line.qtyPerUnitMillis,
+        mat.currentUnitCostMicros
+      );
+    }
+  }
+  return total;
+};
+
+const renderDesignFormPhotosSection = (
+  h: Html.H<AppMessage>,
+  model: AppModel,
+  isInlineDuplicate: boolean
+) => {
+  const f = model.designForm;
+  const totalPhotoCount = f.copiedPhotos.length + f.photos.length;
+  const canAddMorePhotos = totalPhotoCount < MAX_DESIGN_PHOTOS;
+  let triggerLabel = "Agregar más fotos";
+  if (f.preparingPhotos) {
+    triggerLabel = "Preparando fotos...";
+  } else if (!canAddMorePhotos) {
+    triggerLabel = "Máximo de fotos alcanzado";
+  } else if (totalPhotoCount === 0) {
+    triggerLabel = "Sacar o elegir fotos";
+  }
+
+  return h.div.class("space-y-2.5").children(
+    h.div
+      .class("flex items-center justify-between text-xs font-medium")
+      .children(
+        h.span.children("Fotos (opcional)"),
+        h.span
+          .class("text-muted-foreground tabular-nums")
+          .children(`${totalPhotoCount}/${MAX_DESIGN_PHOTOS}`)
+      ),
+    FileDrop(h, {
+      key: isInlineDuplicate
+        ? `dup-design-photos-${f.anchorDesignId ?? "copy"}`
+        : "new-design-photos",
+      props: {
+        accept: ["image/*"],
+        multiple: true,
+        disabled: model.busy || f.preparingPhotos || !canAddMorePhotos,
+      },
+      onEmit: {
+        Picked: ({ files }) =>
+          files.length > 0
+            ? AppMessage.PickedDesignPhotos({ files: [...files] })
+            : undefined,
+        Rejected: ({ reason }) => AppMessage.RejectedDesignPhotos({ reason }),
+      },
+      view: (drop) =>
+        drop
+          .root(
+            h.div.class(
+              "flex flex-col items-center justify-center gap-1.5 rounded-2xl border-2 border-dashed border-border bg-muted/40 p-4 text-center"
+            )
+          )
+          .children(
+            drop
+              .trigger(
+                h.button.class(
+                  "min-h-11 rounded-xl bg-accent px-4 py-2 text-sm font-semibold hover:opacity-90 disabled:opacity-50"
+                )
+              )
+              .children(triggerLabel),
+            h.p
+              .class("text-xs text-muted-foreground")
+              .children(
+                `Podés elegir varias fotos juntas o ir agregando de a una (hasta ${MAX_DESIGN_PHOTOS}).`
+              )
+          ),
+    }),
+    totalPhotoCount > 0
+      ? h.div.class("grid grid-cols-3 gap-2.5 sm:grid-cols-4").children(
+          ...f.copiedPhotos.map((photo, index) =>
+            h.div
+              .key(`copied-${photo.id}`)
+              .class(
+                "relative aspect-square overflow-hidden rounded-xl border border-border bg-muted"
+              )
+              .children(
+                h.img
+                  .attr("src", photo.url)
+                  .attr("alt", `Foto copiada ${index + 1}`)
+                  .class("h-full w-full object-cover"),
+                Button(h, {
+                  props: {
+                    disabled: model.busy || f.preparingPhotos,
+                  },
+                  onPress: AppMessage.RemovedCopiedDesignPhoto({
+                    photoId: photo.id,
+                  }),
+                })
+                  .attr("aria-label", `Quitar foto copiada ${index + 1}`)
+                  .class(
+                    "absolute top-1.5 right-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-background/90 text-xs font-bold text-foreground shadow-sm hover:bg-background"
+                  )
+                  .children("×")
+              )
+          ),
+          ...f.photos.map((photo, index) =>
+            h.div
+              .key(photo.id)
+              .class(
+                "relative aspect-square overflow-hidden rounded-xl border border-border bg-muted"
+              )
+              .children(
+                h.img
+                  .attr("src", photo.dataUrl)
+                  .attr("alt", photo.fileName || `Foto ${index + 1}`)
+                  .class("h-full w-full object-cover"),
+                Button(h, {
+                  props: {
+                    disabled: model.busy || f.preparingPhotos,
+                  },
+                  onPress: AppMessage.RemovedDraftDesignPhoto({
+                    photoId: photo.id,
+                  }),
+                })
+                  .attr("aria-label", `Quitar foto ${index + 1}`)
+                  .class(
+                    "absolute top-1.5 right-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-background/90 text-xs font-bold text-foreground shadow-sm hover:bg-background"
+                  )
+                  .children("×")
+              )
+          )
+        )
+      : null
+  );
+};
+
+const renderCopiedRecipeToggle = (
+  h: Html.H<AppMessage>,
+  model: AppModel,
+  isInlineDuplicate: boolean,
+  materialsById: ReadonlyMap<string, Material>
+) => {
+  const f = model.designForm;
+  if (!isInlineDuplicate || f.copyRecipeLines.length === 0) return null;
+  const copiedRecipePreview = f.copyRecipeLines
+    .map((line) => materialsById.get(line.materialId)?.name ?? line.materialId)
+    .join(", ");
+  const unitWord = f.copyRecipeLines.length === 1 ? "insumo" : "insumos";
+  return h.label
+    .class(
+      "flex cursor-pointer items-start gap-2.5 rounded-xl border border-border bg-surface p-3 text-xs"
+    )
+    .children(
+      h.input
+        .attr("type", "checkbox")
+        .attr("aria-label", "Copiar receta del modelo")
+        .prop("checked", f.includeCopiedRecipe)
+        .prop("disabled", model.busy)
+        .on("change", () => AppMessage.ToggledCopyDesignRecipe())
+        .class("mt-0.5 h-4 w-4 accent-primary"),
+      h.div
+        .class("min-w-0 flex-1 space-y-0.5")
+        .children(
+          h.p
+            .class("font-semibold text-foreground")
+            .children(
+              `Copiar receta (${f.copyRecipeLines.length} ${unitWord})`
+            ),
+          h.p
+            .class("truncate text-[11px] text-muted-foreground")
+            .children(copiedRecipePreview)
+        )
+    );
+};
+
+const renderNewDesignForm = (
+  h: Html.H<AppMessage>,
+  model: AppModel,
+  isInlineDuplicate: boolean,
+  materialsById: ReadonlyMap<string, Material>
+) => {
   const f = model.designForm;
   if (!f.open) return null;
 
   const typeOptions = buildTypeOptions(model.workspace.customDesignTypes);
-  const canAddMorePhotos = f.photos.length < MAX_DESIGN_PHOTOS;
+  const fieldBg = isInlineDuplicate ? "bg-surface" : "bg-background";
+  const containerClass = isInlineDuplicate
+    ? "space-y-4 rounded-xl border border-border bg-muted/40 p-3.5"
+    : "space-y-4 rounded-2xl border border-border bg-surface p-4 shadow-xs sm:p-5";
+  const copiedRecipeCostMicros = f.includeCopiedRecipe
+    ? computeCopiedRecipeCostMicros(f.copyRecipeLines, materialsById)
+    : 0;
 
-  return h.section
-    .class(
-      "space-y-4 rounded-2xl border border-border bg-surface p-4 shadow-xs sm:p-5"
-    )
-    .children(
-      h.h2.class("text-base font-semibold").children("Nuevo modelo"),
-      h.div.class("grid gap-3.5 sm:grid-cols-2").children(
-        h.label
-          .class("block space-y-1 text-xs font-medium sm:col-span-2")
-          .children(
-            h.span.children("Nombre del modelo"),
-            Input(h, {
-              props: { value: f.name, disabled: model.busy },
-              onUpdate: ({ value }) =>
-                AppMessage.UpdatedNewDesignField({ field: "name", value }),
-            })
-              .attr("placeholder", "Ej: Collar Perla Clásico")
-              .class(
-                "min-h-11 w-full rounded-xl border border-border bg-background px-3.5 text-base"
-              )
-          ),
-        h.div.class("space-y-1.5 text-xs font-medium").children(
-          h.label.class("block space-y-1").children(
-            h.span.children("Tipo"),
-            h.select
-              .attr("aria-label", "Tipo")
-              .prop("value", f.category)
-              .on("change", ({ value }) =>
-                AppMessage.UpdatedNewDesignField({ field: "category", value })
-              )
-              .class(
-                "min-h-11 w-full rounded-xl border border-border bg-background px-3.5 text-base"
-              )
-              .children(...renderSelectOptions(h, typeOptions, f.category))
-          ),
-          f.category === CUSTOM_DESIGN_CATEGORY_VALUE
-            ? h.div.class("space-y-1 pt-0.5").children(
-                h.div.class("flex items-center gap-2").children(
-                  Input(h, {
-                    props: {
-                      value: f.customCategory,
-                      disabled: model.busy || f.savingCustomType,
-                    },
-                    onUpdate: ({ value }) =>
-                      AppMessage.UpdatedNewDesignField({
-                        field: "customCategory",
-                        value,
-                      }),
-                  })
-                    .attr("aria-label", "Nombre del nuevo tipo")
-                    .attr("placeholder", "Ej: Choker, Llavero, Strap")
-                    .class(
-                      "min-h-11 min-w-0 flex-1 rounded-xl border border-border bg-background px-3.5 text-base"
-                    ),
-                  Button(h, {
-                    props: {
-                      disabled: model.busy || f.savingCustomType,
-                      focusableWhenDisabled: true,
-                    },
-                    onPress: AppMessage.SubmittedNewDesignType(),
-                  })
-                    .class(
-                      "min-h-11 shrink-0 rounded-xl bg-accent px-4 text-sm font-semibold hover:opacity-90"
-                    )
-                    .children(f.savingCustomType ? "Guardando..." : "Agregar")
-                ),
-                h.p
-                  .class("text-xs font-normal text-muted-foreground")
-                  .children("Queda guardado en la lista para futuros modelos.")
-              )
-            : null
-        ),
-        h.label.class("block space-y-1 text-xs font-medium").children(
-          h.span.children("Tu código (opcional)"),
-          Input(h, {
-            props: { value: f.sku, disabled: model.busy },
-            onUpdate: ({ value }) =>
-              AppMessage.UpdatedNewDesignField({ field: "sku", value }),
-          })
-            .attr("placeholder", "Ej: COL-PRL-01")
-            .class(
-              "min-h-11 w-full rounded-xl border border-border bg-background px-3.5 text-base"
-            )
+  return h.section.class(containerClass).children(
+    h.div.children(
+      h.h2
+        .class(
+          isInlineDuplicate
+            ? "text-sm font-semibold"
+            : "text-base font-semibold"
         )
-      ),
-
-      h.div.class("space-y-2").children(
-        h.p.class("text-xs font-medium").children("Precios (en pesos $)"),
-        h.div.class("grid gap-3 sm:grid-cols-3").children(
-          h.div
-            .class(
-              "flex flex-col justify-center rounded-xl border border-border bg-muted/50 px-3.5 py-2.5"
-            )
+        .children(isInlineDuplicate ? "Duplicar modelo" : "Nuevo modelo"),
+      isInlineDuplicate
+        ? h.p
+            .class("text-xs text-muted-foreground")
             .children(
-              h.span
-                .class("text-xs font-medium text-muted-foreground")
-                .children("Costo (por insumos)"),
-              h.span
-                .class("text-base font-semibold tabular-nums")
-                .children(formatMoneyMicros(0)),
-              h.span
-                .class("text-[11px] text-muted-foreground")
-                .children("Se calcula solo al cargar los insumos.")
-            ),
-          h.label.class("block space-y-1 text-xs font-medium").children(
-            h.span.children("Venta a local ($, opcional)"),
-            Input(h, {
-              props: { value: f.wholesalePrice, disabled: model.busy },
-              onUpdate: ({ value }) =>
-                AppMessage.UpdatedNewDesignField({
-                  field: "wholesalePrice",
-                  value,
-                }),
-            })
-              .attr("type", "number")
-              .attr("step", "any")
-              .attr("min", "0")
-              .attr("placeholder", "Ej: 18000")
-              .class(
-                "min-h-11 w-full rounded-xl border border-border bg-background px-3.5 text-base tabular-nums"
-              )
-          ),
-          h.label.class("block space-y-1 text-xs font-medium").children(
-            h.span.children("Venta directa ($, opcional)"),
-            Input(h, {
-              props: { value: f.retailPrice, disabled: model.busy },
-              onUpdate: ({ value }) =>
-                AppMessage.UpdatedNewDesignField({
-                  field: "retailPrice",
-                  value,
-                }),
-            })
-              .attr("type", "number")
-              .attr("step", "any")
-              .attr("min", "0")
-              .attr("placeholder", "Ej: 28000")
-              .class(
-                "min-h-11 w-full rounded-xl border border-border bg-background px-3.5 text-base tabular-nums"
-              )
-          )
-        )
-      ),
-
-      h.div.class("space-y-2.5").children(
-        h.div
-          .class("flex items-center justify-between text-xs font-medium")
-          .children(
-            h.span.children("Fotos (opcional)"),
-            h.span
-              .class("text-muted-foreground tabular-nums")
-              .children(`${f.photos.length}/${MAX_DESIGN_PHOTOS}`)
-          ),
-        FileDrop(h, {
-          key: "new-design-photos",
-          props: {
-            accept: ["image/*"],
-            multiple: true,
-            disabled: model.busy || f.preparingPhotos || !canAddMorePhotos,
-          },
-          onEmit: {
-            Picked: ({ files }) =>
-              files.length > 0
-                ? AppMessage.PickedDesignPhotos({ files: [...files] })
-                : undefined,
-            Rejected: ({ reason }) =>
-              AppMessage.RejectedDesignPhotos({ reason }),
-          },
-          view: (drop) =>
-            drop
-              .root(
-                h.div.class(
-                  "flex flex-col items-center justify-center gap-1.5 rounded-2xl border-2 border-dashed border-border bg-muted/40 p-4 text-center"
-                )
-              )
-              .children(
-                drop
-                  .trigger(
-                    h.button.class(
-                      "min-h-11 rounded-xl bg-accent px-4 py-2 text-sm font-semibold hover:opacity-90 disabled:opacity-50"
-                    )
-                  )
-                  .children(
-                    (() => {
-                      if (f.preparingPhotos) return "Preparando fotos...";
-                      if (!canAddMorePhotos) return "Máximo de fotos alcanzado";
-                      return f.photos.length === 0
-                        ? "Sacar o elegir fotos"
-                        : "Agregar más fotos";
-                    })()
-                  ),
-                h.p
-                  .class("text-xs text-muted-foreground")
-                  .children(
-                    `Podés elegir varias fotos juntas o ir agregando de a una (hasta ${MAX_DESIGN_PHOTOS}).`
-                  )
-              ),
-        }),
-        f.photos.length > 0
-          ? h.div.class("grid grid-cols-3 gap-2.5 sm:grid-cols-4").children(
-              ...f.photos.map((photo, index) =>
-                h.div
-                  .key(photo.id)
+              "Cambiá el detalle que necesites y guardalo como modelo nuevo."
+            )
+        : null
+    ),
+    h.div.class("grid gap-3.5 sm:grid-cols-2").children(
+      h.label
+        .class("block space-y-1 text-xs font-medium sm:col-span-2")
+        .children(
+          h.span.children("Nombre del modelo"),
+          Input(h, {
+            props: { value: f.name, disabled: model.busy },
+            onUpdate: ({ value }) =>
+              AppMessage.UpdatedNewDesignField({ field: "name", value }),
+          })
+            .attr("placeholder", "Ej: Collar Perla Clásico")
+            .class(
+              `min-h-11 w-full rounded-xl border border-border ${fieldBg} px-3.5 text-base`
+            )
+        ),
+      h.div.class("space-y-1.5 text-xs font-medium").children(
+        h.label.class("block space-y-1").children(
+          h.span.children("Tipo"),
+          h.select
+            .attr("aria-label", "Tipo")
+            .prop("value", f.category)
+            .on("change", ({ value }) =>
+              AppMessage.UpdatedNewDesignField({ field: "category", value })
+            )
+            .class(
+              `min-h-11 w-full rounded-xl border border-border ${fieldBg} px-3.5 text-base`
+            )
+            .children(...renderSelectOptions(h, typeOptions, f.category))
+        ),
+        f.category === CUSTOM_DESIGN_CATEGORY_VALUE
+          ? h.div.class("space-y-1 pt-0.5").children(
+              h.div.class("flex items-center gap-2").children(
+                Input(h, {
+                  props: {
+                    value: f.customCategory,
+                    disabled: model.busy || f.savingCustomType,
+                  },
+                  onUpdate: ({ value }) =>
+                    AppMessage.UpdatedNewDesignField({
+                      field: "customCategory",
+                      value,
+                    }),
+                })
+                  .attr("aria-label", "Nombre del nuevo tipo")
+                  .attr("placeholder", "Ej: Choker, Llavero, Strap")
                   .class(
-                    "relative aspect-square overflow-hidden rounded-xl border border-border bg-muted"
+                    "min-h-11 min-w-0 flex-1 rounded-xl border border-border bg-background px-3.5 text-base"
+                  ),
+                Button(h, {
+                  props: {
+                    disabled: model.busy || f.savingCustomType,
+                    focusableWhenDisabled: true,
+                  },
+                  onPress: AppMessage.SubmittedNewDesignType(),
+                })
+                  .class(
+                    "min-h-11 shrink-0 rounded-xl bg-accent px-4 text-sm font-semibold hover:opacity-90"
                   )
-                  .children(
-                    h.img
-                      .attr("src", photo.dataUrl)
-                      .attr("alt", photo.fileName || `Foto ${index + 1}`)
-                      .class("h-full w-full object-cover"),
-                    Button(h, {
-                      props: {
-                        disabled: model.busy || f.preparingPhotos,
-                      },
-                      onPress: AppMessage.RemovedDraftDesignPhoto({
-                        photoId: photo.id,
-                      }),
-                    })
-                      .attr("aria-label", `Quitar foto ${index + 1}`)
-                      .class(
-                        "absolute top-1.5 right-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-background/90 text-xs font-bold text-foreground shadow-sm hover:bg-background"
-                      )
-                      .children("×")
-                  )
-              )
+                  .children(f.savingCustomType ? "Guardando..." : "Agregar")
+              ),
+              h.p
+                .class("text-xs font-normal text-muted-foreground")
+                .children("Queda guardado en la lista para futuros modelos.")
             )
           : null
       ),
-
       h.label.class("block space-y-1 text-xs font-medium").children(
-        h.span.children("Notas (opcional)"),
-        h.textarea
-          .attr("rows", "3")
-          .attr(
-            "placeholder",
-            "Ej: Medidas, terminaciones, variantes o formas de uso..."
-          )
-          .prop("disabled", model.busy)
-          .value(f.notes)
-          .on("input", ({ value }) =>
-            AppMessage.UpdatedNewDesignField({ field: "notes", value })
-          )
-          .class(
-            "min-h-24 w-full rounded-xl border border-border bg-background px-3.5 py-2.5 text-base"
-          )
-      ),
-
-      h.div.class("flex items-center justify-end gap-2").children(
-        Button(h, {
-          props: { disabled: model.busy },
-          onPress: AppMessage.ToggledNewDesignForm(),
+        h.span.children("Tu código (opcional)"),
+        Input(h, {
+          props: { value: f.sku, disabled: model.busy },
+          onUpdate: ({ value }) =>
+            AppMessage.UpdatedNewDesignField({ field: "sku", value }),
         })
+          .attr("placeholder", "Ej: COL-PRL-01")
           .class(
-            "min-h-11 rounded-xl border border-border px-4 text-sm font-semibold hover:bg-muted"
+            `min-h-11 w-full rounded-xl border border-border ${fieldBg} px-3.5 text-base`
           )
-          .children("Cancelar"),
-        Button(h, {
-          props: {
-            disabled: model.busy || f.preparingPhotos || f.savingCustomType,
-            focusableWhenDisabled: true,
-          },
-          onPress: AppMessage.SubmittedNewDesign(),
-        })
-          .class(
-            "min-h-11 rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground hover:opacity-95 disabled:opacity-50"
-          )
-          .children("Guardar modelo")
       )
-    );
+    ),
+
+    h.div.class("space-y-2").children(
+      h.p.class("text-xs font-medium").children("Precios (en pesos $)"),
+      h.div.class("grid gap-3 sm:grid-cols-3").children(
+        h.div
+          .class(
+            "flex flex-col justify-center rounded-xl border border-border bg-muted/50 px-3.5 py-2.5"
+          )
+          .children(
+            h.span
+              .class("text-xs font-medium text-muted-foreground")
+              .children("Costo (por insumos)"),
+            h.span
+              .class("text-base font-semibold tabular-nums")
+              .children(formatMoneyMicros(copiedRecipeCostMicros)),
+            h.span
+              .class("text-[11px] text-muted-foreground")
+              .children(
+                isInlineDuplicate &&
+                  f.includeCopiedRecipe &&
+                  f.copyRecipeLines.length > 0
+                  ? "Copiado de la receta original."
+                  : "Se calcula solo al cargar los insumos."
+              )
+          ),
+        h.label.class("block space-y-1 text-xs font-medium").children(
+          h.span.children("Venta a local ($, opcional)"),
+          Input(h, {
+            props: { value: f.wholesalePrice, disabled: model.busy },
+            onUpdate: ({ value }) =>
+              AppMessage.UpdatedNewDesignField({
+                field: "wholesalePrice",
+                value,
+              }),
+          })
+            .attr("type", "number")
+            .attr("step", "any")
+            .attr("min", "0")
+            .attr("placeholder", "Ej: 18000")
+            .class(
+              `min-h-11 w-full rounded-xl border border-border ${fieldBg} px-3.5 text-base tabular-nums`
+            )
+        ),
+        h.label.class("block space-y-1 text-xs font-medium").children(
+          h.span.children("Venta directa ($, opcional)"),
+          Input(h, {
+            props: { value: f.retailPrice, disabled: model.busy },
+            onUpdate: ({ value }) =>
+              AppMessage.UpdatedNewDesignField({
+                field: "retailPrice",
+                value,
+              }),
+          })
+            .attr("type", "number")
+            .attr("step", "any")
+            .attr("min", "0")
+            .attr("placeholder", "Ej: 28000")
+            .class(
+              `min-h-11 w-full rounded-xl border border-border ${fieldBg} px-3.5 text-base tabular-nums`
+            )
+        )
+      )
+    ),
+
+    renderCopiedRecipeToggle(h, model, isInlineDuplicate, materialsById),
+
+    renderDesignFormPhotosSection(h, model, isInlineDuplicate),
+
+    h.label.class("block space-y-1 text-xs font-medium").children(
+      h.span.children("Notas (opcional)"),
+      h.textarea
+        .attr("rows", "3")
+        .attr(
+          "placeholder",
+          "Ej: Medidas, terminaciones, variantes o formas de uso..."
+        )
+        .prop("disabled", model.busy)
+        .value(f.notes)
+        .on("input", ({ value }) =>
+          AppMessage.UpdatedNewDesignField({ field: "notes", value })
+        )
+        .class(
+          `min-h-24 w-full rounded-xl border border-border ${fieldBg} px-3.5 py-2.5 text-base`
+        )
+    ),
+
+    h.div.class("flex items-center justify-end gap-2").children(
+      Button(h, {
+        props: { disabled: model.busy },
+        onPress:
+          isInlineDuplicate && f.anchorDesignId
+            ? AppMessage.DuplicatedDesign({ designId: f.anchorDesignId })
+            : AppMessage.ToggledNewDesignForm(),
+      })
+        .class(
+          "min-h-11 rounded-xl border border-border bg-surface px-4 text-sm font-semibold hover:bg-muted"
+        )
+        .children("Cancelar"),
+      Button(h, {
+        props: {
+          disabled: model.busy || f.preparingPhotos || f.savingCustomType,
+          focusableWhenDisabled: true,
+        },
+        onPress: AppMessage.SubmittedNewDesign(),
+      })
+        .class(
+          "min-h-11 rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground hover:opacity-95 disabled:opacity-50"
+        )
+        .children(isInlineDuplicate ? "Guardar copia" : "Guardar modelo")
+    )
+  );
 };
 
 const renderDesignCard = (
@@ -331,6 +462,9 @@ const renderDesignCard = (
 ) => {
   const isEditingRecipe = model.recipeEditor.designId === entry.design.id;
   const isEditingDetails = model.designEditForm.designId === entry.design.id;
+  const isDuplicating =
+    model.designForm.open &&
+    model.designForm.anchorDesignId === entry.design.id;
   const draftCostMicros = isEditingRecipe
     ? computeDraftRecipeCostMicros(model.recipeEditor.lines, materialsById)
     : entry.unitCostMicros;
@@ -510,6 +644,14 @@ const renderDesignCard = (
             "min-h-10 rounded-xl border border-border bg-surface px-3.5 py-2 text-xs font-semibold hover:bg-muted"
           )
           .children(isEditingDetails ? "Cerrar edición" : "Editar modelo"),
+        Button(h, {
+          props: { disabled: model.busy },
+          onPress: AppMessage.DuplicatedDesign({ designId: entry.design.id }),
+        })
+          .class(
+            "min-h-10 rounded-xl border border-border bg-surface px-3.5 py-2 text-xs font-semibold hover:bg-muted"
+          )
+          .children(isDuplicating ? "Cancelar copia" : "Duplicar"),
         canAddCardPhotos
           ? FileDrop(h, {
               key: `design-photos-${entry.design.id}`,
@@ -544,6 +686,8 @@ const renderDesignCard = (
             })
           : null
       ),
+
+      isDuplicating ? renderNewDesignForm(h, model, true, materialsById) : null,
 
       isEditingDetails
         ? h.div
@@ -1101,10 +1245,16 @@ export function renderDesignsView(h: Html.H<AppMessage>, model: AppModel) {
         .class(
           "min-h-11 rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground hover:opacity-95"
         )
-        .children(model.designForm.open ? "Cerrar" : "+ Nuevo modelo")
+        .children(
+          model.designForm.open && model.designForm.anchorDesignId === null
+            ? "Cerrar"
+            : "+ Nuevo modelo"
+        )
     ),
 
-    renderNewDesignForm(h, model),
+    model.designForm.open && model.designForm.anchorDesignId === null
+      ? renderNewDesignForm(h, model, false, materialsById)
+      : null,
 
     model.workspace.designs.length === 0
       ? h.div

@@ -208,6 +208,7 @@ export interface CreateDesignInput {
   readonly notes?: string | undefined;
   readonly recipe?: ReadonlyArray<RecipeLineInput> | undefined;
   readonly photos?: ReadonlyArray<DesignPhotoInput> | undefined;
+  readonly copyPhotoIds?: ReadonlyArray<string> | undefined;
 }
 
 export interface UpdateDesignInput {
@@ -2027,9 +2028,51 @@ const makeD1Service = (
         const normalizedRecipe = input.recipe
           ? yield* validateAndNormalizeRecipeLines(input.recipe)
           : [];
-        const normalizedPhotos = input.photos
-          ? yield* validateDesignPhotos(input.photos, 0)
+        const requestedCopyIds: Array<string> = [];
+        const seenCopyIds = new Set<string>();
+        for (const rawId of input.copyPhotoIds ?? []) {
+          const trimmed = rawId.trim();
+          if (trimmed.length === 0 || seenCopyIds.has(trimmed)) continue;
+          seenCopyIds.add(trimmed);
+          requestedCopyIds.push(trimmed);
+        }
+        if (requestedCopyIds.length > MAX_DESIGN_PHOTOS) {
+          return yield* new ValidationError({
+            message: `Up to ${MAX_DESIGN_PHOTOS} photos are allowed per design`,
+          });
+        }
+        const copiedPhotos: Array<{
+          readonly mimeType: string;
+          readonly dataBase64: string;
+        }> = [];
+        if (requestedCopyIds.length > 0) {
+          const loaded = yield* withD1Client(getDb, (sql) =>
+            Effect.gen(function* () {
+              const found: Array<DesignPhotoBinaryRow> = [];
+              for (const sourcePhotoId of requestedCopyIds) {
+                const rows = yield* sql<DesignPhotoBinaryRow>`
+                  SELECT id, design_id, mime_type, data_base64
+                  FROM design_photos
+                  WHERE id = ${sourcePhotoId}
+                  LIMIT 1
+                `;
+                if (rows[0]) found.push(rows[0]);
+              }
+
+              return found;
+            })
+          );
+          for (const row of loaded) {
+            copiedPhotos.push({
+              mimeType: row.mime_type,
+              dataBase64: row.data_base64,
+            });
+          }
+        }
+        const uploadedPhotos = input.photos
+          ? yield* validateDesignPhotos(input.photos, copiedPhotos.length)
           : [];
+        const normalizedPhotos = [...copiedPhotos, ...uploadedPhotos];
         const id = yield* makeId("des");
         const createdAt = yield* nowIso;
         const photoIds: Array<string> = [];

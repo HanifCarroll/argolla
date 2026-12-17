@@ -846,6 +846,146 @@ describe("Argolla UI and PWA runtime", () => {
     );
   });
 
+  it("duplicates designs inline with recipe toggle and photo carry-over", async () => {
+    const designWithPhoto = {
+      design: {
+        id: "des-1",
+        name: "Collar Perla Clásico",
+        sku: "COL-PRL-01",
+        category: "necklace" as const,
+        wholesalePriceMicros: toCostMicros(18_000),
+        retailPriceMicros: toCostMicros(28_000),
+        notes: "Se puede usar largo o con doble vuelta.",
+        createdAt: "2026-12-13T00:00:00.000Z",
+        updatedAt: "2026-12-13T00:00:00.000Z",
+        archivedAt: null,
+      },
+      recipe: [
+        {
+          designId: "des-1",
+          materialId: "mat-pearl",
+          qtyPerUnitMillis: toQtyMillis(42),
+          notes: "",
+        },
+      ],
+      photos: [
+        {
+          id: "dph-1",
+          designId: "des-1",
+          mimeType: "image/jpeg",
+          sortOrder: 0,
+          url: "/api/design-photos/dph-1",
+          createdAt: "2026-12-13T00:00:00.000Z",
+        },
+      ],
+      unitCostMicros: toCostMicros(6300),
+      canBuild: 2,
+    };
+
+    await Effect.runPromise(
+      Effect.sync(() => {
+        const story = Story.start(App, { route: AppRoute.Designs() });
+        story.send(
+          AppMessage.CompletedLoadWorkspace({
+            ok: true,
+            snapshot: {
+              user: null,
+              materials: [pearl],
+              designs: [designWithPhoto],
+              customDesignTypes: [],
+              suppliers: ["Once Perlas"],
+              forecasts: [sampleForecast],
+              lowStockMaterials: [],
+              recentBuilds: [],
+              benchmarkSummary: {
+                totalBenchmarks: 0,
+                verifiedCount: 0,
+                avgExactMatchPct: null,
+                avgMapePct: null,
+                avgRecallPct: null,
+                avgPrecisionPct: null,
+              },
+              benchmarks: [],
+            },
+            error: Option.none(),
+          })
+        );
+
+        story.send(AppMessage.DuplicatedDesign({ designId: "des-1" }));
+        expect(story.model.designForm.open).toBeTruthy();
+        expect(story.model.designForm.anchorDesignId).toBe("des-1");
+        expect(story.model.designForm.name).toBe(
+          "Collar Perla Clásico (copia)"
+        );
+        expect(story.model.designForm.wholesalePrice).toBe("18000");
+        expect(story.model.designForm.retailPrice).toBe("28000");
+        expect(story.model.designForm.includeCopiedRecipe).toBeTruthy();
+        expect(story.model.designForm.copyRecipeLines).toHaveLength(1);
+        expect(story.model.designForm.copiedPhotos).toHaveLength(1);
+
+        story.send(AppMessage.ToggledCopyDesignRecipe());
+        expect(story.model.designForm.includeCopiedRecipe).toBeFalsy();
+
+        story.send(AppMessage.RemovedCopiedDesignPhoto({ photoId: "dph-1" }));
+        expect(story.model.designForm.copiedPhotos).toHaveLength(0);
+      }).pipe(
+        Effect.provide(Router.memory({ routes: AppRoute, url: "/designs" }))
+      )
+    );
+
+    const commandsWithPhoto = ClaspCommandsLayer.pipe(
+      Layer.provide(
+        ClaspClient.testLayer({
+          suppliers: ["Once Perlas"],
+          materials: [pearl],
+          forecasts: [sampleForecast],
+          designs: [designWithPhoto],
+        })
+      )
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play.click(HtmlLocator.role("button", { name: "Duplicar" }));
+        yield* play.expect(Locator.text("Duplicar modelo")).toExist();
+        yield* play
+          .expect(HtmlLocator.role("textbox", { name: "Nombre del modelo" }))
+          .toHaveValue("Collar Perla Clásico (copia)");
+        yield* play
+          .expect(
+            HtmlLocator.role("checkbox", { name: "Copiar receta del modelo" })
+          )
+          .toExist();
+        yield* play.expect(Locator.text("Copiar receta (1 insumo)")).toExist();
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Quitar foto copiada 1" }))
+          .toExist();
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Guardar copia" }))
+          .toExist();
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Quitar foto copiada 1" })
+        );
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Quitar foto copiada 1" }))
+          .toBeAbsent();
+        yield* play.click(HtmlLocator.role("button", { name: "Cancelar" }));
+        yield* play.expect(Locator.text("Duplicar modelo")).toBeAbsent();
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/designs" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            commandsWithPhoto
+          )
+        )
+      )
+    );
+  });
+
   it("injects #app-config safely and keeps strict camera-safe CSP", () => {
     const html =
       '<!doctype html><html><head><title>Argolla</title></head><body><div id="app"></div></body></html>';

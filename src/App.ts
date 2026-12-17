@@ -1101,11 +1101,77 @@ export const App = Html.component({
             }),
           }),
 
-    ToggledNewDesignForm: ($) =>
-      $.evolve({
+    ToggledNewDesignForm: ($) => {
+      const isTopOpen =
+        $.model.designForm.open && $.model.designForm.anchorDesignId === null;
+      return $.evolve({
         designForm: {
           ...EMPTY_DESIGN_FORM,
-          open: !$.model.designForm.open,
+          open: !isTopOpen,
+        },
+        designEditForm: isTopOpen
+          ? $.model.designEditForm
+          : EMPTY_DESIGN_EDIT_FORM,
+        recipeEditor: isTopOpen ? $.model.recipeEditor : EMPTY_RECIPE_EDITOR,
+      });
+    },
+
+    DuplicatedDesign: ($, { designId }) => {
+      if (
+        $.model.designForm.open &&
+        $.model.designForm.anchorDesignId === designId
+      ) {
+        return $.evolve({ designForm: EMPTY_DESIGN_FORM });
+      }
+      const found = $.model.workspace.designs.find(
+        (d) => d.design.id === designId
+      );
+      if (!found) return $.model;
+      return $.evolve({
+        designEditForm: EMPTY_DESIGN_EDIT_FORM,
+        recipeEditor: EMPTY_RECIPE_EDITOR,
+        designForm: {
+          open: true,
+          anchorDesignId: found.design.id,
+          name: `${found.design.name} (copia)`,
+          sku: found.design.sku,
+          category: found.design.category,
+          customCategory: "",
+          savingCustomType: false,
+          wholesalePrice: formatInputMoney(found.design.wholesalePriceMicros),
+          retailPrice: formatInputMoney(found.design.retailPriceMicros),
+          notes: found.design.notes,
+          photos: [],
+          copiedPhotos: found.photos.map((p) => ({
+            id: p.id,
+            url: p.url,
+          })),
+          copyRecipeLines: found.recipe.map((l) => ({
+            materialId: l.materialId,
+            qtyPerUnitMillis: l.qtyPerUnitMillis,
+            notes: l.notes,
+          })),
+          includeCopiedRecipe: found.recipe.length > 0,
+          preparingPhotos: false,
+        },
+      });
+    },
+
+    ToggledCopyDesignRecipe: ($) =>
+      $.evolve({
+        designForm: {
+          ...$.model.designForm,
+          includeCopiedRecipe: !$.model.designForm.includeCopiedRecipe,
+        },
+      }),
+
+    RemovedCopiedDesignPhoto: ($, { photoId }) =>
+      $.evolve({
+        designForm: {
+          ...$.model.designForm,
+          copiedPhotos: $.model.designForm.copiedPhotos.filter(
+            (photo) => photo.id !== photoId
+          ),
         },
       }),
 
@@ -1170,7 +1236,10 @@ export const App = Html.component({
     },
 
     PickedDesignPhotos: ($, { files }) => {
-      const remaining = MAX_DESIGN_PHOTOS - $.model.designForm.photos.length;
+      const remaining =
+        MAX_DESIGN_PHOTOS -
+        ($.model.designForm.copiedPhotos.length +
+          $.model.designForm.photos.length);
       if (remaining <= 0) {
         return $.evolve({
           statusBanner: failBanner(
@@ -1206,9 +1275,13 @@ export const App = Html.component({
       }),
 
     CompletedPrepareDesignPhotos: ($, { photos, failedCount }) => {
+      const maxNewPhotos = Math.max(
+        0,
+        MAX_DESIGN_PHOTOS - $.model.designForm.copiedPhotos.length
+      );
       const merged = [...$.model.designForm.photos, ...photos].slice(
         0,
-        MAX_DESIGN_PHOTOS
+        maxNewPhotos
       );
       return $.evolve({
         designForm: {
@@ -1352,10 +1425,12 @@ export const App = Html.component({
           wholesalePriceMicros,
           retailPriceMicros,
           notes: f.notes.trim(),
+          recipe: f.includeCopiedRecipe ? [...f.copyRecipeLines] : [],
           photos: f.photos.map((p) => ({
             mimeType: p.mimeType,
             dataBase64: p.dataUrl,
           })),
+          copyPhotoIds: f.copiedPhotos.map((p) => p.id),
         }).pipe(Command.map((res) => mapMutation(res)))
       );
     },
@@ -1366,6 +1441,10 @@ export const App = Html.component({
       );
       if (!found) return $.model;
       return $.evolve({
+        designForm:
+          $.model.designForm.anchorDesignId === null
+            ? $.model.designForm
+            : EMPTY_DESIGN_FORM,
         recipeEditor: EMPTY_RECIPE_EDITOR,
         designEditForm: {
           designId,
@@ -1468,6 +1547,10 @@ export const App = Html.component({
         (d) => d.design.id === designId
       );
       return $.evolve({
+        designForm:
+          $.model.designForm.anchorDesignId === null
+            ? $.model.designForm
+            : EMPTY_DESIGN_FORM,
         designEditForm: EMPTY_DESIGN_EDIT_FORM,
         recipeEditor: {
           designId,

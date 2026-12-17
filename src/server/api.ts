@@ -137,6 +137,7 @@ export const CreateDesignPayloadSchema = Schema.Struct({
   notes: Schema.optional(Schema.String),
   recipe: Schema.optional(Schema.Array(RecipeLinePayloadSchema)),
   photos: Schema.optional(Schema.Array(DesignPhotoUploadSchema)),
+  copyPhotoIds: Schema.optional(Schema.Array(Schema.String)),
 });
 
 export const AddDesignPhotosPayloadSchema = Schema.Struct({

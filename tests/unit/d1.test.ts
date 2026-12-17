@@ -746,6 +746,99 @@ describe("Clasp D1 persistence and end-to-end HTTP workflows via Miniflare", () 
       );
       expect(deletedPhotoFetch.status).toBe(404);
 
+      const duplicatedDesignRes = await handler.handler(
+        new Request(`${ORIGIN}/api/designs`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            name: "Choker Perla (copia)",
+            sku: "CHK-01-B",
+            category: "Choker",
+            wholesalePriceMicros: toCostMicros(16_000),
+            retailPriceMicros: toCostMicros(24_000),
+            notes: "Variante plateada",
+            recipe: [
+              {
+                materialId: pearl.id,
+                qtyPerUnitMillis: toQtyMillis(10),
+                notes: "Perlas frente",
+              },
+            ],
+            copyPhotoIds: [firstPhoto.id],
+            photos: [
+              {
+                mimeType: "image/png",
+                dataBase64: btoa("dupfoto"),
+              },
+            ],
+          }),
+        })
+      );
+      expect(duplicatedDesignRes.status).toBe(201);
+      const duplicatedDesignBody = (await duplicatedDesignRes.json()) as {
+        readonly design: { readonly id: string; readonly name: string };
+        readonly recipe: ReadonlyArray<{
+          readonly materialId: string;
+          readonly qtyPerUnitMillis: number;
+          readonly notes: string;
+        }>;
+        readonly photos: ReadonlyArray<{
+          readonly id: string;
+          readonly url: string;
+          readonly sortOrder: number;
+        }>;
+        readonly unitCostMicros: number;
+      };
+      expect(duplicatedDesignBody.design.id).not.toBe(
+        photoDesignBody.design.id
+      );
+      expect(duplicatedDesignBody.design.name).toBe("Choker Perla (copia)");
+      expect(duplicatedDesignBody.recipe).toHaveLength(1);
+      expect(duplicatedDesignBody.recipe[0]?.materialId).toBe(pearl.id);
+      expect(duplicatedDesignBody.recipe[0]?.qtyPerUnitMillis).toBe(
+        toQtyMillis(10)
+      );
+      expect(duplicatedDesignBody.unitCostMicros).toBeGreaterThan(0);
+      expect(duplicatedDesignBody.photos).toHaveLength(2);
+      const [copiedDesignPhoto, addedDesignPhoto] = duplicatedDesignBody.photos;
+      expect(copiedDesignPhoto?.id).not.toBe(firstPhoto.id);
+      expect(copiedDesignPhoto?.sortOrder).toBe(0);
+      expect(addedDesignPhoto?.sortOrder).toBe(1);
+
+      const copiedPhotoFetch = await handler.handler(
+        new Request(`${ORIGIN}${copiedDesignPhoto?.url ?? ""}`)
+      );
+      expect(copiedPhotoFetch.status).toBe(200);
+      expect(
+        new TextDecoder().decode(await copiedPhotoFetch.arrayBuffer())
+      ).toBe("footo1");
+
+      const addedPhotoFetch = await handler.handler(
+        new Request(`${ORIGIN}${addedDesignPhoto?.url ?? ""}`)
+      );
+      expect(addedPhotoFetch.status).toBe(200);
+      expect(
+        new TextDecoder().decode(await addedPhotoFetch.arrayBuffer())
+      ).toBe("dupfoto");
+
+      const tooManyPhotosDupRes = await handler.handler(
+        new Request(`${ORIGIN}/api/designs`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            name: "Choker Demasiadas Fotos",
+            category: "Choker",
+            retailPriceMicros: null,
+            copyPhotoIds: [firstPhoto.id],
+            photos: Array.from({ length: 8 }, (_, idx) => ({
+              mimeType: "image/png",
+              dataBase64: btoa(`extra-${idx}`),
+            })),
+          }),
+        })
+      );
+      expect(tooManyPhotosDupRes.status).toBe(400);
+
       const seedResult = await Effect.runPromise(runSyntheticSeed(d1));
       expect(seedResult.seeded).toBeFalsy();
     } finally {

@@ -226,7 +226,15 @@ export interface CreateDesignPayload {
   readonly wholesalePriceMicros: number | null;
   readonly retailPriceMicros: number | null;
   readonly notes: string;
+  readonly recipe?:
+    | ReadonlyArray<{
+        readonly materialId: string;
+        readonly qtyPerUnitMillis: number;
+        readonly notes: string;
+      }>
+    | undefined;
   readonly photos?: ReadonlyArray<DesignPhotoUpload> | undefined;
+  readonly copyPhotoIds?: ReadonlyArray<string> | undefined;
 }
 
 export interface UpdateDesignPayload {
@@ -955,15 +963,33 @@ export class ClaspClient extends Context.Service<
             updatedAt: "2026-12-13T00:00:00.000Z",
             archivedAt: null,
           },
-          recipe: [],
-          photos: (payload.photos ?? []).map((p, idx) => ({
-            id: `dph-test-${idx}`,
+          recipe: (payload.recipe ?? []).map((l) => ({
             designId: "des-test-new",
-            mimeType: p.mimeType,
-            sortOrder: idx,
-            url: `/api/design-photos/dph-test-${idx}`,
-            createdAt: "2026-12-13T00:00:00.000Z",
+            materialId: l.materialId,
+            qtyPerUnitMillis: l.qtyPerUnitMillis,
+            notes: l.notes,
           })),
+          photos: [
+            ...(payload.copyPhotoIds ?? []).map((pid, idx) => ({
+              id: `dph-copy-${idx}-${pid}`,
+              designId: "des-test-new",
+              mimeType: "image/jpeg",
+              sortOrder: idx,
+              url: `/api/design-photos/dph-copy-${idx}-${pid}`,
+              createdAt: "2026-12-13T00:00:00.000Z",
+            })),
+            ...(payload.photos ?? []).map((p, idx) => {
+              const order = (payload.copyPhotoIds?.length ?? 0) + idx;
+              return {
+                id: `dph-test-${order}`,
+                designId: "des-test-new",
+                mimeType: p.mimeType,
+                sortOrder: order,
+                url: `/api/design-photos/dph-test-${order}`,
+                createdAt: "2026-12-13T00:00:00.000Z",
+              };
+            }),
+          ],
           unitCostMicros: 0,
           canBuild: 0,
         }),
@@ -1380,7 +1406,15 @@ export class CreateDesignCommand extends Command.Service<CreateDesignCommand>()(
       wholesalePriceMicros: Schema.NullOr(Schema.Finite),
       retailPriceMicros: Schema.NullOr(Schema.Finite),
       notes: Schema.String,
+      recipe: Schema.Array(
+        Schema.Struct({
+          materialId: Schema.String,
+          qtyPerUnitMillis: Schema.Finite,
+          notes: Schema.String,
+        })
+      ),
       photos: Schema.Array(DesignPhotoUploadSchema),
+      copyPhotoIds: Schema.Array(Schema.String),
     },
     success: SimpleMutationResultSchema,
   }

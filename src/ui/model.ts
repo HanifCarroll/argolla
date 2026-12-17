@@ -79,8 +79,23 @@ export const AdjustmentFormStateSchema = Schema.Struct({
 });
 export type AdjustmentFormState = typeof AdjustmentFormStateSchema.Type;
 
+export const CopiedDesignPhotoPreviewSchema = Schema.Struct({
+  id: Schema.String,
+  url: Schema.String,
+});
+export type CopiedDesignPhotoPreview =
+  typeof CopiedDesignPhotoPreviewSchema.Type;
+
+export const CopiedRecipeLineSchema = Schema.Struct({
+  materialId: Schema.String,
+  qtyPerUnitMillis: Schema.Finite,
+  notes: Schema.String,
+});
+export type CopiedRecipeLine = typeof CopiedRecipeLineSchema.Type;
+
 export const DesignFormStateSchema = Schema.Struct({
   open: Schema.Boolean,
+  anchorDesignId: Schema.NullOr(Schema.String),
   name: Schema.String,
   sku: Schema.String,
   category: DesignCategorySchema,
@@ -90,6 +105,9 @@ export const DesignFormStateSchema = Schema.Struct({
   retailPrice: Schema.String,
   notes: Schema.String,
   photos: Schema.Array(DraftDesignPhotoSchema),
+  copiedPhotos: Schema.Array(CopiedDesignPhotoPreviewSchema),
+  copyRecipeLines: Schema.Array(CopiedRecipeLineSchema),
+  includeCopiedRecipe: Schema.Boolean,
   preparingPhotos: Schema.Boolean,
 });
 export type DesignFormState = typeof DesignFormStateSchema.Type;
@@ -283,6 +301,9 @@ export const AppMessage = UiSchema.TaggedEnum({
   },
 
   ToggledNewDesignForm: {},
+  DuplicatedDesign: { designId: Schema.String },
+  ToggledCopyDesignRecipe: {},
+  RemovedCopiedDesignPhoto: { photoId: Schema.String },
   UpdatedNewDesignField: { field: Schema.String, value: Schema.String },
   SubmittedNewDesignType: {},
   CompletedAddDesignType: {
@@ -422,6 +443,7 @@ export const EMPTY_ADJUSTMENT_FORM: AdjustmentFormState = {
 
 export const EMPTY_DESIGN_FORM: DesignFormState = {
   open: false,
+  anchorDesignId: null,
   name: "",
   sku: "",
   category: "necklace",
@@ -431,6 +453,9 @@ export const EMPTY_DESIGN_FORM: DesignFormState = {
   retailPrice: "",
   notes: "",
   photos: [],
+  copiedPhotos: [],
+  copyRecipeLines: [],
+  includeCopiedRecipe: false,
   preparingPhotos: false,
 };
 
