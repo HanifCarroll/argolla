@@ -1,14 +1,14 @@
 {
-  "name": "Argolla",
-  "short_name": "Argolla",
+  "name": "Warehouse",
+  "short_name": "Warehouse",
   "lang": "es-AR",
-  "description": "Control de insumos, precios en pesos, recetas y armado de bijouterie artesanal.",
+  "description": "Control de insumos, precios en pesos, materiales y armado de bijouterie artesanal.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "orientation": "portrait-primary",
-  "background_color": "#FAF7F2",
-  "theme_color": "#FAF7F2",
+  "background_color": "#F6F6F7",
+  "theme_color": "#F6F6F7",
   "icons": [
     {
       "src": "/icons/icon-192.png",

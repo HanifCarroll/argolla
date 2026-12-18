@@ -143,3 +143,27 @@ export const makeChevronDownIcon = <M>(h: Html.H<M>, className = "h-4 w-4") =>
     .attr("aria-hidden", "true")
     .class(className)
     .children(h.path.attr("d", "m6 9 6 6 6-6"));
+
+export const makeChevronRightIcon = <M>(h: Html.H<M>, className = "h-4 w-4") =>
+  h.svg
+    .attr("viewBox", "0 0 24 24")
+    .attr("fill", "none")
+    .attr("stroke", "currentColor")
+    .attr("stroke-width", "2")
+    .attr("stroke-linecap", "round")
+    .attr("stroke-linejoin", "round")
+    .attr("aria-hidden", "true")
+    .class(className)
+    .children(h.path.attr("d", "m9 6 6 6-6 6"));
+
+export const makeChevronLeftIcon = <M>(h: Html.H<M>, className = "h-4 w-4") =>
+  h.svg
+    .attr("viewBox", "0 0 24 24")
+    .attr("fill", "none")
+    .attr("stroke", "currentColor")
+    .attr("stroke-width", "2")
+    .attr("stroke-linecap", "round")
+    .attr("stroke-linejoin", "round")
+    .attr("aria-hidden", "true")
+    .class(className)
+    .children(h.path.attr("d", "m15 18-6-6 6-6"));

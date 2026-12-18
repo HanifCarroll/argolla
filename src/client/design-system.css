@@ -1,0 +1,215 @@
+/*
+ * Warehouse Design System — "Grafito y Peonía" (Cool Monochrome + Peony Pink)
+ *
+ * Single source of truth for palette tokens, elevation, radii, and shared UI
+ * primitives. Update tokens here to re-theme every screen at once.
+ */
+
+@theme {
+  /* Neutrals */
+  --color-background: #f6f6f7;
+  --color-surface: #ffffff;
+  --color-foreground: #141416;
+  --color-muted: #ededf0;
+  --color-muted-foreground: #63636b;
+  --color-border: #e5e5e7;
+
+  /* Brand Accent (Peony Pink) */
+  --color-primary: #df5686;
+  --color-primary-hover: #cc4575;
+  --color-primary-foreground: #ffffff;
+  --color-primary-text: #b83765;
+
+  /* Soft Petal Accent & Status */
+  --color-accent: #fdf0f5;
+  --color-accent-foreground: #b83765;
+  --color-warning: #b83765;
+  --color-warning-soft: #fdf0f5;
+  --color-success: #1f7a52;
+  --color-danger: #c9364a;
+
+  /* Radii */
+  --radius-card: 1rem;
+  --radius-control: 0.75rem;
+  --radius-pill: 9999px;
+}
+
+:root[data-theme="dark"] {
+  --color-background: #121214;
+  --color-surface: #1b1b1f;
+  --color-foreground: #f5f5f7;
+  --color-muted: #26262b;
+  --color-muted-foreground: #a1a1aa;
+  --color-border: #2e2e35;
+
+  --color-primary: #e86b97;
+  --color-primary-hover: #f082a8;
+  --color-primary-foreground: #141416;
+  --color-primary-text: #f49ab8;
+
+  --color-accent: #331b25;
+  --color-accent-foreground: #f49ab8;
+  --color-warning: #f49ab8;
+  --color-warning-soft: #331b25;
+  --color-success: #4ade80;
+  --color-danger: #f87171;
+}
+
+@layer components {
+  .ds-card {
+    border-radius: var(--radius-card);
+    border: 1px solid var(--color-border);
+    background-color: var(--color-surface);
+    box-shadow: 0 1px 2px 0 rgb(20 20 22 / 0.04);
+  }
+
+  .ds-card-inset {
+    border-radius: var(--radius-control);
+    border: 1px solid var(--color-border);
+    background-color: var(--color-background);
+  }
+
+  .ds-card-empty {
+    border-radius: var(--radius-card);
+    border: 1px dashed var(--color-border);
+    background-color: var(--color-surface);
+  }
+
+  .ds-btn-primary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    border-radius: var(--radius-pill);
+    background-color: var(--color-primary);
+    color: var(--color-primary-foreground);
+    font-weight: 600;
+    transition:
+      background-color 150ms ease,
+      opacity 150ms ease;
+  }
+
+  .ds-btn-primary:hover:not(:disabled) {
+    background-color: var(--color-primary-hover);
+  }
+
+  .ds-btn-soft {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    border-radius: var(--radius-control);
+    background-color: var(--color-accent);
+    color: var(--color-accent-foreground);
+    font-weight: 600;
+    transition: opacity 150ms ease;
+  }
+
+  .ds-btn-soft:hover:not(:disabled) {
+    opacity: 0.9;
+  }
+
+  .ds-btn-secondary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    border-radius: var(--radius-control);
+    border: 1px solid var(--color-border);
+    background-color: var(--color-surface);
+    color: var(--color-foreground);
+    font-weight: 600;
+    transition: background-color 150ms ease;
+  }
+
+  .ds-btn-secondary:hover:not(:disabled) {
+    background-color: var(--color-muted);
+  }
+
+  .ds-btn-danger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.375rem;
+    border-radius: var(--radius-control);
+    border: 1px solid color-mix(in srgb, var(--color-danger) 35%, transparent);
+    background-color: var(--color-surface);
+    color: var(--color-danger);
+    font-weight: 600;
+    transition: background-color 150ms ease;
+  }
+
+  .ds-btn-danger:hover:not(:disabled) {
+    background-color: color-mix(in srgb, var(--color-danger) 10%, transparent);
+  }
+
+  .ds-input {
+    border-radius: var(--radius-control);
+    border: 1px solid var(--color-border);
+    background-color: var(--color-surface);
+    color: var(--color-foreground);
+    transition:
+      border-color 150ms ease,
+      box-shadow 150ms ease;
+  }
+
+  .ds-input:focus {
+    border-color: var(--color-primary);
+  }
+
+  .ds-segmented {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.25rem;
+    border-radius: var(--radius-control);
+    background-color: var(--color-muted);
+    padding: 0.25rem;
+  }
+
+  .ds-segmented-item {
+    min-height: 2.25rem;
+    border-radius: calc(var(--radius-control) - 0.1875rem);
+    padding: 0.375rem 0.5rem;
+    font-size: 0.75rem;
+    font-weight: 500;
+    color: var(--color-muted-foreground);
+    transition:
+      background-color 150ms ease,
+      color 150ms ease,
+      box-shadow 150ms ease;
+  }
+
+  .ds-segmented-item-active {
+    background-color: var(--color-surface);
+    color: var(--color-foreground);
+    font-weight: 600;
+    box-shadow: 0 1px 2px 0 rgb(20 20 22 / 0.08);
+  }
+
+  .ds-badge-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 1.375rem;
+    border-radius: var(--radius-pill);
+    background-color: var(--color-muted);
+    padding: 0.125rem 0.45rem;
+    font-size: 0.6875rem;
+    font-weight: 600;
+    color: var(--color-muted-foreground);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ds-badge-low {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: var(--radius-pill);
+    background-color: var(--color-warning-soft);
+    padding: 0.125rem 0.5rem;
+    font-size: 0.6875rem;
+    font-weight: 600;
+    color: var(--color-warning);
+    font-variant-numeric: tabular-nums;
+  }
+}

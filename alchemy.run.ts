@@ -33,7 +33,7 @@ export default Alchemy.Stack(
       ...(isProduction
         ? {
             domain: {
-              name: "argolla.hanifcarroll.com",
+              name: "warehouse.hanifcarroll.com",
               zoneName: "hanifcarroll.com",
             },
           }

@@ -17,6 +17,12 @@ import {
   ClaspCommandsLayer,
 } from "../../src/services/ClaspClient.ts";
 import {
+  filterDesigns,
+  filterMaterials,
+  groupDesignsByCategory,
+  groupMaterials,
+} from "../../src/ui/catalog.ts";
+import {
   computeMaterialUnitCostMicros,
   filterRecipeMaterials,
 } from "../../src/ui/model.ts";
@@ -94,7 +100,7 @@ const makeTestCommands = () =>
     )
   );
 
-describe("Argolla UI and PWA runtime", () => {
+describe("Warehouse UI and PWA runtime", () => {
   it("tracks theme, stepper, total-cost mode with Argentine comma, adjust direction, and routes in Story", async () => {
     await Effect.runPromise(
       Effect.sync(() => {
@@ -210,7 +216,7 @@ describe("Argolla UI and PWA runtime", () => {
       },
       {
         url: "/designs",
-        serverText: "Modelos y recetas",
+        serverText: "Modelos",
       },
       {
         url: "/vision",
@@ -307,7 +313,7 @@ describe("Argolla UI and PWA runtime", () => {
         expect(clickEvent.defaultPrevented).toBeFalsy();
         expect(window.location.pathname).toBe("/auth/google");
         expect(container.textContent).toContain(
-          "Te damos la bienvenida a Argolla"
+          "Te damos la bienvenida a Warehouse"
         );
         expect(container.textContent).not.toContain("Página no encontrada");
       }).pipe(Effect.scoped, Effect.provide(hydrateLayer))
@@ -404,9 +410,7 @@ describe("Argolla UI and PWA runtime", () => {
     await Effect.runPromise(
       Effect.gen(function* () {
         const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
-        yield* play.click(
-          HtmlLocator.role("button", { name: "+ Nuevo modelo" })
-        );
+        yield* play.click(HtmlLocator.role("button", { name: "+ Nuevo" }));
         yield* play
           .expect(HtmlLocator.role("button", { name: "Sacar o elegir fotos" }))
           .toExist();
@@ -495,6 +499,9 @@ describe("Argolla UI and PWA runtime", () => {
     await Effect.runPromise(
       Effect.gen(function* () {
         const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play.click(
+          HtmlLocator.role("button", { name: /Collar Perla Clásico/u })
+        );
         yield* play
           .expect(Locator.text("Se puede usar largo o con doble vuelta."))
           .toExist();
@@ -580,6 +587,10 @@ describe("Argolla UI and PWA runtime", () => {
         yield* play
           .expect(Locator.text("Tira de aprox. 45 perlas blanco mate."))
           .toExist();
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Editar" }))
+          .toBeAbsent();
+        yield* play.click(HtmlLocator.role("button", { name: "Acciones" }));
 
         yield* play.click(HtmlLocator.role("button", { name: "Editar" }));
         yield* play
@@ -678,9 +689,7 @@ describe("Argolla UI and PWA runtime", () => {
     await Effect.runPromise(
       Effect.gen(function* () {
         const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
-        yield* play.click(
-          HtmlLocator.role("button", { name: "+ Agregar insumo" })
-        );
+        yield* play.click(HtmlLocator.role("button", { name: "+ Agregar" }));
         yield* play
           .expect(HtmlLocator.role("combobox", { name: "¿Dónde lo comprás?" }))
           .toHaveValue("");
@@ -698,6 +707,10 @@ describe("Argolla UI and PWA runtime", () => {
           .toExist();
         yield* play.click(HtmlLocator.role("button", { name: "Cerrar" }));
 
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Eliminar" }))
+          .toBeAbsent();
+        yield* play.click(HtmlLocator.role("button", { name: "Acciones" }));
         yield* play.click(HtmlLocator.role("button", { name: "Eliminar" }));
         yield* play
           .expect(HtmlLocator.role("button", { name: "Sí, eliminar" }))
@@ -788,7 +801,10 @@ describe("Argolla UI and PWA runtime", () => {
       Effect.gen(function* () {
         const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
         yield* play.click(
-          HtmlLocator.role("button", { name: "Editar receta" })
+          HtmlLocator.role("button", { name: /Collar Perla Clásico/u })
+        );
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Editar materiales" })
         );
 
         const combobox = HtmlLocator.role("combobox", {
@@ -947,6 +963,9 @@ describe("Argolla UI and PWA runtime", () => {
     await Effect.runPromise(
       Effect.gen(function* () {
         const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play.click(
+          HtmlLocator.role("button", { name: /Collar Perla Clásico/u })
+        );
         yield* play.click(HtmlLocator.role("button", { name: "Duplicar" }));
         yield* play.expect(Locator.text("Duplicar modelo")).toExist();
         yield* play
@@ -954,10 +973,14 @@ describe("Argolla UI and PWA runtime", () => {
           .toHaveValue("Collar Perla Clásico (copia)");
         yield* play
           .expect(
-            HtmlLocator.role("checkbox", { name: "Copiar receta del modelo" })
+            HtmlLocator.role("checkbox", {
+              name: "Copiar materiales del modelo",
+            })
           )
           .toExist();
-        yield* play.expect(Locator.text("Copiar receta (1 insumo)")).toExist();
+        yield* play
+          .expect(Locator.text("Copiar materiales (1 insumo)"))
+          .toExist();
         yield* play
           .expect(HtmlLocator.role("button", { name: "Quitar foto copiada 1" }))
           .toExist();
@@ -986,14 +1009,257 @@ describe("Argolla UI and PWA runtime", () => {
     );
   });
 
+  it("groups Insumos by type, supplier, and low stock with always-visible notes and toggleable action buttons", async () => {
+    const chain = {
+      ...pearl,
+      id: "mat-chain",
+      name: "Cadena Rolo Dorada",
+      category: "chain" as const,
+      supplierName: "Once",
+      supplierCode: "C12",
+      unit: "cm" as const,
+      stockQtyMillis: toQtyMillis(120),
+      lowStockThresholdMillis: toQtyMillis(30),
+      currentUnitCostMicros: toCostMicros(180),
+      notes: "Baño dorado brillante.",
+      photoUrl: null,
+    };
+    const lowPearl = {
+      ...pearl,
+      id: "mat-pearl-low",
+      name: "Perla Barroca 8mm",
+      category: "pearl" as const,
+      supplierName: "Casa Perla",
+      supplierCode: "P08",
+      stockQtyMillis: toQtyMillis(4),
+      lowStockThresholdMillis: toQtyMillis(10),
+      notes: "Tira de 40 cm con brillo natural.",
+    };
+    const clasp = {
+      ...pearl,
+      id: "mat-clasp",
+      name: "Broche Langosta 12mm",
+      category: "clasp" as const,
+      supplierName: "Once",
+      supplierCode: "B04",
+      stockQtyMillis: toQtyMillis(45),
+      lowStockThresholdMillis: toQtyMillis(10),
+      notes: "Acero quirúrgico.",
+      photoUrl: null,
+    };
+
+    const byType = groupMaterials([chain, lowPearl, clasp], "category", [
+      "Once",
+      "Casa Perla",
+    ]);
+    expect(byType.map((g) => g.label)).toEqual([
+      "Cadenas",
+      "Perlas y cuentas",
+      "Broches y argollas",
+    ]);
+    expect(byType[1]?.lowStockCount).toBe(1);
+
+    const bySupplier = groupMaterials([chain, lowPearl, clasp], "supplier", [
+      "Once",
+      "Casa Perla",
+    ]);
+    expect(bySupplier.map((g) => g.label)).toEqual(["Once", "Casa Perla"]);
+    expect(bySupplier[0]?.items).toHaveLength(2);
+
+    const lowOnly = filterMaterials([chain, lowPearl, clasp], "", "low_stock");
+    expect(lowOnly.map((m) => m.id)).toEqual(["mat-pearl-low"]);
+
+    const groupedCommands = ClaspCommandsLayer.pipe(
+      Layer.provide(
+        ClaspClient.testLayer({
+          suppliers: ["Once", "Casa Perla"],
+          materials: [chain, lowPearl, clasp],
+          forecasts: [],
+          designs: [],
+        })
+      )
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        // First 2 groups open by default; 3rd group collapsed
+        yield* play.expect(Locator.text("Baño dorado brillante.")).toExist();
+        yield* play
+          .expect(Locator.text("Tira de 40 cm con brillo natural."))
+          .toExist();
+        yield* play.expect(Locator.text("Broche Langosta 12mm")).toBeAbsent();
+
+        // Action buttons stay hidden until Acciones is pressed
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "+ Compré más" }))
+          .toBeAbsent();
+        yield* play.click(
+          HtmlLocator.role("button", { name: /Broches y argollas/u })
+        );
+        yield* play.expect(Locator.text("Broche Langosta 12mm")).toExist();
+        yield* play.expect(Locator.text("Acero quirúrgico.")).toExist();
+
+        // Switch to Stock bajo segment
+        yield* play.click(HtmlLocator.role("tab", { name: "Stock bajo (1)" }));
+        yield* play.expect(Locator.text("Perla Barroca 8mm")).toExist();
+        yield* play.expect(Locator.text("Cadena Rolo Dorada")).toBeAbsent();
+
+        // Reveal actions on the low-stock item, then hide again
+        yield* play.click(HtmlLocator.role("button", { name: "Acciones" }));
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "+ Compré más" }))
+          .toExist();
+        yield* play.click(HtmlLocator.role("button", { name: "Ocultar" }));
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "+ Compré más" }))
+          .toBeAbsent();
+
+        // Switch to Por local segment
+        yield* play.click(HtmlLocator.role("tab", { name: "Por local" }));
+        yield* play
+          .expect(HtmlLocator.role("button", { name: /Once/u }))
+          .toExist();
+        yield* play
+          .expect(HtmlLocator.role("button", { name: /Casa Perla/u }))
+          .toExist();
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/materials" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            groupedCommands
+          )
+        )
+      )
+    );
+  });
+
+  it("renders Modelos as category shelves with search, Ver todos grid, and detail drill-down", async () => {
+    const bracelet = {
+      design: {
+        id: "des-2",
+        name: "Pulsera Rolo Fina",
+        sku: "PUL-01",
+        category: "bracelet",
+        wholesalePriceMicros: toCostMicros(5000),
+        retailPriceMicros: toCostMicros(8900),
+        notes: "Cadena fina regulable.",
+        createdAt: "2026-12-13T00:00:00.000Z",
+        updatedAt: "2026-12-13T00:00:00.000Z",
+        archivedAt: null,
+      },
+      recipe: [
+        {
+          designId: "des-2",
+          materialId: "mat-pearl",
+          qtyPerUnitMillis: toQtyMillis(5),
+          notes: "",
+        },
+      ],
+      photos: [],
+      unitCostMicros: toCostMicros(2100),
+      canBuild: 12,
+    };
+    const necklace = {
+      design: {
+        id: "des-1",
+        name: "Collar Perla Clásico",
+        sku: "COL-PRL-01",
+        category: "necklace",
+        wholesalePriceMicros: toCostMicros(18_000),
+        retailPriceMicros: toCostMicros(28_000),
+        notes: "Se puede usar largo o con doble vuelta.",
+        createdAt: "2026-12-13T00:00:00.000Z",
+        updatedAt: "2026-12-13T00:00:00.000Z",
+        archivedAt: null,
+      },
+      recipe: [
+        {
+          designId: "des-1",
+          materialId: "mat-pearl",
+          qtyPerUnitMillis: toQtyMillis(42),
+          notes: "",
+        },
+      ],
+      photos: [],
+      unitCostMicros: toCostMicros(6300),
+      canBuild: 2,
+    };
+
+    const shelves = groupDesignsByCategory([bracelet, necklace], []);
+    expect(shelves.map((s) => s.label)).toEqual(["Collares", "Pulseras"]);
+    expect(
+      filterDesigns([bracelet, necklace], "pulsera", new Map()).map(
+        (d) => d.design.id
+      )
+    ).toEqual(["des-2"]);
+
+    const multiDesignCommands = ClaspCommandsLayer.pipe(
+      Layer.provide(
+        ClaspClient.testLayer({
+          suppliers: ["Once Perlas"],
+          materials: [pearl],
+          forecasts: [sampleForecast],
+          designs: [necklace, bracelet],
+        })
+      )
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play.expect(Locator.text("Collares (1)")).toExist();
+        yield* play.expect(Locator.text("Pulseras (1)")).toExist();
+
+        // Open category grid via Ver todos
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Ver todos en Pulseras" })
+        );
+        yield* play.expect(Locator.text("Pulseras (1)")).toExist();
+        yield* play.expect(Locator.text("Collar Perla Clásico")).toBeAbsent();
+
+        // Drill into detail from CategoryGrid, then return to Pulseras, then Modelos
+        yield* play.click(
+          HtmlLocator.role("button", { name: /Pulsera Rolo Fina/u })
+        );
+        yield* play.expect(Locator.text("Cadena fina regulable.")).toExist();
+        yield* play.click(HtmlLocator.role("button", { name: "Pulseras" }));
+        yield* play.expect(Locator.text("Pulseras (1)")).toExist();
+        yield* play.click(HtmlLocator.role("button", { name: "Modelos" }));
+        yield* play.expect(Locator.text("Collares (1)")).toExist();
+
+        // Search filters shelves live
+        const searchBox = HtmlLocator.role("searchbox", {
+          name: "Buscar modelo",
+        });
+        yield* play.type(searchBox, "rolo");
+        yield* play.expect(Locator.text("Pulsera Rolo Fina")).toExist();
+        yield* play.expect(Locator.text("Collar Perla Clásico")).toBeAbsent();
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/designs" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            multiDesignCommands
+          )
+        )
+      )
+    );
+  });
+
   it("injects #app-config safely and keeps strict camera-safe CSP", () => {
     const html =
-      '<!doctype html><html><head><title>Argolla</title></head><body><div id="app"></div></body></html>';
+      '<!doctype html><html><head><title>Warehouse</title></head><body><div id="app"></div></body></html>';
     const injected = injectRuntimeIntoHtml(html, {
-      siteOrigin: "https://argolla.hanifcarroll.com",
+      siteOrigin: "https://warehouse.hanifcarroll.com",
     });
     expect(injected).toContain('id="app-config"');
-    expect(injected).toContain("argolla.hanifcarroll.com");
+    expect(injected).toContain("warehouse.hanifcarroll.com");
     expect(EFFECT_UI_CSP).toContain("script-src 'self'");
     expect(EFFECT_UI_CSP).toContain("img-src 'self' data: blob: https:");
     expect(EFFECT_UI_CSP).toContain("frame-ancestors 'none'");

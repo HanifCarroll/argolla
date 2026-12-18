@@ -59,6 +59,7 @@ import { renderMaterialsView } from "./ui/MaterialsView.ts";
 import {
   AppMessage,
   AppModel,
+  DesignBrowseState,
   EMPTY_ADJUSTMENT_FORM,
   EMPTY_DESIGN_EDIT_FORM,
   EMPTY_DESIGN_FORM,
@@ -228,12 +229,36 @@ const mapVisionEstimate = (res: VisionEstimateCommandResult): AppMessage =>
 
 const routeTitle = (route: AppRoute): string =>
   AppRoute.match(route, {
-    Home: () => "Qué podés armar — Argolla",
-    Materials: () => "Insumos — Argolla",
-    Designs: () => "Modelos y recetas — Argolla",
-    Vision: () => "Foto IA — Argolla",
-    Login: () => "Ingresar — Argolla",
-    NotFound: () => "Página no encontrada — Argolla",
+    Home: () => "Qué podés armar — Warehouse",
+    Materials: () => "Insumos — Warehouse",
+    Designs: () => "Modelos — Warehouse",
+    Vision: () => "Foto IA — Warehouse",
+    Login: () => "Ingresar — Warehouse",
+    NotFound: () => "Página no encontrada — Warehouse",
+  });
+
+const ensureDesignDetailState = (
+  current: DesignBrowseState,
+  designId: string
+): DesignBrowseState =>
+  DesignBrowseState.match(current, {
+    Shelves: () =>
+      DesignBrowseState.Detail({
+        designId,
+        returnToCategory: Option.none(),
+      }),
+    CategoryGrid: ({ category }) =>
+      DesignBrowseState.Detail({
+        designId,
+        returnToCategory: Option.some(category),
+      }),
+    Detail: (detail) =>
+      detail.designId === designId
+        ? current
+        : DesignBrowseState.Detail({
+            designId,
+            returnToCategory: detail.returnToCategory,
+          }),
   });
 
 const navItems = (route: AppRoute) => [
@@ -338,7 +363,9 @@ export const App = Html.component({
       batchTargets: {},
       batchPlanResult: null,
       materialSearch: "",
-      materialLowStockOnly: false,
+      materialGroupMode: "category",
+      materialGroupOpen: {},
+      expandedMaterialActionsId: Option.none(),
       materialForm: EMPTY_MATERIAL_FORM,
       materialEditForm: EMPTY_MATERIAL_EDIT_FORM,
       confirmDeleteMaterialId: null,
@@ -347,6 +374,8 @@ export const App = Html.component({
       expandedHistoryMaterialId: null,
       expandedPriceHistory: [],
       expandedMovements: [],
+      designSearch: "",
+      designBrowseState: DesignBrowseState.Shelves(),
       designForm: EMPTY_DESIGN_FORM,
       designEditForm: EMPTY_DESIGN_EDIT_FORM,
       recipeEditor: EMPTY_RECIPE_EDITOR,
@@ -476,8 +505,62 @@ export const App = Html.component({
     UpdatedMaterialSearch: ($, { value }) =>
       $.evolve({ materialSearch: value }),
 
-    ToggledLowStockFilter: ($) =>
-      $.evolve({ materialLowStockOnly: !$.model.materialLowStockOnly }),
+    SetMaterialGroupMode: ($, { mode }) =>
+      $.evolve({ materialGroupMode: mode }),
+
+    ToggledMaterialGroup: ($, { key, currentlyOpen }) =>
+      $.evolve({
+        materialGroupOpen: {
+          ...$.model.materialGroupOpen,
+          [key]: !currentlyOpen,
+        },
+      }),
+
+    ToggledMaterialActions: ($, { materialId }) => {
+      const isClosing =
+        Option.isSome($.model.expandedMaterialActionsId) &&
+        $.model.expandedMaterialActionsId.value === materialId;
+      if (isClosing) {
+        return $.evolve({
+          expandedMaterialActionsId: Option.none(),
+          confirmDeleteMaterialId:
+            $.model.confirmDeleteMaterialId === materialId
+              ? null
+              : $.model.confirmDeleteMaterialId,
+          purchaseForm:
+            $.model.purchaseForm.materialId === materialId
+              ? EMPTY_PURCHASE_FORM
+              : $.model.purchaseForm,
+          adjustmentForm:
+            $.model.adjustmentForm.materialId === materialId
+              ? EMPTY_ADJUSTMENT_FORM
+              : $.model.adjustmentForm,
+          materialEditForm:
+            $.model.materialEditForm.materialId === materialId
+              ? EMPTY_MATERIAL_EDIT_FORM
+              : $.model.materialEditForm,
+          materialForm:
+            $.model.materialForm.anchorMaterialId === materialId
+              ? EMPTY_MATERIAL_FORM
+              : $.model.materialForm,
+          expandedHistoryMaterialId:
+            $.model.expandedHistoryMaterialId === materialId
+              ? null
+              : $.model.expandedHistoryMaterialId,
+        });
+      }
+      return $.evolve({
+        expandedMaterialActionsId: Option.some(materialId),
+        confirmDeleteMaterialId: null,
+        purchaseForm: EMPTY_PURCHASE_FORM,
+        adjustmentForm: EMPTY_ADJUSTMENT_FORM,
+        materialEditForm: EMPTY_MATERIAL_EDIT_FORM,
+        materialForm:
+          $.model.materialForm.anchorMaterialId === null
+            ? $.model.materialForm
+            : EMPTY_MATERIAL_FORM,
+      });
+    },
 
     ToggledNewMaterialForm: ($) => {
       const isTopOpen =
@@ -507,6 +590,7 @@ export const App = Html.component({
       );
       if (!found) return $.model;
       return $.evolve({
+        expandedMaterialActionsId: Option.some(found.id),
         materialEditForm: EMPTY_MATERIAL_EDIT_FORM,
         confirmDeleteMaterialId: null,
         purchaseForm: EMPTY_PURCHASE_FORM,
@@ -685,6 +769,7 @@ export const App = Html.component({
 
     RequestedConfirmDeleteMaterial: ($, { materialId }) =>
       $.evolve({
+        expandedMaterialActionsId: Option.some(materialId),
         confirmDeleteMaterialId:
           $.model.confirmDeleteMaterialId === materialId ? null : materialId,
         purchaseForm: EMPTY_PURCHASE_FORM,
@@ -702,6 +787,7 @@ export const App = Html.component({
       $.evolve({
         busy: true,
         confirmDeleteMaterialId: null,
+        expandedMaterialActionsId: Option.none(),
         statusBanner: Option.none(),
       }).run(
         DeleteMaterialCommand.make({ materialId }).pipe(
@@ -777,6 +863,7 @@ export const App = Html.component({
       );
       if (!found) return $.model;
       return $.evolve({
+        expandedMaterialActionsId: Option.some(found.id),
         confirmDeleteMaterialId: null,
         purchaseForm: EMPTY_PURCHASE_FORM,
         adjustmentForm: EMPTY_ADJUSTMENT_FORM,
@@ -969,6 +1056,7 @@ export const App = Html.component({
 
     OpenedPurchaseForm: ($, { materialId, supplierName }) =>
       $.evolve({
+        expandedMaterialActionsId: Option.some(materialId),
         confirmDeleteMaterialId: null,
         purchaseForm: {
           ...EMPTY_PURCHASE_FORM,
@@ -1021,6 +1109,7 @@ export const App = Html.component({
 
     OpenedAdjustmentForm: ($, { materialId }) =>
       $.evolve({
+        expandedMaterialActionsId: Option.some(materialId),
         confirmDeleteMaterialId: null,
         adjustmentForm: { ...EMPTY_ADJUSTMENT_FORM, materialId },
         purchaseForm: EMPTY_PURCHASE_FORM,
@@ -1075,7 +1164,10 @@ export const App = Html.component({
           expandedMovements: [],
         });
       }
-      return $.evolve({ busy: true }).run(
+      return $.evolve({
+        busy: true,
+        expandedMaterialActionsId: Option.some(materialId),
+      }).run(
         LoadMaterialHistoryCommand.make({ materialId }).pipe(
           Command.map((res) => mapHistory(materialId, res))
         )
@@ -1101,10 +1193,60 @@ export const App = Html.component({
             }),
           }),
 
+    UpdatedDesignSearch: ($, { value }) => $.evolve({ designSearch: value }),
+
+    OpenedDesignCategory: ($, { category }) =>
+      $.evolve({
+        designBrowseState: DesignBrowseState.CategoryGrid({ category }),
+      }),
+
+    ClosedDesignCategory: ($) =>
+      $.evolve({
+        designBrowseState: DesignBrowseState.Shelves(),
+      }),
+
+    OpenedDesignDetail: ($, { designId, returnToCategory }) =>
+      $.evolve({
+        designBrowseState: DesignBrowseState.Detail({
+          designId,
+          returnToCategory,
+        }),
+        designForm:
+          $.model.designForm.anchorDesignId === designId
+            ? $.model.designForm
+            : EMPTY_DESIGN_FORM,
+      }),
+
+    ClosedDesignDetail: ($) =>
+      $.evolve({
+        designBrowseState: DesignBrowseState.match($.model.designBrowseState, {
+          Shelves: () => DesignBrowseState.Shelves(),
+          CategoryGrid: ({ category }) =>
+            DesignBrowseState.CategoryGrid({ category }),
+          Detail: ({ returnToCategory }) =>
+            Option.match(returnToCategory, {
+              onNone: () => DesignBrowseState.Shelves(),
+              onSome: (category) =>
+                DesignBrowseState.CategoryGrid({ category }),
+            }),
+        }),
+        designEditForm: EMPTY_DESIGN_EDIT_FORM,
+        recipeEditor: EMPTY_RECIPE_EDITOR,
+        designForm:
+          $.model.designForm.anchorDesignId === null
+            ? $.model.designForm
+            : EMPTY_DESIGN_FORM,
+      }),
+
     ToggledNewDesignForm: ($) => {
       const isTopOpen =
         $.model.designForm.open && $.model.designForm.anchorDesignId === null;
       return $.evolve({
+        designBrowseState: DesignBrowseState.is("Detail")(
+          $.model.designBrowseState
+        )
+          ? DesignBrowseState.Shelves()
+          : $.model.designBrowseState,
         designForm: {
           ...EMPTY_DESIGN_FORM,
           open: !isTopOpen,
@@ -1128,6 +1270,10 @@ export const App = Html.component({
       );
       if (!found) return $.model;
       return $.evolve({
+        designBrowseState: ensureDesignDetailState(
+          $.model.designBrowseState,
+          found.design.id
+        ),
         designEditForm: EMPTY_DESIGN_EDIT_FORM,
         recipeEditor: EMPTY_RECIPE_EDITOR,
         designForm: {
@@ -1441,6 +1587,10 @@ export const App = Html.component({
       );
       if (!found) return $.model;
       return $.evolve({
+        designBrowseState: ensureDesignDetailState(
+          $.model.designBrowseState,
+          designId
+        ),
         designForm:
           $.model.designForm.anchorDesignId === null
             ? $.model.designForm
@@ -1547,6 +1697,10 @@ export const App = Html.component({
         (d) => d.design.id === designId
       );
       return $.evolve({
+        designBrowseState: ensureDesignDetailState(
+          $.model.designBrowseState,
+          designId
+        ),
         designForm:
           $.model.designForm.anchorDesignId === null
             ? $.model.designForm
@@ -1700,7 +1854,7 @@ export const App = Html.component({
         if (Option.isNone(qtyOpt)) {
           return $.evolve({
             statusBanner: failBanner(
-              "Cada insumo de la receta necesita una cantidad mayor a 0."
+              "Cada material necesita una cantidad mayor a 0."
             ),
           });
         }
@@ -2033,11 +2187,11 @@ export const App = Html.component({
                     .children(
                       h.img
                         .attr("src", "/icons/icon-192.png")
-                        .attr("alt", "Argolla")
+                        .attr("alt", "Warehouse")
                         .class(
                           "h-8 w-8 rounded-xl border border-border object-cover"
                         ),
-                      h.span.class("text-base").children("Argolla")
+                      h.span.class("text-base").children("Warehouse")
                     ),
 
                   isLogin
@@ -2069,7 +2223,7 @@ export const App = Html.component({
                                               .class(
                                                 `rounded-xl px-3.5 py-2 text-sm font-medium transition ${
                                                   active
-                                                    ? "bg-accent font-semibold text-foreground"
+                                                    ? "bg-accent font-semibold text-primary-text"
                                                     : "text-muted-foreground hover:bg-muted hover:text-foreground"
                                                 }`
                                               ),
@@ -2190,7 +2344,7 @@ export const App = Html.component({
                     .class(
                       `flex min-h-14 flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-[11px] font-semibold transition ${
                         item.active
-                          ? "bg-accent text-primary"
+                          ? "bg-accent text-primary-text"
                           : "text-muted-foreground hover:text-foreground"
                       }`
                     )

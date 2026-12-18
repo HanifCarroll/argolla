@@ -21,6 +21,23 @@ import {
   WorkspaceSnapshotSchema,
 } from "../services/ClaspClient.ts";
 
+export const MaterialGroupModeSchema = Schema.Literals([
+  "category",
+  "supplier",
+  "low_stock",
+]);
+export type MaterialGroupMode = typeof MaterialGroupModeSchema.Type;
+
+export const DesignBrowseState = UiSchema.TaggedEnum({
+  Shelves: {},
+  CategoryGrid: { category: Schema.String },
+  Detail: {
+    designId: Schema.String,
+    returnToCategory: Schema.Option(Schema.String),
+  },
+});
+export type DesignBrowseState = typeof DesignBrowseState.Type;
+
 export const MaterialFormStateSchema = Schema.Struct({
   open: Schema.Boolean,
   anchorMaterialId: Schema.NullOr(Schema.String),
@@ -187,7 +204,9 @@ export const AppModel = Schema.Struct({
   batchPlanResult: Schema.NullOr(BatchPlanResultSchema),
 
   materialSearch: Schema.String,
-  materialLowStockOnly: Schema.Boolean,
+  materialGroupMode: MaterialGroupModeSchema,
+  materialGroupOpen: Schema.Record(Schema.String, Schema.Boolean),
+  expandedMaterialActionsId: Schema.Option(Schema.String),
   materialForm: MaterialFormStateSchema,
   materialEditForm: MaterialEditFormStateSchema,
   confirmDeleteMaterialId: Schema.NullOr(Schema.String),
@@ -197,6 +216,8 @@ export const AppModel = Schema.Struct({
   expandedPriceHistory: Schema.Array(MaterialPriceHistorySchema),
   expandedMovements: Schema.Array(StockMovementSchema),
 
+  designSearch: Schema.String,
+  designBrowseState: DesignBrowseState,
   designForm: DesignFormStateSchema,
   designEditForm: DesignEditFormStateSchema,
   recipeEditor: RecipeEditorStateSchema,
@@ -231,7 +252,9 @@ export const AppMessage = UiSchema.TaggedEnum({
   },
 
   UpdatedMaterialSearch: { value: Schema.String },
-  ToggledLowStockFilter: {},
+  SetMaterialGroupMode: { mode: MaterialGroupModeSchema },
+  ToggledMaterialGroup: { key: Schema.String, currentlyOpen: Schema.Boolean },
+  ToggledMaterialActions: { materialId: Schema.String },
   ToggledNewMaterialForm: {},
   DuplicatedMaterial: { materialId: Schema.String },
   SetMaterialCostMode: { mode: Schema.Literals(["total", "unit"]) },
@@ -300,6 +323,14 @@ export const AppMessage = UiSchema.TaggedEnum({
     error: Schema.Option(Schema.String),
   },
 
+  UpdatedDesignSearch: { value: Schema.String },
+  OpenedDesignCategory: { category: Schema.String },
+  ClosedDesignCategory: {},
+  OpenedDesignDetail: {
+    designId: Schema.String,
+    returnToCategory: Schema.Option(Schema.String),
+  },
+  ClosedDesignDetail: {},
   ToggledNewDesignForm: {},
   DuplicatedDesign: { designId: Schema.String },
   ToggledCopyDesignRecipe: {},

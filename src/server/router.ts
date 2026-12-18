@@ -58,8 +58,8 @@ const authErrorHtmlResponse = (
   const html = [
     "<!doctype html>",
     '<html lang="es-AR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">',
-    `<title>${escapeHtml(title)} — Argolla</title>`,
-    "<style>body{font-family:system-ui,sans-serif;background:#FAF7F2;color:#221B17;margin:0;padding:2rem;display:grid;place-items:center;min-height:100vh}.card{max-width:26rem;background:#FFF;border:1px solid #E5DCD2;border-radius:1rem;padding:1.5rem}h1{margin:0 0 .5rem;font-size:1.25rem}p{margin:0 0 1.25rem;color:#5D524A;line-height:1.5}a{display:inline-block;background:#7C4A2D;color:#FFF;text-decoration:none;padding:.65rem 1rem;border-radius:.65rem;font-weight:600}</style>",
+    `<title>${escapeHtml(title)} — Warehouse</title>`,
+    "<style>body{font-family:system-ui,sans-serif;background:#F6F6F7;color:#141416;margin:0;padding:2rem;display:grid;place-items:center;min-height:100vh}.card{max-width:26rem;background:#FFF;border:1px solid #E5E5E7;border-radius:1rem;padding:1.5rem}h1{margin:0 0 .5rem;font-size:1.25rem}p{margin:0 0 1.25rem;color:#63636B;line-height:1.5}a{display:inline-block;background:#DF5686;color:#FFF;text-decoration:none;padding:.65rem 1rem;border-radius:9999px;font-weight:600}</style>",
     `</head><body><main class="card"><h1>${escapeHtml(title)}</h1><p>${escapeHtml(message)}</p><a href="/login">Volver a ingresar</a></main></body></html>`,
   ].join("");
 
