@@ -17,12 +17,12 @@ export function renderLoginView(h: Html.H<AppMessage>, model: AppModel) {
         .children(
           h.img
             .attr("src", "/icons/icon-192.png")
-            .attr("alt", "Argolla")
+            .attr("alt", "Warehouse")
             .class("h-12 w-12 rounded-2xl border border-border object-cover"),
           h.div.children(
             h.h1
               .class("text-xl font-semibold tracking-tight")
-              .children("Te damos la bienvenida a Argolla"),
+              .children("Te damos la bienvenida a Warehouse"),
             h.p
               .class("text-sm text-muted-foreground")
               .children("Tus insumos, costos en pesos y piezas por armar")

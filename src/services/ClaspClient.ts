@@ -1487,7 +1487,7 @@ export class SaveRecipeCommand extends Command.Service<SaveRecipeCommand>()(
         Effect.match(client.saveRecipe(payload), {
           onSuccess: (d) => ({
             ok: true as const,
-            message: `Receta de «${d.design.name}» guardada.`,
+            message: `Materiales de «${d.design.name}» guardados.`,
           }),
           onFailure: (err) => ({ ok: false as const, message: err.message }),
         });

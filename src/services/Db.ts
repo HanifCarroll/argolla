@@ -1733,7 +1733,7 @@ const makeD1Service = (
         if (referencing.length > 0) {
           const names = referencing.map((r) => `«${r.name}»`).join(", ");
           return yield* new ValidationError({
-            message: `No podés eliminar este insumo porque se usa en ${names}. Quitalo de la receta primero.`,
+            message: `No podés eliminar este insumo porque se usa en ${names}. Quitalo de los materiales primero.`,
           });
         }
         const deletedAt = yield* nowIso;
@@ -2415,7 +2415,7 @@ const makeD1Service = (
         const designWrap = yield* getDesignWithRecipeEffect(input.designId);
         if (designWrap.recipe.length === 0) {
           return yield* new ValidationError({
-            message: `El modelo «${designWrap.design.name}» todavía no tiene receta`,
+            message: `El modelo «${designWrap.design.name}» todavía no tiene materiales`,
           });
         }
 

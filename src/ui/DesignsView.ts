@@ -16,9 +16,24 @@ import {
   type Material,
 } from "../domain/types.ts";
 import { AppRoute } from "../routes.ts";
-import { makeChevronDownIcon, makeSearchIcon } from "./icons.ts";
+import {
+  filterDesigns,
+  formatDesignShelfLabel,
+  getDesignCardPriceMicros,
+  groupDesignsByCategory,
+  type DesignShelf,
+} from "./catalog.ts";
+import { ds, renderSearchField } from "./designSystem.ts";
+import {
+  makeChevronDownIcon,
+  makeChevronLeftIcon,
+  makeChevronRightIcon,
+  makeDesignsIcon,
+  makeSearchIcon,
+} from "./icons.ts";
 import {
   AppMessage,
+  DesignBrowseState,
   computeDraftRecipeCostMicros,
   filterRecipeMaterials,
   formatMaterialOptionLabel,
@@ -206,7 +221,7 @@ const renderCopiedRecipeToggle = (
     .children(
       h.input
         .attr("type", "checkbox")
-        .attr("aria-label", "Copiar receta del modelo")
+        .attr("aria-label", "Copiar materiales del modelo")
         .prop("checked", f.includeCopiedRecipe)
         .prop("disabled", model.busy)
         .on("change", () => AppMessage.ToggledCopyDesignRecipe())
@@ -217,7 +232,7 @@ const renderCopiedRecipeToggle = (
           h.p
             .class("font-semibold text-foreground")
             .children(
-              `Copiar receta (${f.copyRecipeLines.length} ${unitWord})`
+              `Copiar materiales (${f.copyRecipeLines.length} ${unitWord})`
             ),
           h.p
             .class("truncate text-[11px] text-muted-foreground")
@@ -361,7 +376,7 @@ const renderNewDesignForm = (
                 isInlineDuplicate &&
                   f.includeCopiedRecipe &&
                   f.copyRecipeLines.length > 0
-                  ? "Copiado de la receta original."
+                  ? "Copiado de los materiales originales."
                   : "Se calcula solo al cargar los insumos."
               )
           ),
@@ -623,15 +638,13 @@ const renderDesignCard = (
             ? AppMessage.ClosedRecipeEditor()
             : AppMessage.OpenedRecipeEditor({ designId: entry.design.id }),
         })
-          .class(
-            "min-h-10 rounded-xl bg-accent px-4 py-2 text-xs font-semibold hover:opacity-90"
-          )
+          .class(ds.btn.soft)
           .children(
             (() => {
-              if (isEditingRecipe) return "Cerrar receta";
+              if (isEditingRecipe) return "Cerrar materiales";
               return entry.recipe.length === 0
-                ? "Cargar insumos usados"
-                : "Editar receta";
+                ? "Cargar materiales"
+                : "Editar materiales";
             })()
           ),
         Button(h, {
@@ -640,17 +653,13 @@ const renderDesignCard = (
             ? AppMessage.ClosedDesignEditor()
             : AppMessage.OpenedDesignEditor({ designId: entry.design.id }),
         })
-          .class(
-            "min-h-10 rounded-xl border border-border bg-surface px-3.5 py-2 text-xs font-semibold hover:bg-muted"
-          )
+          .class(ds.btn.secondary)
           .children(isEditingDetails ? "Cerrar edición" : "Editar modelo"),
         Button(h, {
           props: { disabled: model.busy },
           onPress: AppMessage.DuplicatedDesign({ designId: entry.design.id }),
         })
-          .class(
-            "min-h-10 rounded-xl border border-border bg-surface px-3.5 py-2 text-xs font-semibold hover:bg-muted"
-          )
+          .class(ds.btn.secondary)
           .children(isDuplicating ? "Cancelar copia" : "Duplicar"),
         canAddCardPhotos
           ? FileDrop(h, {
@@ -1158,7 +1167,7 @@ const renderDesignCard = (
                                                           .class(
                                                             "rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
                                                           )
-                                                          .children("En receta")
+                                                          .children("Agregado")
                                                       : null,
                                                     combobox
                                                       .itemIndicator({
@@ -1214,82 +1223,309 @@ const renderDesignCard = (
                   .class(
                     "min-h-11 rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground"
                   )
-                  .children("Guardar receta")
+                  .children("Guardar materiales")
               )
             )
         : null
     );
 };
 
+const renderDesignBuildBadge = (
+  h: Html.H<AppMessage>,
+  entry: DesignWithRecipe
+) => {
+  if (entry.recipe.length === 0) {
+    return h.span.class("truncate").children("Sin materiales");
+  }
+  if (entry.canBuild <= 1) {
+    return h.span.class(ds.badge.low).children(`Armás ${entry.canBuild}`);
+  }
+  return h.span.class("shrink-0").children(`Armás ${entry.canBuild}`);
+};
+
+const renderDesignShelfCard = (
+  h: Html.H<AppMessage>,
+  entry: DesignWithRecipe,
+  options: {
+    readonly fullWidth: boolean;
+    readonly returnToCategory: Option.Option<string>;
+  }
+) => {
+  const [coverPhoto] = entry.photos;
+  const priceText = formatMoneyMicros(getDesignCardPriceMicros(entry));
+  const isLowBuildable = entry.recipe.length > 0 && entry.canBuild <= 1;
+
+  return Button(h, {
+    props: { disabled: false },
+    onPress: AppMessage.OpenedDesignDetail({
+      designId: entry.design.id,
+      returnToCategory: options.returnToCategory,
+    }),
+  })
+    .key(entry.design.id)
+    .class(
+      `${ds.card.base} ${
+        options.fullWidth ? "w-full" : "w-38 shrink-0 snap-start sm:w-44"
+      } block p-2 text-left transition hover:border-primary/50`
+    )
+    .children(
+      h.div
+        .class(
+          "mb-2 flex aspect-square w-full items-center justify-center overflow-hidden rounded-xl bg-muted/70"
+        )
+        .children(
+          coverPhoto
+            ? h.img
+                .attr("src", coverPhoto.url)
+                .attr("alt", entry.design.name)
+                .class("h-full w-full object-cover")
+            : makeDesignsIcon(h, "h-8 w-8 text-muted-foreground/45")
+        ),
+      h.p
+        .class("truncate text-xs font-semibold text-foreground")
+        .children(entry.design.name),
+      h.div
+        .class(
+          "mt-1 flex items-center gap-1.5 text-[11px] text-muted-foreground tabular-nums"
+        )
+        .children(
+          renderDesignBuildBadge(h, entry),
+          isLowBuildable
+            ? null
+            : h.span.class("text-muted-foreground/70").children("·"),
+          h.span.class("truncate").children(priceText)
+        )
+    );
+};
+
+const renderDesignShelf = (h: Html.H<AppMessage>, shelf: DesignShelf) =>
+  h.section
+    .key(shelf.category)
+    .class("space-y-2.5")
+    .children(
+      h.div.class("flex items-center justify-between gap-2").children(
+        h.h2
+          .class("text-sm font-semibold text-foreground")
+          .children(`${shelf.label} (${shelf.items.length})`),
+        Button(h, {
+          props: { disabled: false },
+          onPress: AppMessage.OpenedDesignCategory({
+            category: shelf.category,
+          }),
+        })
+          .attr("aria-label", `Ver todos en ${shelf.label}`)
+          .class(ds.btn.link)
+          .children(
+            h.span.children("Ver todos"),
+            makeChevronRightIcon(h, "h-3.5 w-3.5")
+          )
+      ),
+      h.div
+        .class(
+          "no-scrollbar flex snap-x snap-mandatory gap-3 overflow-x-auto pb-1.5"
+        )
+        .children(
+          ...shelf.items.map((entry) =>
+            renderDesignShelfCard(h, entry, {
+              fullWidth: false,
+              returnToCategory: Option.none(),
+            })
+          )
+        )
+    );
+
+const renderShelvesBody = (
+  h: Html.H<AppMessage>,
+  model: AppModel,
+  shelves: ReadonlyArray<DesignShelf>,
+  isTopNewFormOpen: boolean
+) => {
+  if (model.workspace.designs.length === 0) {
+    return h.div.class(ds.card.empty).children(
+      h.p
+        .class("text-sm text-muted-foreground")
+        .children(
+          "Todavía no hay modelos. Creá tu primer collar, pulsera o par de aros."
+        ),
+      isTopNewFormOpen
+        ? null
+        : Button(h, {
+            props: { disabled: model.busy },
+            onPress: AppMessage.ToggledNewDesignForm(),
+          })
+            .class(ds.btn.primaryBlock)
+            .children("+ Crear primer modelo")
+    );
+  }
+  if (shelves.length === 0) {
+    return h.div
+      .class(ds.card.empty)
+      .children(
+        h.p
+          .class("text-sm text-muted-foreground")
+          .children("No encontramos modelos con esa búsqueda.")
+      );
+  }
+  return h.div
+    .class("space-y-5")
+    .children(...shelves.map((shelf) => renderDesignShelf(h, shelf)));
+};
+
 export function renderDesignsView(h: Html.H<AppMessage>, model: AppModel) {
   const materialsById = new Map(
     model.workspace.materials.map((m) => [m.id, m])
   );
+  const isTopNewFormOpen =
+    model.designForm.open && model.designForm.anchorDesignId === null;
 
-  return h.div.class("space-y-5").children(
-    h.div.class("flex flex-wrap items-center justify-between gap-3").children(
-      h.div.children(
-        h.h1
-          .class("text-lg font-semibold tracking-tight sm:text-xl")
-          .children("Modelos y recetas"),
-        h.p
-          .class("text-xs text-muted-foreground")
-          .children(
-            "Armá cada modelo una vez y guardá qué lleva. Argolla calcula stock y costos solo."
-          )
-      ),
-      Button(h, {
-        props: { disabled: model.busy },
-        onPress: AppMessage.ToggledNewDesignForm(),
-      })
-        .class(
-          "min-h-11 rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground hover:opacity-95"
-        )
-        .children(
-          model.designForm.open && model.designForm.anchorDesignId === null
-            ? "Cerrar"
-            : "+ Nuevo modelo"
-        )
-    ),
-
-    model.designForm.open && model.designForm.anchorDesignId === null
-      ? renderNewDesignForm(h, model, false, materialsById)
-      : null,
-
-    model.workspace.designs.length === 0
-      ? h.div
-          .class(
-            "space-y-3 rounded-2xl border border-dashed border-border bg-surface p-6 text-center"
-          )
-          .children(
-            h.p
-              .class("text-sm text-muted-foreground")
-              .children(
-                "Todavía no hay modelos. Creá tu primer collar, pulsera o par de aros."
-              ),
-            model.designForm.open
-              ? null
-              : Button(h, {
-                  props: { disabled: model.busy },
-                  onPress: AppMessage.ToggledNewDesignForm(),
-                })
-                  .class(
-                    "min-h-11 rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground"
-                  )
-                  .children("+ Crear primer modelo")
-          )
-      : h.div
-          .class("space-y-3")
-          .children(
-            ...model.workspace.designs.map((d) =>
-              renderDesignCard(
-                h,
-                d,
-                materialsById,
-                model.workspace.materials,
-                model
-              )
-            )
-          )
+  const filteredDesigns = filterDesigns(
+    model.workspace.designs,
+    model.designSearch,
+    materialsById
   );
+
+  const renderShelvesView = () => {
+    const shelves = groupDesignsByCategory(
+      filteredDesigns,
+      model.workspace.customDesignTypes
+    );
+
+    return h.div
+      .key("designs-shelves")
+      .class("space-y-4")
+      .children(
+        h.div.class("flex items-center justify-between gap-3").children(
+          h.h1
+            .class("text-xl font-semibold tracking-tight text-foreground")
+            .children("Modelos"),
+          Button(h, {
+            props: { disabled: model.busy },
+            onPress: AppMessage.ToggledNewDesignForm(),
+          })
+            .class(ds.btn.primaryPill)
+            .children(isTopNewFormOpen ? "Cerrar" : "+ Nuevo")
+        ),
+
+        isTopNewFormOpen
+          ? renderNewDesignForm(h, model, false, materialsById)
+          : null,
+
+        renderSearchField(h, {
+          value: model.designSearch,
+          placeholder: "Buscar modelo...",
+          ariaLabel: "Buscar modelo",
+          onUpdate: (value) => AppMessage.UpdatedDesignSearch({ value }),
+        }),
+
+        renderShelvesBody(h, model, shelves, isTopNewFormOpen)
+      );
+  };
+
+  return DesignBrowseState.match(model.designBrowseState, {
+    Shelves: renderShelvesView,
+
+    CategoryGrid: ({ category }) => {
+      const categoryLabel = formatDesignShelfLabel(category);
+      const items = filteredDesigns.filter(
+        (entry) => entry.design.category === category
+      );
+
+      return h.div
+        .key(`designs-grid-${category}`)
+        .class("space-y-4")
+        .children(
+          h.div.class("flex items-center justify-between gap-3").children(
+            Button(h, {
+              props: { disabled: false },
+              onPress: AppMessage.ClosedDesignCategory(),
+            })
+              .class(
+                "inline-flex min-h-10 items-center gap-1 rounded-xl px-2 py-1.5 text-sm font-semibold text-primary-text transition hover:bg-accent"
+              )
+              .children(
+                makeChevronLeftIcon(h, "h-4 w-4"),
+                h.span.children("Modelos")
+              ),
+            Button(h, {
+              props: { disabled: model.busy },
+              onPress: AppMessage.ToggledNewDesignForm(),
+            })
+              .class(ds.btn.primaryPill)
+              .children(isTopNewFormOpen ? "Cerrar" : "+ Nuevo")
+          ),
+
+          h.h1
+            .class("text-xl font-semibold tracking-tight text-foreground")
+            .children(`${categoryLabel} (${items.length})`),
+
+          isTopNewFormOpen
+            ? renderNewDesignForm(h, model, false, materialsById)
+            : null,
+
+          renderSearchField(h, {
+            value: model.designSearch,
+            placeholder: "Buscar modelo...",
+            ariaLabel: "Buscar modelo",
+            onUpdate: (value) => AppMessage.UpdatedDesignSearch({ value }),
+          }),
+
+          items.length === 0
+            ? h.div
+                .class(ds.card.empty)
+                .children(
+                  h.p
+                    .class("text-sm text-muted-foreground")
+                    .children("No encontramos modelos en esta categoría.")
+                )
+            : h.div.class("grid grid-cols-2 gap-3 sm:grid-cols-3").children(
+                ...items.map((entry) =>
+                  renderDesignShelfCard(h, entry, {
+                    fullWidth: true,
+                    returnToCategory: Option.some(category),
+                  })
+                )
+              )
+        );
+    },
+
+    Detail: ({ designId, returnToCategory }) => {
+      const found = model.workspace.designs.find(
+        (entry) => entry.design.id === designId
+      );
+      if (!found) {
+        return renderShelvesView();
+      }
+      const backLabel = Option.match(returnToCategory, {
+        onNone: () => "Modelos",
+        onSome: formatDesignShelfLabel,
+      });
+
+      return h.div
+        .key(`designs-detail-${designId}`)
+        .class("space-y-4")
+        .children(
+          h.div.class("flex items-center justify-between gap-3").children(
+            Button(h, {
+              props: { disabled: false },
+              onPress: AppMessage.ClosedDesignDetail(),
+            })
+              .class(
+                "inline-flex min-h-10 items-center gap-1 rounded-xl px-2 py-1.5 text-sm font-semibold text-primary-text transition hover:bg-accent"
+              )
+              .children(
+                makeChevronLeftIcon(h, "h-4 w-4"),
+                h.span.children(backLabel)
+              )
+          ),
+
+          renderDesignCard(
+            h,
+            found,
+            materialsById,
+            model.workspace.materials,
+            model
+          )
+        );
+    },
+  });
 }

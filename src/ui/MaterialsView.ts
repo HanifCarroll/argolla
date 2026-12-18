@@ -14,10 +14,26 @@ import {
   type StockMovementKind,
 } from "../domain/types.ts";
 import {
+  countLowStockMaterials,
+  filterMaterials,
+  groupMaterials,
+  isMaterialGroupExpanded,
+  isMaterialLowStock,
+  materialGroupStateKey,
+  type MaterialGroup,
+} from "./catalog.ts";
+import { ds, renderSearchField } from "./designSystem.ts";
+import {
+  makeChevronDownIcon,
+  makeChevronRightIcon,
+  makeMaterialsIcon,
+} from "./icons.ts";
+import {
   AppMessage,
   computeMaterialUnitCostMicros,
   parsePositiveDecimal,
   type AppModel,
+  type MaterialGroupMode,
 } from "./model.ts";
 import { renderSelectOptions } from "./shared.ts";
 
@@ -914,12 +930,27 @@ const renderHistoryPanel = (
         )
     );
 
-const renderMaterialCard = (
+const formatMaterialMeta = (m: Material, mode: MaterialGroupMode): string => {
+  const code = m.supplierCode.trim();
+  const formattedCode = code.length > 0 ? `#${code}` : "";
+  if (mode === "supplier") {
+    return [CATEGORY_LABELS[m.category], formattedCode]
+      .filter((part) => part.length > 0)
+      .join(" · ");
+  }
+  const supplier = m.supplierName.trim();
+  const parts = [supplier, formattedCode].filter((part) => part.length > 0);
+  if (parts.length > 0) return parts.join(" · ");
+  return CATEGORY_LABELS[m.category];
+};
+
+const renderMaterialActionsDrawer = (
   h: Html.H<AppMessage>,
   m: Material,
-  model: AppModel
+  model: AppModel,
+  unitLabel: string,
+  stockText: string
 ) => {
-  const isLow = m.stockQtyMillis <= m.lowStockThresholdMillis;
   const isPurchasing = model.purchaseForm.materialId === m.id;
   const isAdjusting = model.adjustmentForm.materialId === m.id;
   const isEditing = model.materialEditForm.materialId === m.id;
@@ -927,287 +958,379 @@ const renderMaterialCard = (
     model.materialForm.open && model.materialForm.anchorMaterialId === m.id;
   const isConfirmingDelete = model.confirmDeleteMaterialId === m.id;
   const isHistoryOpen = model.expandedHistoryMaterialId === m.id;
+
+  return h.div.class(`${ds.card.inset} space-y-3 p-3`).children(
+    h.p
+      .class("text-[11px] text-muted-foreground tabular-nums")
+      .children(
+        `Stock actual: ${stockText} · Aviso bajo: ${formatQtyWithUnit(m.lowStockThresholdMillis, m.unit)} · ${CATEGORY_LABELS[m.category]}`
+      ),
+
+    h.div.class("flex flex-wrap gap-2").children(
+      Button(h, {
+        props: { disabled: model.busy },
+        onPress: isPurchasing
+          ? AppMessage.ClosedPurchaseForm()
+          : AppMessage.OpenedPurchaseForm({
+              materialId: m.id,
+              supplierName: m.supplierName,
+            }),
+      })
+        .class(ds.btn.soft)
+        .children(isPurchasing ? "Cancelar" : "+ Compré más"),
+
+      Button(h, {
+        props: { disabled: model.busy },
+        onPress: isAdjusting
+          ? AppMessage.ClosedAdjustmentForm()
+          : AppMessage.OpenedAdjustmentForm({ materialId: m.id }),
+      })
+        .class(ds.btn.secondary)
+        .children(isAdjusting ? "Cancelar" : "Corregir stock"),
+
+      Button(h, {
+        props: { disabled: model.busy },
+        onPress: isEditing
+          ? AppMessage.ClosedMaterialEditor()
+          : AppMessage.OpenedMaterialEditor({ materialId: m.id }),
+      })
+        .class(ds.btn.secondary)
+        .children(isEditing ? "Cerrar edición" : "Editar"),
+
+      Button(h, {
+        props: { disabled: model.busy },
+        onPress: AppMessage.DuplicatedMaterial({ materialId: m.id }),
+      })
+        .class(ds.btn.secondary)
+        .children(isDuplicating ? "Cancelar copia" : "Duplicar"),
+
+      Button(h, {
+        props: { disabled: model.busy },
+        onPress: AppMessage.RequestedToggleHistory({
+          materialId: m.id,
+        }),
+      })
+        .class(ds.btn.secondary)
+        .children(isHistoryOpen ? "Ocultar historial" : "Historial"),
+
+      Button(h, {
+        props: { disabled: model.busy },
+        onPress: AppMessage.RequestedConfirmDeleteMaterial({
+          materialId: m.id,
+        }),
+      })
+        .class(ds.btn.danger)
+        .children("Eliminar")
+    ),
+
+    isConfirmingDelete
+      ? h.div
+          .class(
+            "flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/40 bg-danger/10 px-3.5 py-3 text-xs"
+          )
+          .children(
+            h.p
+              .class("font-medium text-danger")
+              .children(`¿Seguro que querés eliminar «${m.name}»?`),
+            h.div.class("flex items-center gap-2").children(
+              Button(h, {
+                props: { disabled: model.busy },
+                onPress: AppMessage.CancelledDeleteMaterial(),
+              })
+                .class(
+                  "min-h-9 rounded-lg border border-border bg-surface px-3 font-semibold text-foreground hover:bg-muted"
+                )
+                .children("Cancelar"),
+              Button(h, {
+                props: { disabled: model.busy },
+                onPress: AppMessage.ConfirmedDeleteMaterial({
+                  materialId: m.id,
+                }),
+              })
+                .class(
+                  "min-h-9 rounded-lg bg-danger px-3.5 font-semibold text-white hover:opacity-95"
+                )
+                .children("Sí, eliminar")
+            )
+          )
+      : null,
+
+    isPurchasing ? renderPurchasePanel(h, unitLabel, model) : null,
+    isAdjusting ? renderAdjustmentPanel(h, unitLabel, model) : null,
+    isEditing ? renderMaterialEditPanel(h, m, model) : null,
+    isDuplicating ? renderMaterialCreateForm(h, model, true) : null,
+    isHistoryOpen ? renderHistoryPanel(h, m, unitLabel, model) : null
+  );
+};
+
+const hasOpenMaterialSubpanel = (m: Material, model: AppModel): boolean =>
+  model.purchaseForm.materialId === m.id ||
+  model.adjustmentForm.materialId === m.id ||
+  model.materialEditForm.materialId === m.id ||
+  (model.materialForm.open && model.materialForm.anchorMaterialId === m.id) ||
+  model.confirmDeleteMaterialId === m.id ||
+  model.expandedHistoryMaterialId === m.id;
+
+const renderMaterialRow = (
+  h: Html.H<AppMessage>,
+  m: Material,
+  model: AppModel
+) => {
+  const isLow = isMaterialLowStock(m);
+  const isActionsOpen =
+    (Option.isSome(model.expandedMaterialActionsId) &&
+      model.expandedMaterialActionsId.value === m.id) ||
+    hasOpenMaterialSubpanel(m, model);
+
   const unitLabel = formatUnitShort(m.unit);
+  const metaLine = formatMaterialMeta(m, model.materialGroupMode);
+  const stockText = formatQtyWithUnit(m.stockQtyMillis, m.unit);
+  const priceText = `${formatMoneyMicros(m.currentUnitCostMicros)}/${unitLabel}`;
 
   return h.article
     .key(m.id)
-    .class(
-      "space-y-3 rounded-2xl border border-border bg-surface p-4 shadow-xs"
-    )
+    .class("space-y-2 px-3.5 py-3")
     .children(
       h.div
-        .class("flex items-start justify-between gap-3")
+        .class("flex items-center justify-between gap-2.5")
         .children(
           h.div
-            .class("flex min-w-0 items-start gap-3")
+            .class("flex min-w-0 flex-1 items-center gap-3")
             .children(
               m.photoUrl
                 ? h.img
                     .attr("src", m.photoUrl)
                     .attr("alt", m.name)
                     .class(
-                      "h-14 w-14 shrink-0 rounded-xl border border-border object-cover"
+                      "h-10 w-10 shrink-0 rounded-xl border border-border object-cover"
                     )
-                : null,
-              h.div
-                .class("min-w-0 space-y-1")
-                .children(
-                  h.div
-                    .class("flex flex-wrap items-center gap-2")
-                    .children(
-                      h.h3.class("text-base font-semibold").children(m.name),
-                      h.span
-                        .class(
-                          "rounded-full bg-muted px-2.5 py-0.5 text-[11px] font-medium text-muted-foreground"
-                        )
-                        .children(CATEGORY_LABELS[m.category])
-                    ),
-                  h.div
+                : h.div
                     .class(
-                      "flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
+                      "flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-border bg-muted/70 text-muted-foreground"
                     )
-                    .children(
-                      h.span.children(m.supplierName),
-                      m.supplierCode
-                        ? h.span
-                            .class(
-                              "rounded-md bg-accent px-2 py-0.5 font-mono text-[11px] font-semibold text-foreground"
-                            )
-                            .children(`Cód: ${m.supplierCode}`)
-                        : null
-                    )
+                    .children(makeMaterialsIcon(h, "h-4 w-4")),
+              h.div
+                .class("min-w-0 flex-1")
+                .children(
+                  h.h3
+                    .class("truncate text-sm font-semibold text-foreground")
+                    .children(m.name),
+                  h.p
+                    .class("truncate text-xs text-muted-foreground")
+                    .children(metaLine)
                 )
             ),
           h.div
-            .class("shrink-0 text-right")
+            .class(
+              "flex shrink-0 items-center gap-1.5 text-right text-xs tabular-nums"
+            )
             .children(
-              h.p
-                .class(
-                  `text-base font-bold tabular-nums ${isLow ? "text-warning" : ""}`
-                )
-                .children(formatQtyWithUnit(m.stockQtyMillis, m.unit)),
-              h.p
-                .class("text-xs text-muted-foreground tabular-nums")
-                .children(
-                  `${formatMoneyMicros(m.currentUnitCostMicros)} / ${unitLabel}`
-                )
+              isLow
+                ? h.span.class(ds.badge.low).children(stockText)
+                : h.span
+                    .class("font-medium text-foreground")
+                    .children(stockText),
+              isLow
+                ? null
+                : h.span.class("text-muted-foreground").children("·"),
+              h.span.class("text-muted-foreground").children(priceText)
             )
         ),
 
       m.notes.trim().length > 0
-        ? h.div
+        ? h.p
             .class(
-              "rounded-xl border border-border/70 bg-background/70 px-3.5 py-2.5 text-xs"
+              "pl-[3.25rem] text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground"
             )
-            .children(
-              h.p
-                .class("mb-0.5 font-semibold text-muted-foreground")
-                .children("Notas"),
-              h.p.class("whitespace-pre-wrap text-foreground").children(m.notes)
-            )
+            .children(m.notes)
         : null,
 
-      h.div.class("flex flex-wrap gap-2").children(
+      h.div.class("flex items-center pl-[3.25rem]").children(
         Button(h, {
           props: { disabled: model.busy },
-          onPress: isPurchasing
-            ? AppMessage.ClosedPurchaseForm()
-            : AppMessage.OpenedPurchaseForm({
-                materialId: m.id,
-                supplierName: m.supplierName,
-              }),
+          onPress: AppMessage.ToggledMaterialActions({ materialId: m.id }),
         })
-          .class(
-            "min-h-10 rounded-xl bg-accent px-3.5 py-2 text-xs font-semibold hover:opacity-90"
+          .attr("aria-expanded", isActionsOpen ? "true" : "false")
+          .class(ds.btn.reveal)
+          .children(
+            h.span.children(isActionsOpen ? "Ocultar" : "Acciones"),
+            makeChevronDownIcon(
+              h,
+              `h-3.5 w-3.5 ${isActionsOpen ? "rotate-180" : ""}`
+            )
           )
-          .children(isPurchasing ? "Cancelar" : "+ Compré más"),
-
-        Button(h, {
-          props: { disabled: model.busy },
-          onPress: isAdjusting
-            ? AppMessage.ClosedAdjustmentForm()
-            : AppMessage.OpenedAdjustmentForm({ materialId: m.id }),
-        })
-          .class(
-            "min-h-10 rounded-xl border border-border px-3.5 py-2 text-xs font-semibold hover:bg-muted"
-          )
-          .children(isAdjusting ? "Cancelar" : "Corregir stock"),
-
-        Button(h, {
-          props: { disabled: model.busy },
-          onPress: isEditing
-            ? AppMessage.ClosedMaterialEditor()
-            : AppMessage.OpenedMaterialEditor({ materialId: m.id }),
-        })
-          .class(
-            "min-h-10 rounded-xl border border-border px-3.5 py-2 text-xs font-semibold hover:bg-muted"
-          )
-          .children(isEditing ? "Cerrar edición" : "Editar"),
-
-        Button(h, {
-          props: { disabled: model.busy },
-          onPress: AppMessage.DuplicatedMaterial({ materialId: m.id }),
-        })
-          .class(
-            "min-h-10 rounded-xl border border-border px-3.5 py-2 text-xs font-semibold hover:bg-muted"
-          )
-          .children(isDuplicating ? "Cancelar copia" : "Duplicar"),
-
-        Button(h, {
-          props: { disabled: model.busy },
-          onPress: AppMessage.RequestedToggleHistory({ materialId: m.id }),
-        })
-          .class(
-            "min-h-10 rounded-xl border border-border px-3.5 py-2 text-xs font-semibold hover:bg-muted"
-          )
-          .children(isHistoryOpen ? "Ocultar historial" : "Historial"),
-
-        Button(h, {
-          props: { disabled: model.busy },
-          onPress: AppMessage.RequestedConfirmDeleteMaterial({
-            materialId: m.id,
-          }),
-        })
-          .class(
-            "min-h-10 rounded-xl border border-danger/35 px-3.5 py-2 text-xs font-semibold text-danger hover:bg-danger/10"
-          )
-          .children("Eliminar")
       ),
 
-      isConfirmingDelete
-        ? h.div
-            .class(
-              "flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/40 bg-danger/10 px-3.5 py-3 text-xs"
-            )
-            .children(
-              h.p
-                .class("font-medium text-danger")
-                .children(`¿Seguro que querés eliminar «${m.name}»?`),
-              h.div.class("flex items-center gap-2").children(
-                Button(h, {
-                  props: { disabled: model.busy },
-                  onPress: AppMessage.CancelledDeleteMaterial(),
-                })
-                  .class(
-                    "min-h-9 rounded-lg border border-border bg-surface px-3 font-semibold text-foreground hover:bg-muted"
-                  )
-                  .children("Cancelar"),
-                Button(h, {
-                  props: { disabled: model.busy },
-                  onPress: AppMessage.ConfirmedDeleteMaterial({
-                    materialId: m.id,
-                  }),
-                })
-                  .class(
-                    "min-h-9 rounded-lg bg-danger px-3.5 font-semibold text-white hover:opacity-95"
-                  )
-                  .children("Sí, eliminar")
-              )
-            )
-        : null,
+      isActionsOpen
+        ? renderMaterialActionsDrawer(h, m, model, unitLabel, stockText)
+        : null
+    );
+};
 
-      isPurchasing ? renderPurchasePanel(h, unitLabel, model) : null,
-      isAdjusting ? renderAdjustmentPanel(h, unitLabel, model) : null,
-      isEditing ? renderMaterialEditPanel(h, m, model) : null,
-      isDuplicating ? renderMaterialCreateForm(h, model, true) : null,
-      isHistoryOpen ? renderHistoryPanel(h, m, unitLabel, model) : null
+const renderMaterialGroupCard = (
+  h: Html.H<AppMessage>,
+  group: MaterialGroup,
+  index: number,
+  model: AppModel
+) => {
+  const isOpen = isMaterialGroupExpanded({
+    mode: model.materialGroupMode,
+    groupKey: group.key,
+    index,
+    searchQuery: model.materialSearch,
+    openOverrides: model.materialGroupOpen,
+    expandedMaterialId: model.expandedMaterialActionsId,
+    items: group.items,
+  });
+  const stateKey = materialGroupStateKey(model.materialGroupMode, group.key);
+  const lowBadgeLabel =
+    group.lowStockCount === 1 ? "1 bajo" : `${group.lowStockCount} bajos`;
+  const showLowBadge =
+    group.lowStockCount > 0 && model.materialGroupMode !== "low_stock";
+
+  return h.section
+    .key(stateKey)
+    .class(`${ds.card.base} overflow-hidden`)
+    .children(
+      Button(h, {
+        props: { disabled: false },
+        onPress: AppMessage.ToggledMaterialGroup({
+          key: stateKey,
+          currentlyOpen: isOpen,
+        }),
+      })
+        .attr("aria-expanded", isOpen ? "true" : "false")
+        .class(
+          "flex min-h-12 w-full items-center justify-between gap-2 px-4 py-3 text-left transition hover:bg-muted/40"
+        )
+        .children(
+          h.span
+            .class("truncate text-sm font-semibold text-foreground")
+            .children(group.label),
+          h.div
+            .class("flex shrink-0 items-center gap-2")
+            .children(
+              h.span.class(ds.badge.count).children(String(group.items.length)),
+              showLowBadge
+                ? h.span.class(ds.badge.low).children(lowBadgeLabel)
+                : null,
+              h.span
+                .class("text-muted-foreground")
+                .children(
+                  isOpen
+                    ? makeChevronDownIcon(h, "h-4 w-4")
+                    : makeChevronRightIcon(h, "h-4 w-4")
+                )
+            )
+        ),
+
+      isOpen
+        ? h.div
+            .class("divide-y divide-border border-t border-border")
+            .children(...group.items.map((m) => renderMaterialRow(h, m, model)))
+        : null
     );
 };
 
 export function renderMaterialsView(h: Html.H<AppMessage>, model: AppModel) {
-  const query = model.materialSearch.trim().toLowerCase();
-  const filtered = model.workspace.materials.filter((m) => {
-    if (
-      model.materialLowStockOnly &&
-      m.stockQtyMillis > m.lowStockThresholdMillis
-    ) {
-      return false;
-    }
-    if (query.length > 0) {
-      const hay =
-        `${m.name} ${m.supplierName} ${m.supplierCode} ${m.notes}`.toLowerCase();
-      if (!hay.includes(query)) return false;
-    }
-    return true;
-  });
+  const totalLowStock = countLowStockMaterials(model.workspace.materials);
+  const filtered = filterMaterials(
+    model.workspace.materials,
+    model.materialSearch,
+    model.materialGroupMode
+  );
+  const groups = groupMaterials(
+    filtered,
+    model.materialGroupMode,
+    model.workspace.suppliers
+  );
 
   const isTopNewFormOpen =
     model.materialForm.open && model.materialForm.anchorMaterialId === null;
 
-  return h.div.class("space-y-5").children(
-    h.div.class("flex flex-wrap items-center justify-between gap-3").children(
-      h.div.children(
-        h.h1
-          .class("text-lg font-semibold tracking-tight sm:text-xl")
-          .children("Insumos"),
-        h.p
-          .class("text-xs text-muted-foreground")
-          .children("Tus cadenas, perlas, broches, códigos y precios.")
-      ),
+  const lowStockTabLabel =
+    totalLowStock > 0 ? `Stock bajo (${totalLowStock})` : "Stock bajo";
+
+  const segmentTabs: ReadonlyArray<{
+    readonly mode: MaterialGroupMode;
+    readonly label: string;
+  }> = [
+    { mode: "category", label: "Por tipo" },
+    { mode: "supplier", label: "Por local" },
+    { mode: "low_stock", label: lowStockTabLabel },
+  ];
+
+  const emptyMessage = (() => {
+    if (model.workspace.materials.length === 0) {
+      return "Todavía no cargaste insumos. Agregá tu primera cadena, perla o broche para empezar.";
+    }
+    if (
+      model.materialGroupMode === "low_stock" &&
+      model.materialSearch.trim().length === 0
+    ) {
+      return "No tenés insumos con stock bajo en este momento.";
+    }
+    return "No encontramos insumos con esa búsqueda.";
+  })();
+
+  return h.div.class("space-y-4").children(
+    h.div.class("flex items-center justify-between gap-3").children(
+      h.h1
+        .class("text-xl font-semibold tracking-tight text-foreground")
+        .children("Insumos"),
       Button(h, {
         props: { disabled: model.busy },
         onPress: AppMessage.ToggledNewMaterialForm(),
       })
-        .class(
-          "min-h-11 rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground hover:opacity-95"
-        )
-        .children(isTopNewFormOpen ? "Cerrar" : "+ Agregar insumo")
+        .class(ds.btn.primaryPill)
+        .children(isTopNewFormOpen ? "Cerrar" : "+ Agregar")
     ),
 
     isTopNewFormOpen ? renderMaterialCreateForm(h, model, false) : null,
 
-    h.div.class("flex flex-wrap items-center gap-2").children(
-      Input(h, {
-        props: { value: model.materialSearch, disabled: false },
-        onUpdate: ({ value }) => AppMessage.UpdatedMaterialSearch({ value }),
-      })
-        .attr("type", "search")
-        .attr("placeholder", "Buscá por nombre, local, código o notas...")
-        .class(
-          "min-h-11 min-w-52 flex-1 rounded-xl border border-border bg-surface px-3.5 text-base"
-        ),
-      Button(h, {
-        props: { disabled: false },
-        onPress: AppMessage.ToggledLowStockFilter(),
-      })
-        .class(
-          `min-h-11 rounded-xl border px-3.5 text-xs font-semibold ${
-            model.materialLowStockOnly
-              ? "border-warning bg-warning/15 text-warning"
-              : "border-border bg-surface hover:bg-muted"
-          }`
-        )
-        .children(
-          model.materialLowStockOnly ? "Solo stock bajo ✓" : "Stock bajo"
-        )
-    ),
+    renderSearchField(h, {
+      value: model.materialSearch,
+      placeholder: "Buscar insumo...",
+      ariaLabel: "Buscar insumo",
+      onUpdate: (value) => AppMessage.UpdatedMaterialSearch({ value }),
+    }),
 
-    filtered.length === 0
-      ? h.div
-          .class(
-            "space-y-3 rounded-2xl border border-dashed border-border bg-surface p-6 text-center"
-          )
-          .children(
-            h.p
-              .class("text-sm text-muted-foreground")
-              .children(
-                model.workspace.materials.length === 0
-                  ? "Todavía no cargaste insumos. Agregá tu primera cadena, perla o broche para empezar."
-                  : "No encontramos insumos con esa búsqueda."
-              ),
-            model.workspace.materials.length === 0 && !isTopNewFormOpen
-              ? Button(h, {
-                  props: { disabled: model.busy },
-                  onPress: AppMessage.ToggledNewMaterialForm(),
-                })
-                  .class(
-                    "min-h-11 rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground"
-                  )
-                  .children("+ Cargar primer insumo")
-              : null
-          )
+    h.div
+      .attr("role", "tablist")
+      .attr("aria-label", "Agrupar insumos")
+      .class(ds.segmented.track)
+      .children(
+        ...segmentTabs.map((tab) => {
+          const active = model.materialGroupMode === tab.mode;
+          return Button(h, {
+            props: { disabled: false },
+            onPress: AppMessage.SetMaterialGroupMode({ mode: tab.mode }),
+          })
+            .attr("role", "tab")
+            .attr("aria-selected", active ? "true" : "false")
+            .class(ds.segmented.item(active))
+            .children(tab.label);
+        })
+      ),
+
+    groups.length === 0
+      ? h.div.class(ds.card.empty).children(
+          h.p.class("text-sm text-muted-foreground").children(emptyMessage),
+          model.workspace.materials.length === 0 && !isTopNewFormOpen
+            ? Button(h, {
+                props: { disabled: model.busy },
+                onPress: AppMessage.ToggledNewMaterialForm(),
+              })
+                .class(ds.btn.primaryBlock)
+                .children("+ Cargar primer insumo")
+            : null
+        )
       : h.div
           .class("space-y-3")
-          .children(...filtered.map((m) => renderMaterialCard(h, m, model)))
+          .children(
+            ...groups.map((group, index) =>
+              renderMaterialGroupCard(h, group, index, model)
+            )
+          )
   );
 }

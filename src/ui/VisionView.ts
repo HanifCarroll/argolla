@@ -359,7 +359,7 @@ export function renderVisionView(h: Html.H<AppMessage>, model: AppModel) {
                       .class(
                         "min-h-11 rounded-xl border border-border px-4 text-sm font-semibold hover:bg-muted"
                       )
-                      .children("Usar estas cantidades como receta")
+                      .children("Usar estas cantidades como materiales")
                   : null
               )
             )

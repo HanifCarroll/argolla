@@ -37,10 +37,10 @@ export type AppRecipe = typeof AppRecipeSchema.Type;
 
 export const APP_RECIPE: AppRecipe = {
   slug: "argolla",
-  title: "Argolla",
+  title: "Warehouse",
   description:
-    "Control de insumos, precios en pesos, recetas y armado de bijouterie artesanal.",
-  origin: "https://argolla.hanifcarroll.com",
+    "Control de insumos, precios en pesos, materiales y armado de bijouterie artesanal.",
+  origin: "https://warehouse.hanifcarroll.com",
   visibility: "private",
   auth: "none",
   agentApi: false,

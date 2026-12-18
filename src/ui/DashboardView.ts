@@ -34,7 +34,7 @@ const renderGettingStartedCard = (
         h.p
           .class("text-xs text-muted-foreground")
           .children(
-            "Cargá tus insumos y recetas una sola vez. Después Argolla hace las cuentas por vos."
+            "Cargá tus insumos y materiales una sola vez. Después Warehouse hace las cuentas por vos."
           )
       ),
       h.div.class("space-y-2.5").children(
@@ -81,7 +81,7 @@ const renderGettingStartedCard = (
               h.div.children(
                 h.p
                   .class("text-sm font-semibold")
-                  .children("Creá un modelo y su receta"),
+                  .children("Creá un modelo y sus materiales"),
                 h.p
                   .class("text-xs text-muted-foreground")
                   .children("Anotá una vez qué lleva armar 1 pieza terminada.")
@@ -153,7 +153,7 @@ const renderForecastCard = (
   let badgeText = `Podés armar ${forecast.canBuild}`;
   if (!hasRecipe) {
     badgeClass = "bg-muted text-muted-foreground";
-    badgeText = "Falta la receta";
+    badgeText = "Faltan los materiales";
   } else if (forecast.canBuild === 0) {
     badgeClass = "bg-danger/15 text-danger";
     badgeText = "Faltan insumos";
@@ -241,7 +241,7 @@ const renderForecastCard = (
           : h.p
               .class("text-xs text-muted-foreground")
               .children(
-                "Cargá su receta en Modelos para ver cuántas podés armar."
+                "Cargá sus materiales en Modelos para ver cuántas podés armar."
               )
       ),
 
@@ -323,7 +323,7 @@ const renderForecastCard = (
             .class(
               "inline-flex min-h-11 items-center justify-center rounded-xl border border-border px-4 text-sm font-semibold hover:bg-muted"
             )
-            .children("Armar receta")
+            .children("Cargar materiales")
     );
 };
 
@@ -474,7 +474,7 @@ export function renderDashboardView(h: Html.H<AppMessage>, model: AppModel) {
               forecasts.length === 0
                 ? h.p
                     .class("text-xs text-muted-foreground")
-                    .children("Primero creá un modelo y su receta.")
+                    .children("Primero creá un modelo y sus materiales.")
                 : h.div.class("grid gap-2 sm:grid-cols-2").children(
                     ...forecasts.map((f) =>
                       h.div
