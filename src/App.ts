@@ -40,6 +40,7 @@ import {
   type AddDesignTypeCommandResult,
   type AddSupplierCommandResult,
   type BatchPlanCommandResult,
+  type CreateDesignCommandResult,
   type MaterialHistoryCommandResult,
   type PreparedPhotoResult,
   type SimpleMutationResult,
@@ -77,6 +78,7 @@ import {
   toCostMicrosChecked,
   toNonNegQtyMillisChecked,
   toQtyMillisChecked,
+  type RecipeDraftLine,
 } from "./ui/model.ts";
 import { renderVisionView } from "./ui/VisionView.ts";
 
@@ -144,6 +146,134 @@ const mapMutation = (res: SimpleMutationResult, reload = true): AppMessage =>
     message: res.message,
     reload: res.ok && reload,
   });
+
+const mapCreateDesign = (res: CreateDesignCommandResult): AppMessage =>
+  res.ok
+    ? AppMessage.CompletedCreateDesign({
+        ok: true,
+        design: res.design,
+        message: res.message,
+      })
+    : AppMessage.CompletedCreateDesign({
+        ok: false,
+        design: null,
+        message: res.message,
+      });
+
+const resolveMaterialQueryUpdate = (
+  prevAddMaterialId: string,
+  query: string,
+  clearSelection: boolean,
+  materials: ReadonlyArray<{
+    readonly id: string;
+    readonly name: string;
+    readonly unit: MaterialUnit;
+  }>
+): { readonly addMaterialId: string; readonly addMaterialQuery: string } => {
+  const selected =
+    prevAddMaterialId.length > 0
+      ? materials.find((m) => m.id === prevAddMaterialId)
+      : undefined;
+  const shouldClearId =
+    clearSelection &&
+    prevAddMaterialId.length > 0 &&
+    (!selected || formatMaterialOptionLabel(selected) !== query);
+  return {
+    addMaterialId: shouldClearId ? "" : prevAddMaterialId,
+    addMaterialQuery: query,
+  };
+};
+
+const addDraftRecipeLine = (
+  lines: ReadonlyArray<RecipeDraftLine>,
+  rawMaterialId: string,
+  rawQty: string
+):
+  | { readonly ok: true; readonly lines: ReadonlyArray<RecipeDraftLine> }
+  | { readonly ok: false; readonly message: string } => {
+  const matId = rawMaterialId.trim();
+  if (matId.length === 0) {
+    return { ok: false, message: "Elegí un insumo de la lista." };
+  }
+  const qtyOpt = parsePositiveDecimal(rawQty);
+  if (Option.isNone(qtyOpt)) {
+    return { ok: false, message: "Ingresá una cantidad mayor a 0." };
+  }
+  if (lines.some((l) => l.materialId === matId)) {
+    return {
+      ok: false,
+      message: "Ese insumo ya está en la lista. Cambiale el número ahí arriba.",
+    };
+  }
+  return {
+    ok: true,
+    lines: [...lines, { materialId: matId, qty: rawQty.trim(), notes: "" }],
+  };
+};
+
+interface ParsedRecipeLine {
+  readonly materialId: string;
+  readonly qtyPerUnitMillis: number;
+  readonly notes: string;
+}
+
+const parseRecipeSubmission = (
+  lines: ReadonlyArray<RecipeDraftLine>,
+  rawAddMaterialId: string,
+  rawAddQty: string
+):
+  | { readonly ok: true; readonly lines: ReadonlyArray<ParsedRecipeLine> }
+  | { readonly ok: false; readonly message: string } => {
+  const parsed: Array<ParsedRecipeLine> = [];
+  for (const line of lines) {
+    const qtyOpt = toQtyMillisChecked(line.qty);
+    if (Option.isNone(qtyOpt)) {
+      return {
+        ok: false,
+        message: "Cada material necesita una cantidad mayor a 0.",
+      };
+    }
+    parsed.push({
+      materialId: line.materialId,
+      qtyPerUnitMillis: qtyOpt.value,
+      notes: line.notes,
+    });
+  }
+
+  const pendingMatId = rawAddMaterialId.trim();
+  const pendingQtyRaw = rawAddQty.trim();
+  if (pendingMatId.length > 0 || pendingQtyRaw.length > 0) {
+    if (pendingMatId.length === 0) {
+      return {
+        ok: false,
+        message:
+          "Elegí un insumo de la lista para esa cantidad (o dejala vacía).",
+      };
+    }
+    if (parsed.some((line) => line.materialId === pendingMatId)) {
+      return {
+        ok: false,
+        message:
+          "Ese insumo ya está en la lista. Cambiale el número ahí arriba.",
+      };
+    }
+    const pendingQtyOpt = toQtyMillisChecked(pendingQtyRaw);
+    if (Option.isNone(pendingQtyOpt)) {
+      return {
+        ok: false,
+        message:
+          "Ingresá una cantidad mayor a 0 para el insumo elegido (o limpialo antes de guardar).",
+      };
+    }
+    parsed.push({
+      materialId: pendingMatId,
+      qtyPerUnitMillis: pendingQtyOpt.value,
+      notes: "",
+    });
+  }
+
+  return { ok: true, lines: parsed };
+};
 
 const mapAddDesignType = (res: AddDesignTypeCommandResult): AppMessage =>
   res.ok
@@ -1241,6 +1371,14 @@ export const App = Html.component({
     ToggledNewDesignForm: ($) => {
       const isTopOpen =
         $.model.designForm.open && $.model.designForm.anchorDesignId === null;
+      const defaultCategory = DesignBrowseState.match(
+        $.model.designBrowseState,
+        {
+          Shelves: () => EMPTY_DESIGN_FORM.category,
+          CategoryGrid: ({ category }) => category,
+          Detail: () => EMPTY_DESIGN_FORM.category,
+        }
+      );
       return $.evolve({
         designBrowseState: DesignBrowseState.is("Detail")(
           $.model.designBrowseState
@@ -1250,6 +1388,7 @@ export const App = Html.component({
         designForm: {
           ...EMPTY_DESIGN_FORM,
           open: !isTopOpen,
+          category: isTopOpen ? EMPTY_DESIGN_FORM.category : defaultCategory,
         },
         designEditForm: isTopOpen
           ? $.model.designEditForm
@@ -1277,49 +1416,24 @@ export const App = Html.component({
         designEditForm: EMPTY_DESIGN_EDIT_FORM,
         recipeEditor: EMPTY_RECIPE_EDITOR,
         designForm: {
+          ...EMPTY_DESIGN_FORM,
           open: true,
           anchorDesignId: found.design.id,
           name: `${found.design.name} (copia)`,
           sku: found.design.sku,
           category: found.design.category,
-          customCategory: "",
-          savingCustomType: false,
           wholesalePrice: formatInputMoney(found.design.wholesalePriceMicros),
           retailPrice: formatInputMoney(found.design.retailPriceMicros),
           notes: found.design.notes,
           photos: [],
-          copiedPhotos: found.photos.map((p) => ({
-            id: p.id,
-            url: p.url,
-          })),
-          copyRecipeLines: found.recipe.map((l) => ({
+          recipeLines: found.recipe.map((l) => ({
             materialId: l.materialId,
-            qtyPerUnitMillis: l.qtyPerUnitMillis,
+            qty: formatInputQty(l.qtyPerUnitMillis),
             notes: l.notes,
           })),
-          includeCopiedRecipe: found.recipe.length > 0,
-          preparingPhotos: false,
         },
       });
     },
-
-    ToggledCopyDesignRecipe: ($) =>
-      $.evolve({
-        designForm: {
-          ...$.model.designForm,
-          includeCopiedRecipe: !$.model.designForm.includeCopiedRecipe,
-        },
-      }),
-
-    RemovedCopiedDesignPhoto: ($, { photoId }) =>
-      $.evolve({
-        designForm: {
-          ...$.model.designForm,
-          copiedPhotos: $.model.designForm.copiedPhotos.filter(
-            (photo) => photo.id !== photoId
-          ),
-        },
-      }),
 
     UpdatedNewDesignField: ($, { field, value }) => {
       const prev = $.model.designForm;
@@ -1341,6 +1455,97 @@ export const App = Html.component({
       else if (field === "notes") next = { ...prev, notes: value };
       return $.evolve({ designForm: next });
     },
+
+    ToggledNewDesignMaterialPicker: ($, { open }) =>
+      $.evolve({
+        designForm: {
+          ...$.model.designForm,
+          addMaterialOpen: open,
+        },
+      }),
+
+    PickedNewDesignMaterial: ($, { materialId }) => {
+      const nextId = Option.getOrElse(materialId, () => "");
+      return $.evolve({
+        statusBanner: Option.isSome(materialId)
+          ? Option.none()
+          : $.model.statusBanner,
+        designForm: {
+          ...$.model.designForm,
+          addMaterialId: nextId,
+        },
+      });
+    },
+
+    UpdatedNewDesignMaterialQuery: ($, { query, clearSelection }) => {
+      const prev = $.model.designForm;
+      const updated = resolveMaterialQueryUpdate(
+        prev.addMaterialId,
+        query,
+        clearSelection,
+        $.model.workspace.materials
+      );
+      return $.evolve({
+        designForm: {
+          ...prev,
+          addMaterialId: updated.addMaterialId,
+          addMaterialQuery: updated.addMaterialQuery,
+        },
+      });
+    },
+
+    UpdatedNewDesignRecipeAddQty: ($, { value }) =>
+      $.evolve({
+        designForm: {
+          ...$.model.designForm,
+          addQty: value,
+        },
+      }),
+
+    AddedNewDesignRecipeLine: ($) => {
+      const f = $.model.designForm;
+      const added = addDraftRecipeLine(
+        f.recipeLines,
+        f.addMaterialId,
+        f.addQty
+      );
+      if (!added.ok) {
+        return $.evolve({
+          statusBanner: failBanner(added.message),
+        });
+      }
+      return $.evolve({
+        statusBanner: Option.none(),
+        designForm: {
+          ...f,
+          addMaterialId: "",
+          addMaterialQuery: "",
+          addMaterialOpen: false,
+          addQty: "",
+          recipeLines: [...added.lines],
+        },
+      });
+    },
+
+    UpdatedNewDesignRecipeLineQty: ($, { materialId, value }) =>
+      $.evolve({
+        designForm: {
+          ...$.model.designForm,
+          recipeLines: $.model.designForm.recipeLines.map((l) =>
+            l.materialId === materialId ? { ...l, qty: value } : l
+          ),
+        },
+      }),
+
+    RemovedNewDesignRecipeLine: ($, { materialId }) =>
+      $.evolve({
+        designForm: {
+          ...$.model.designForm,
+          recipeLines: $.model.designForm.recipeLines.filter(
+            (l) => l.materialId !== materialId
+          ),
+        },
+      }),
 
     SubmittedNewDesignType: ($) => {
       const rawName = $.model.designForm.customCategory.trim();
@@ -1382,10 +1587,7 @@ export const App = Html.component({
     },
 
     PickedDesignPhotos: ($, { files }) => {
-      const remaining =
-        MAX_DESIGN_PHOTOS -
-        ($.model.designForm.copiedPhotos.length +
-          $.model.designForm.photos.length);
+      const remaining = MAX_DESIGN_PHOTOS - $.model.designForm.photos.length;
       if (remaining <= 0) {
         return $.evolve({
           statusBanner: failBanner(
@@ -1421,13 +1623,9 @@ export const App = Html.component({
       }),
 
     CompletedPrepareDesignPhotos: ($, { photos, failedCount }) => {
-      const maxNewPhotos = Math.max(
-        0,
-        MAX_DESIGN_PHOTOS - $.model.designForm.copiedPhotos.length
-      );
       const merged = [...$.model.designForm.photos, ...photos].slice(
         0,
-        maxNewPhotos
+        MAX_DESIGN_PHOTOS
       );
       return $.evolve({
         designForm: {
@@ -1563,6 +1761,17 @@ export const App = Html.component({
         retailPriceMicros = retailOpt.value;
       }
 
+      const recipeResult = parseRecipeSubmission(
+        f.recipeLines,
+        f.addMaterialId,
+        f.addQty
+      );
+      if (!recipeResult.ok) {
+        return $.evolve({
+          statusBanner: failBanner(recipeResult.message),
+        });
+      }
+
       return $.evolve({ busy: true, statusBanner: Option.none() }).run(
         CreateDesignCommand.make({
           name: f.name.trim(),
@@ -1571,14 +1780,54 @@ export const App = Html.component({
           wholesalePriceMicros,
           retailPriceMicros,
           notes: f.notes.trim(),
-          recipe: f.includeCopiedRecipe ? [...f.copyRecipeLines] : [],
+          recipe: [...recipeResult.lines],
           photos: f.photos.map((p) => ({
             mimeType: p.mimeType,
             dataBase64: p.dataUrl,
           })),
-          copyPhotoIds: f.copiedPhotos.map((p) => p.id),
-        }).pipe(Command.map((res) => mapMutation(res)))
+        }).pipe(Command.map(mapCreateDesign))
       );
+    },
+
+    CompletedCreateDesign: ($, { ok, design, message }) => {
+      if (!ok || !design) {
+        return $.evolve({
+          busy: false,
+          statusBanner: failBanner(message),
+        });
+      }
+      const returnToCategory = DesignBrowseState.match(
+        $.model.designBrowseState,
+        {
+          Shelves: () => Option.none<string>(),
+          CategoryGrid: ({ category }) => Option.some(category),
+          Detail: ({ returnToCategory: existing }) => existing,
+        }
+      );
+      const otherDesigns = $.model.workspace.designs.filter(
+        (entry) => entry.design.id !== design.design.id
+      );
+      return $.evolve({
+        busy: false,
+        workspace: {
+          ...$.model.workspace,
+          designs: [design, ...otherDesigns],
+        },
+        designBrowseState: DesignBrowseState.Detail({
+          designId: design.design.id,
+          returnToCategory,
+        }),
+        designForm: EMPTY_DESIGN_FORM,
+        designEditForm: EMPTY_DESIGN_EDIT_FORM,
+        recipeEditor:
+          design.recipe.length === 0
+            ? {
+                ...EMPTY_RECIPE_EDITOR,
+                designId: design.design.id,
+              }
+            : EMPTY_RECIPE_EDITOR,
+        statusBanner: okBanner(message),
+      }).run(LoadWorkspaceCommand.make({}).pipe(Command.map(mapWorkspace)));
     },
 
     OpenedDesignEditor: ($, { designId }) => {
@@ -1767,42 +2016,27 @@ export const App = Html.component({
 
     UpdatedRecipeMaterialQuery: ($, { query, clearSelection }) => {
       const prev = $.model.recipeEditor;
-      const selected =
-        prev.addMaterialId.length > 0
-          ? $.model.workspace.materials.find((m) => m.id === prev.addMaterialId)
-          : undefined;
-      const shouldClearId =
-        clearSelection &&
-        prev.addMaterialId.length > 0 &&
-        (!selected || formatMaterialOptionLabel(selected) !== query);
+      const updated = resolveMaterialQueryUpdate(
+        prev.addMaterialId,
+        query,
+        clearSelection,
+        $.model.workspace.materials
+      );
       return $.evolve({
         recipeEditor: {
           ...prev,
-          addMaterialId: shouldClearId ? "" : prev.addMaterialId,
-          addMaterialQuery: query,
+          addMaterialId: updated.addMaterialId,
+          addMaterialQuery: updated.addMaterialQuery,
         },
       });
     },
 
     AddedRecipeDraftLine: ($) => {
       const ed = $.model.recipeEditor;
-      const matId = ed.addMaterialId.trim();
-      if (matId.length === 0) {
+      const added = addDraftRecipeLine(ed.lines, ed.addMaterialId, ed.addQty);
+      if (!added.ok) {
         return $.evolve({
-          statusBanner: failBanner("Elegí un insumo de la lista."),
-        });
-      }
-      const qtyOpt = parsePositiveDecimal(ed.addQty);
-      if (Option.isNone(qtyOpt)) {
-        return $.evolve({
-          statusBanner: failBanner("Ingresá una cantidad mayor a 0."),
-        });
-      }
-      if (ed.lines.some((l) => l.materialId === matId)) {
-        return $.evolve({
-          statusBanner: failBanner(
-            "Ese insumo ya está en la lista. Cambiale el número ahí arriba."
-          ),
+          statusBanner: failBanner(added.message),
         });
       }
       return $.evolve({
@@ -1813,10 +2047,7 @@ export const App = Html.component({
           addMaterialQuery: "",
           addMaterialOpen: false,
           addQty: "",
-          lines: [
-            ...ed.lines,
-            { materialId: matId, qty: ed.addQty.trim(), notes: "" },
-          ],
+          lines: [...added.lines],
         },
       });
     },
@@ -1844,30 +2075,20 @@ export const App = Html.component({
     SubmittedRecipe: ($) => {
       const ed = $.model.recipeEditor;
       if (!ed.designId) return $.model;
-      const parsedLines: Array<{
-        readonly materialId: string;
-        readonly qtyPerUnitMillis: number;
-        readonly notes: string;
-      }> = [];
-      for (const l of ed.lines) {
-        const qtyOpt = toQtyMillisChecked(l.qty);
-        if (Option.isNone(qtyOpt)) {
-          return $.evolve({
-            statusBanner: failBanner(
-              "Cada material necesita una cantidad mayor a 0."
-            ),
-          });
-        }
-        parsedLines.push({
-          materialId: l.materialId,
-          qtyPerUnitMillis: qtyOpt.value,
-          notes: l.notes,
+      const recipeResult = parseRecipeSubmission(
+        ed.lines,
+        ed.addMaterialId,
+        ed.addQty
+      );
+      if (!recipeResult.ok) {
+        return $.evolve({
+          statusBanner: failBanner(recipeResult.message),
         });
       }
       return $.evolve({ busy: true, statusBanner: Option.none() }).run(
         SaveRecipeCommand.make({
           designId: ed.designId,
-          lines: parsedLines,
+          lines: [...recipeResult.lines],
         }).pipe(Command.map((res) => mapMutation(res)))
       );
     },
@@ -2121,7 +2342,6 @@ export const App = Html.component({
         confirmDeleteMaterialId: ok ? null : $.model.confirmDeleteMaterialId,
         purchaseForm: ok ? EMPTY_PURCHASE_FORM : $.model.purchaseForm,
         adjustmentForm: ok ? EMPTY_ADJUSTMENT_FORM : $.model.adjustmentForm,
-        designForm: ok ? EMPTY_DESIGN_FORM : $.model.designForm,
         designEditForm: ok ? EMPTY_DESIGN_EDIT_FORM : $.model.designEditForm,
         recipeEditor: ok ? EMPTY_RECIPE_EDITOR : $.model.recipeEditor,
         visionLab: { ...$.model.visionLab, savingBenchmark: false },
