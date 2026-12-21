@@ -4,6 +4,7 @@ import { Option, Schema } from "effect";
 import {
   BatchPlanResultSchema,
   DesignCategorySchema,
+  DesignWithRecipeSchema,
   MaterialCategorySchema,
   MaterialPriceHistorySchema,
   MaterialUnitSchema,
@@ -96,19 +97,12 @@ export const AdjustmentFormStateSchema = Schema.Struct({
 });
 export type AdjustmentFormState = typeof AdjustmentFormStateSchema.Type;
 
-export const CopiedDesignPhotoPreviewSchema = Schema.Struct({
-  id: Schema.String,
-  url: Schema.String,
-});
-export type CopiedDesignPhotoPreview =
-  typeof CopiedDesignPhotoPreviewSchema.Type;
-
-export const CopiedRecipeLineSchema = Schema.Struct({
+export const RecipeDraftLineSchema = Schema.Struct({
   materialId: Schema.String,
-  qtyPerUnitMillis: Schema.Finite,
+  qty: Schema.String,
   notes: Schema.String,
 });
-export type CopiedRecipeLine = typeof CopiedRecipeLineSchema.Type;
+export type RecipeDraftLine = typeof RecipeDraftLineSchema.Type;
 
 export const DesignFormStateSchema = Schema.Struct({
   open: Schema.Boolean,
@@ -122,10 +116,12 @@ export const DesignFormStateSchema = Schema.Struct({
   retailPrice: Schema.String,
   notes: Schema.String,
   photos: Schema.Array(DraftDesignPhotoSchema),
-  copiedPhotos: Schema.Array(CopiedDesignPhotoPreviewSchema),
-  copyRecipeLines: Schema.Array(CopiedRecipeLineSchema),
-  includeCopiedRecipe: Schema.Boolean,
   preparingPhotos: Schema.Boolean,
+  recipeLines: Schema.Array(RecipeDraftLineSchema),
+  addMaterialId: Schema.String,
+  addMaterialQuery: Schema.String,
+  addMaterialOpen: Schema.Boolean,
+  addQty: Schema.String,
 });
 export type DesignFormState = typeof DesignFormStateSchema.Type;
 
@@ -140,13 +136,6 @@ export const DesignEditFormStateSchema = Schema.Struct({
   notes: Schema.String,
 });
 export type DesignEditFormState = typeof DesignEditFormStateSchema.Type;
-
-export const RecipeDraftLineSchema = Schema.Struct({
-  materialId: Schema.String,
-  qty: Schema.String,
-  notes: Schema.String,
-});
-export type RecipeDraftLine = typeof RecipeDraftLineSchema.Type;
 
 export const RecipeEditorStateSchema = Schema.Struct({
   designId: Schema.NullOr(Schema.String),
@@ -333,9 +322,20 @@ export const AppMessage = UiSchema.TaggedEnum({
   ClosedDesignDetail: {},
   ToggledNewDesignForm: {},
   DuplicatedDesign: { designId: Schema.String },
-  ToggledCopyDesignRecipe: {},
-  RemovedCopiedDesignPhoto: { photoId: Schema.String },
   UpdatedNewDesignField: { field: Schema.String, value: Schema.String },
+  ToggledNewDesignMaterialPicker: { open: Schema.Boolean },
+  PickedNewDesignMaterial: { materialId: Schema.Option(Schema.String) },
+  UpdatedNewDesignMaterialQuery: {
+    query: Schema.String,
+    clearSelection: Schema.Boolean,
+  },
+  UpdatedNewDesignRecipeAddQty: { value: Schema.String },
+  AddedNewDesignRecipeLine: {},
+  UpdatedNewDesignRecipeLineQty: {
+    materialId: Schema.String,
+    value: Schema.String,
+  },
+  RemovedNewDesignRecipeLine: { materialId: Schema.String },
   SubmittedNewDesignType: {},
   CompletedAddDesignType: {
     ok: Schema.Boolean,
@@ -366,6 +366,11 @@ export const AppMessage = UiSchema.TaggedEnum({
     photoId: Schema.String,
   },
   SubmittedNewDesign: {},
+  CompletedCreateDesign: {
+    ok: Schema.Boolean,
+    design: Schema.NullOr(DesignWithRecipeSchema),
+    message: Schema.String,
+  },
 
   OpenedDesignEditor: { designId: Schema.String },
   ClosedDesignEditor: {},
@@ -484,10 +489,12 @@ export const EMPTY_DESIGN_FORM: DesignFormState = {
   retailPrice: "",
   notes: "",
   photos: [],
-  copiedPhotos: [],
-  copyRecipeLines: [],
-  includeCopiedRecipe: false,
   preparingPhotos: false,
+  recipeLines: [],
+  addMaterialId: "",
+  addMaterialQuery: "",
+  addMaterialOpen: false,
+  addQty: "",
 };
 
 export const EMPTY_DESIGN_EDIT_FORM: DesignEditFormState = {

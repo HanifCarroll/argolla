@@ -38,6 +38,7 @@ import {
   filterRecipeMaterials,
   formatMaterialOptionLabel,
   type AppModel,
+  type RecipeDraftLine,
 } from "./model.ts";
 import { renderSelectOptions } from "./shared.ts";
 
@@ -59,33 +60,13 @@ const buildTypeOptions = (customDesignTypes: ReadonlyArray<string>) => [
   },
 ];
 
-const computeCopiedRecipeCostMicros = (
-  lines: ReadonlyArray<{
-    readonly materialId: string;
-    readonly qtyPerUnitMillis: number;
-  }>,
-  materialsById: ReadonlyMap<string, Material>
-): number => {
-  let total = 0;
-  for (const line of lines) {
-    const mat = materialsById.get(line.materialId);
-    if (mat) {
-      total += computeLineCostMicros(
-        line.qtyPerUnitMillis,
-        mat.currentUnitCostMicros
-      );
-    }
-  }
-  return total;
-};
-
 const renderDesignFormPhotosSection = (
   h: Html.H<AppMessage>,
   model: AppModel,
   isInlineDuplicate: boolean
 ) => {
   const f = model.designForm;
-  const totalPhotoCount = f.copiedPhotos.length + f.photos.length;
+  const totalPhotoCount = f.photos.length;
   const canAddMorePhotos = totalPhotoCount < MAX_DESIGN_PHOTOS;
   let triggerLabel = "Agregar más fotos";
   if (f.preparingPhotos) {
@@ -145,32 +126,6 @@ const renderDesignFormPhotosSection = (
     }),
     totalPhotoCount > 0
       ? h.div.class("grid grid-cols-3 gap-2.5 sm:grid-cols-4").children(
-          ...f.copiedPhotos.map((photo, index) =>
-            h.div
-              .key(`copied-${photo.id}`)
-              .class(
-                "relative aspect-square overflow-hidden rounded-xl border border-border bg-muted"
-              )
-              .children(
-                h.img
-                  .attr("src", photo.url)
-                  .attr("alt", `Foto copiada ${index + 1}`)
-                  .class("h-full w-full object-cover"),
-                Button(h, {
-                  props: {
-                    disabled: model.busy || f.preparingPhotos,
-                  },
-                  onPress: AppMessage.RemovedCopiedDesignPhoto({
-                    photoId: photo.id,
-                  }),
-                })
-                  .attr("aria-label", `Quitar foto copiada ${index + 1}`)
-                  .class(
-                    "absolute top-1.5 right-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-background/90 text-xs font-bold text-foreground shadow-sm hover:bg-background"
-                  )
-                  .children("×")
-              )
-          ),
           ...f.photos.map((photo, index) =>
             h.div
               .key(photo.id)
@@ -202,50 +157,429 @@ const renderDesignFormPhotosSection = (
   );
 };
 
-const renderCopiedRecipeToggle = (
+interface RecipeDraftEditorOptions {
+  readonly comboboxKey: string;
+  readonly lines: ReadonlyArray<RecipeDraftLine>;
+  readonly addMaterialId: string;
+  readonly addMaterialQuery: string;
+  readonly addMaterialOpen: boolean;
+  readonly addQty: string;
+  readonly busy: boolean;
+  readonly materialsById: ReadonlyMap<string, Material>;
+  readonly allMaterials: ReadonlyArray<Material>;
+  readonly containerClass: string;
+  readonly title: string;
+  readonly subtitle: string | null;
+  readonly showSaveButton: boolean;
+  readonly onTogglePicker: (open: boolean) => AppMessage;
+  readonly onPickMaterial: (materialId: Option.Option<string>) => AppMessage;
+  readonly onUpdateQuery: (
+    query: string,
+    clearSelection: boolean
+  ) => AppMessage;
+  readonly onUpdateAddQty: (value: string) => AppMessage;
+  readonly onAddLine: () => AppMessage;
+  readonly onUpdateLineQty: (materialId: string, value: string) => AppMessage;
+  readonly onRemoveLine: (materialId: string) => AppMessage;
+}
+
+const renderRecipeLinesEditor = (
+  h: Html.H<AppMessage>,
+  options: RecipeDraftEditorOptions
+) => {
+  const draftCostMicros = computeDraftRecipeCostMicros(
+    options.lines,
+    options.materialsById
+  );
+
+  return h.div.class(options.containerClass).children(
+    h.div
+      .class("flex items-start justify-between gap-2")
+      .children(
+        h.div
+          .class("space-y-0.5")
+          .children(
+            h.p.class("text-sm font-semibold").children(options.title),
+            options.subtitle
+              ? h.p
+                  .class("text-[11px] text-muted-foreground")
+                  .children(options.subtitle)
+              : null
+          ),
+        h.p
+          .class("shrink-0 text-sm font-semibold tabular-nums")
+          .children(`Costo: ${formatMoneyMicros(draftCostMicros)}`)
+      ),
+    ...options.lines.map((line) => {
+      const mat = options.materialsById.get(line.materialId);
+      return h.div
+        .key(line.materialId)
+        .class(
+          "flex items-center justify-between gap-2 rounded-xl border border-border bg-surface px-3 py-2"
+        )
+        .children(
+          h.span
+            .class("min-w-0 flex-1 truncate text-sm font-medium")
+            .children(
+              mat
+                ? `${mat.name} (${formatUnitShort(mat.unit)})`
+                : line.materialId
+            ),
+          Input(h, {
+            props: { value: line.qty, disabled: options.busy },
+            onUpdate: ({ value }) =>
+              options.onUpdateLineQty(line.materialId, value),
+          })
+            .attr("aria-label", mat ? `Cantidad de ${mat.name}` : "Cantidad")
+            .attr("type", "number")
+            .attr("step", "any")
+            .class(
+              "min-h-10 w-20 rounded-lg border border-border bg-background px-2 text-center text-base tabular-nums"
+            ),
+          Button(h, {
+            props: { disabled: options.busy },
+            onPress: options.onRemoveLine(line.materialId),
+          })
+            .class(
+              "min-h-10 rounded-lg border border-border px-2.5 text-xs text-danger hover:bg-muted"
+            )
+            .children("Quitar")
+        );
+    }),
+
+    options.allMaterials.length === 0
+      ? h.div
+          .class(
+            "flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-border bg-surface p-3"
+          )
+          .children(
+            h.span
+              .class("text-muted-foreground")
+              .children("Primero cargá tus insumos para poder elegirlos acá."),
+            h.a
+              .attr("href", AppRoute.Materials.href())
+              .class("font-semibold text-primary underline underline-offset-2")
+              .children("Ir a Insumos →")
+          )
+      : (() => {
+          const recipeLineIds = new Set(
+            options.lines.map((line) => line.materialId)
+          );
+          const allItems = options.allMaterials.map((m) => ({
+            value: m.id,
+            label: formatMaterialOptionLabel(m),
+          }));
+          const filteredItems = filterRecipeMaterials(
+            options.allMaterials,
+            options.addMaterialQuery
+          ).map((m) => ({
+            value: m.id,
+            label: formatMaterialOptionLabel(m),
+          }));
+          return h.div.class("flex flex-wrap items-center gap-2").children(
+            Combobox(h, {
+              key: options.comboboxKey,
+              props: {
+                open: options.addMaterialOpen,
+                value:
+                  options.addMaterialId === "" ? null : options.addMaterialId,
+                inputValue: options.addMaterialQuery,
+                items: allItems,
+                filteredItems,
+                autoHighlight: true,
+                openOnInputClick: true,
+                disabled: options.busy,
+                side: "bottom",
+                align: "start",
+                sideOffset: 6,
+                collisionAvoidance: {
+                  side: "flip",
+                  align: "shift",
+                },
+                collisionPadding: 12,
+                placeholder: "Buscá un insumo...",
+                dismissLabel: "Cerrar lista de insumos",
+              },
+              onEmit: {
+                RequestedOpen: () => options.onTogglePicker(true),
+                RequestedClose: () => options.onTogglePicker(false),
+                Picked: ({ value }) =>
+                  options.onPickMaterial(
+                    typeof value === "string" && value.length > 0
+                      ? Option.some(value)
+                      : Option.none()
+                  ),
+                RequestedInputValue: ({ inputValue, reason }) =>
+                  options.onUpdateQuery(
+                    inputValue,
+                    reason === "input-change" ||
+                      reason === "input-clear" ||
+                      reason === "clear-press"
+                  ),
+                Highlighted: Function.constUndefined,
+                Settled: Function.constUndefined,
+              },
+              view: (combobox) =>
+                h.div.class("min-w-44 flex-1").children(
+                  combobox
+                    .inputGroup(
+                      h.div.class(
+                        "flex min-h-10 w-full items-center gap-1.5 rounded-xl border border-border bg-surface pl-2.5 pr-1 text-foreground transition-colors focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20 data-[popup-open]:border-primary"
+                      )
+                    )
+                    .children(
+                      makeSearchIcon(
+                        h,
+                        "h-4 w-4 shrink-0 text-muted-foreground"
+                      ),
+                      combobox.input(
+                        h.input
+                          .attr("aria-label", "Insumo para agregar")
+                          .class(
+                            "min-h-10 min-w-0 flex-1 bg-transparent py-1.5 text-base text-foreground placeholder:text-muted-foreground focus:outline-none"
+                          )
+                      ),
+                      options.addMaterialQuery.length > 0 ||
+                        options.addMaterialId.length > 0
+                        ? combobox
+                            .clear({
+                              element: h.button
+                                .attr("aria-label", "Limpiar insumo")
+                                .class(
+                                  "flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
+                                ),
+                              keepMounted: true,
+                            })
+                            ?.children("×")
+                        : null,
+                      combobox
+                        .trigger(
+                          h.button
+                            .attr("aria-label", "Abrir lista de insumos")
+                            .class(
+                              "flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
+                            )
+                        )
+                        .children(
+                          combobox
+                            .icon(
+                              h.span.class(
+                                "inline-flex transition-transform data-[popup-open]:rotate-180"
+                              )
+                            )
+                            .children(makeChevronDownIcon(h, "h-4 w-4"))
+                        )
+                    ),
+                  combobox
+                    .positioner(
+                      h.div.class(
+                        "z-50 m-0 w-[min(calc(100vw-3rem),max(var(--anchor-width),22rem))] overflow-visible border-0 bg-transparent p-0"
+                      )
+                    )
+                    .children(
+                      combobox
+                        .popup(
+                          h.div.class(
+                            "overflow-hidden rounded-xl border border-border bg-surface text-foreground shadow-lg"
+                          )
+                        )
+                        .children(
+                          combobox
+                            .empty(
+                              h.div.class(
+                                "px-3 py-3 text-xs text-muted-foreground empty:hidden"
+                              )
+                            )
+                            .children("No encontramos insumos con ese texto."),
+                          combobox
+                            .list(
+                              h.div.class(
+                                "max-h-[min(15rem,calc(var(--available-height,15rem)-0.5rem))] divide-y divide-border/60 overflow-y-auto overscroll-contain"
+                              )
+                            )
+                            .children(
+                              ...combobox.items.map(({ value }) => {
+                                const mat = options.materialsById.get(value);
+                                if (!mat) return null;
+                                const supplier = mat.supplierName.trim();
+                                const code = mat.supplierCode.trim();
+                                const metaLine = [
+                                  formatUnitShort(mat.unit),
+                                  supplier,
+                                  code.length > 0 ? `#${code}` : "",
+                                  `Stock: ${formatQtyNumber(mat.stockQtyMillis)}`,
+                                ]
+                                  .filter((part) => part.length > 0)
+                                  .join(" · ");
+                                const alreadyInRecipe = recipeLineIds.has(
+                                  mat.id
+                                );
+                                return combobox
+                                  .item({
+                                    element: h.div.class(
+                                      "flex cursor-pointer items-center justify-between gap-2 px-3 py-2.5 text-left transition-colors data-[highlighted]:bg-accent/70 data-[selected]:bg-accent/50"
+                                    ),
+                                    value,
+                                  })
+                                  .children(
+                                    h.div
+                                      .class("min-w-0 flex-1")
+                                      .children(
+                                        h.p
+                                          .class(
+                                            "truncate text-sm font-medium text-foreground"
+                                          )
+                                          .children(mat.name),
+                                        h.p
+                                          .class(
+                                            "truncate text-[11px] text-muted-foreground tabular-nums"
+                                          )
+                                          .children(metaLine)
+                                      ),
+                                    h.div
+                                      .class(
+                                        "flex shrink-0 items-center gap-1.5"
+                                      )
+                                      .children(
+                                        alreadyInRecipe
+                                          ? h.span
+                                              .class(
+                                                "rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                                              )
+                                              .children("Agregado")
+                                          : null,
+                                        combobox
+                                          .itemIndicator({
+                                            element: h.span.class(
+                                              "text-xs font-semibold text-primary"
+                                            ),
+                                            value,
+                                          })
+                                          ?.children("✓")
+                                      )
+                                  );
+                              })
+                            )
+                        )
+                    )
+                ),
+            }),
+            Input(h, {
+              props: {
+                value: options.addQty,
+                disabled: options.busy,
+              },
+              onUpdate: ({ value }) => options.onUpdateAddQty(value),
+            })
+              .attr("aria-label", "Cantidad de insumo")
+              .attr("type", "number")
+              .attr("step", "any")
+              .attr("min", "0")
+              .attr("placeholder", "Cant.")
+              .class(
+                "min-h-10 w-24 rounded-xl border border-border bg-surface px-2 text-center text-base tabular-nums"
+              ),
+            Button(h, {
+              props: { disabled: options.busy },
+              onPress: options.onAddLine(),
+            })
+              .class(
+                "min-h-10 rounded-xl border border-border bg-surface px-3.5 text-xs font-semibold hover:bg-muted"
+              )
+              .children("+ Agregar")
+          );
+        })(),
+
+    options.showSaveButton
+      ? h.div.class("flex justify-end").children(
+          Button(h, {
+            props: { disabled: options.busy, focusableWhenDisabled: true },
+            onPress: AppMessage.SubmittedRecipe(),
+          })
+            .class(
+              "min-h-11 rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground"
+            )
+            .children("Guardar materiales")
+        )
+      : null
+  );
+};
+
+const renderDesignFormPricesSection = (
   h: Html.H<AppMessage>,
   model: AppModel,
-  isInlineDuplicate: boolean,
-  materialsById: ReadonlyMap<string, Material>
+  fieldBg: string,
+  draftRecipeCostMicros: number
 ) => {
   const f = model.designForm;
-  if (!isInlineDuplicate || f.copyRecipeLines.length === 0) return null;
-  const copiedRecipePreview = f.copyRecipeLines
-    .map((line) => materialsById.get(line.materialId)?.name ?? line.materialId)
-    .join(", ");
-  const unitWord = f.copyRecipeLines.length === 1 ? "insumo" : "insumos";
-  return h.label
-    .class(
-      "flex cursor-pointer items-start gap-2.5 rounded-xl border border-border bg-surface p-3 text-xs"
-    )
-    .children(
-      h.input
-        .attr("type", "checkbox")
-        .attr("aria-label", "Copiar materiales del modelo")
-        .prop("checked", f.includeCopiedRecipe)
-        .prop("disabled", model.busy)
-        .on("change", () => AppMessage.ToggledCopyDesignRecipe())
-        .class("mt-0.5 h-4 w-4 accent-primary"),
+  return h.div.class("space-y-2").children(
+    h.p.class("text-xs font-medium").children("Precios (en pesos $)"),
+    h.div.class("grid gap-3 sm:grid-cols-3").children(
       h.div
-        .class("min-w-0 flex-1 space-y-0.5")
-        .children(
-          h.p
-            .class("font-semibold text-foreground")
-            .children(
-              `Copiar materiales (${f.copyRecipeLines.length} ${unitWord})`
-            ),
-          h.p
-            .class("truncate text-[11px] text-muted-foreground")
-            .children(copiedRecipePreview)
+        .class(
+          "flex flex-col justify-center rounded-xl border border-border bg-muted/50 px-3.5 py-2.5"
         )
-    );
+        .children(
+          h.span
+            .class("text-xs font-medium text-muted-foreground")
+            .children("Costo (por insumos)"),
+          h.span
+            .class("text-base font-semibold tabular-nums")
+            .children(formatMoneyMicros(draftRecipeCostMicros)),
+          h.span
+            .class("text-[11px] text-muted-foreground")
+            .children(
+              f.recipeLines.length > 0
+                ? "Calculado según los insumos cargados."
+                : "Se calcula solo al cargar los insumos."
+            )
+        ),
+      h.label.class("block space-y-1 text-xs font-medium").children(
+        h.span.children("Venta a local ($, opcional)"),
+        Input(h, {
+          props: { value: f.wholesalePrice, disabled: model.busy },
+          onUpdate: ({ value }) =>
+            AppMessage.UpdatedNewDesignField({
+              field: "wholesalePrice",
+              value,
+            }),
+        })
+          .attr("type", "number")
+          .attr("step", "any")
+          .attr("min", "0")
+          .attr("placeholder", "Ej: 18000")
+          .class(
+            `min-h-11 w-full rounded-xl border border-border ${fieldBg} px-3.5 text-base tabular-nums`
+          )
+      ),
+      h.label.class("block space-y-1 text-xs font-medium").children(
+        h.span.children("Venta directa ($, opcional)"),
+        Input(h, {
+          props: { value: f.retailPrice, disabled: model.busy },
+          onUpdate: ({ value }) =>
+            AppMessage.UpdatedNewDesignField({
+              field: "retailPrice",
+              value,
+            }),
+        })
+          .attr("type", "number")
+          .attr("step", "any")
+          .attr("min", "0")
+          .attr("placeholder", "Ej: 28000")
+          .class(
+            `min-h-11 w-full rounded-xl border border-border ${fieldBg} px-3.5 text-base tabular-nums`
+          )
+      )
+    )
+  );
 };
 
 const renderNewDesignForm = (
   h: Html.H<AppMessage>,
   model: AppModel,
   isInlineDuplicate: boolean,
-  materialsById: ReadonlyMap<string, Material>
+  materialsById: ReadonlyMap<string, Material>,
+  allMaterials: ReadonlyArray<Material>
 ) => {
   const f = model.designForm;
   if (!f.open) return null;
@@ -255,9 +589,10 @@ const renderNewDesignForm = (
   const containerClass = isInlineDuplicate
     ? "space-y-4 rounded-xl border border-border bg-muted/40 p-3.5"
     : "space-y-4 rounded-2xl border border-border bg-surface p-4 shadow-xs sm:p-5";
-  const copiedRecipeCostMicros = f.includeCopiedRecipe
-    ? computeCopiedRecipeCostMicros(f.copyRecipeLines, materialsById)
-    : 0;
+  const draftRecipeCostMicros = computeDraftRecipeCostMicros(
+    f.recipeLines,
+    materialsById
+  );
 
   return h.section.class(containerClass).children(
     h.div.children(
@@ -356,70 +691,42 @@ const renderNewDesignForm = (
       )
     ),
 
-    h.div.class("space-y-2").children(
-      h.p.class("text-xs font-medium").children("Precios (en pesos $)"),
-      h.div.class("grid gap-3 sm:grid-cols-3").children(
-        h.div
-          .class(
-            "flex flex-col justify-center rounded-xl border border-border bg-muted/50 px-3.5 py-2.5"
-          )
-          .children(
-            h.span
-              .class("text-xs font-medium text-muted-foreground")
-              .children("Costo (por insumos)"),
-            h.span
-              .class("text-base font-semibold tabular-nums")
-              .children(formatMoneyMicros(copiedRecipeCostMicros)),
-            h.span
-              .class("text-[11px] text-muted-foreground")
-              .children(
-                isInlineDuplicate &&
-                  f.includeCopiedRecipe &&
-                  f.copyRecipeLines.length > 0
-                  ? "Copiado de los materiales originales."
-                  : "Se calcula solo al cargar los insumos."
-              )
-          ),
-        h.label.class("block space-y-1 text-xs font-medium").children(
-          h.span.children("Venta a local ($, opcional)"),
-          Input(h, {
-            props: { value: f.wholesalePrice, disabled: model.busy },
-            onUpdate: ({ value }) =>
-              AppMessage.UpdatedNewDesignField({
-                field: "wholesalePrice",
-                value,
-              }),
-          })
-            .attr("type", "number")
-            .attr("step", "any")
-            .attr("min", "0")
-            .attr("placeholder", "Ej: 18000")
-            .class(
-              `min-h-11 w-full rounded-xl border border-border ${fieldBg} px-3.5 text-base tabular-nums`
-            )
-        ),
-        h.label.class("block space-y-1 text-xs font-medium").children(
-          h.span.children("Venta directa ($, opcional)"),
-          Input(h, {
-            props: { value: f.retailPrice, disabled: model.busy },
-            onUpdate: ({ value }) =>
-              AppMessage.UpdatedNewDesignField({
-                field: "retailPrice",
-                value,
-              }),
-          })
-            .attr("type", "number")
-            .attr("step", "any")
-            .attr("min", "0")
-            .attr("placeholder", "Ej: 28000")
-            .class(
-              `min-h-11 w-full rounded-xl border border-border ${fieldBg} px-3.5 text-base tabular-nums`
-            )
-        )
-      )
-    ),
+    renderRecipeLinesEditor(h, {
+      comboboxKey: isInlineDuplicate
+        ? `dup-design-material-picker-${f.anchorDesignId ?? "copy"}`
+        : "new-design-material-picker",
+      lines: f.recipeLines,
+      addMaterialId: f.addMaterialId,
+      addMaterialQuery: f.addMaterialQuery,
+      addMaterialOpen: f.addMaterialOpen,
+      addQty: f.addQty,
+      busy: model.busy,
+      materialsById,
+      allMaterials,
+      containerClass: isInlineDuplicate
+        ? "space-y-3 rounded-xl border border-border bg-surface p-3.5 text-xs"
+        : "space-y-3 rounded-xl border border-border bg-muted/40 p-3.5 text-xs",
+      title: "Qué lleva 1 pieza",
+      subtitle: isInlineDuplicate
+        ? "Podés ajustar, quitar o sumar insumos antes de guardar."
+        : "Opcional: cargá los insumos ahora para calcular el costo en el momento.",
+      showSaveButton: false,
+      onTogglePicker: (open) =>
+        AppMessage.ToggledNewDesignMaterialPicker({ open }),
+      onPickMaterial: (materialId) =>
+        AppMessage.PickedNewDesignMaterial({ materialId }),
+      onUpdateQuery: (query, clearSelection) =>
+        AppMessage.UpdatedNewDesignMaterialQuery({ query, clearSelection }),
+      onUpdateAddQty: (value) =>
+        AppMessage.UpdatedNewDesignRecipeAddQty({ value }),
+      onAddLine: () => AppMessage.AddedNewDesignRecipeLine(),
+      onUpdateLineQty: (materialId, value) =>
+        AppMessage.UpdatedNewDesignRecipeLineQty({ materialId, value }),
+      onRemoveLine: (materialId) =>
+        AppMessage.RemovedNewDesignRecipeLine({ materialId }),
+    }),
 
-    renderCopiedRecipeToggle(h, model, isInlineDuplicate, materialsById),
+    renderDesignFormPricesSection(h, model, fieldBg, draftRecipeCostMicros),
 
     renderDesignFormPhotosSection(h, model, isInlineDuplicate),
 
@@ -480,9 +787,6 @@ const renderDesignCard = (
   const isDuplicating =
     model.designForm.open &&
     model.designForm.anchorDesignId === entry.design.id;
-  const draftCostMicros = isEditingRecipe
-    ? computeDraftRecipeCostMicros(model.recipeEditor.lines, materialsById)
-    : entry.unitCostMicros;
 
   const catLabel = formatDesignCategoryLabel(entry.design.category);
   const canAddCardPhotos = entry.photos.length < MAX_DESIGN_PHOTOS;
@@ -696,7 +1000,9 @@ const renderDesignCard = (
           : null
       ),
 
-      isDuplicating ? renderNewDesignForm(h, model, true, materialsById) : null,
+      isDuplicating
+        ? renderNewDesignForm(h, model, true, materialsById, allMaterials)
+        : null,
 
       isEditingDetails
         ? h.div
@@ -884,348 +1190,35 @@ const renderDesignCard = (
         : null,
 
       isEditingRecipe
-        ? h.div
-            .class(
-              "space-y-3 rounded-xl border border-border bg-muted/40 p-3.5 text-xs"
-            )
-            .children(
-              h.div
-                .class("flex items-center justify-between")
-                .children(
-                  h.p
-                    .class("text-sm font-semibold")
-                    .children("Qué lleva 1 pieza"),
-                  h.p
-                    .class("text-sm font-semibold tabular-nums")
-                    .children(`Costo: ${formatMoneyMicros(draftCostMicros)}`)
-                ),
-              ...model.recipeEditor.lines.map((line) => {
-                const mat = materialsById.get(line.materialId);
-                return h.div
-                  .class(
-                    "flex items-center justify-between gap-2 rounded-xl border border-border bg-surface px-3 py-2"
-                  )
-                  .children(
-                    h.span
-                      .class("min-w-0 flex-1 truncate text-sm font-medium")
-                      .children(
-                        mat
-                          ? `${mat.name} (${formatUnitShort(mat.unit)})`
-                          : line.materialId
-                      ),
-                    Input(h, {
-                      props: { value: line.qty, disabled: model.busy },
-                      onUpdate: ({ value }) =>
-                        AppMessage.UpdatedRecipeLineQty({
-                          materialId: line.materialId,
-                          value,
-                        }),
-                    })
-                      .attr("type", "number")
-                      .attr("step", "any")
-                      .class(
-                        "min-h-10 w-20 rounded-lg border border-border bg-background px-2 text-center text-base tabular-nums"
-                      ),
-                    Button(h, {
-                      props: { disabled: model.busy },
-                      onPress: AppMessage.RemovedRecipeDraftLine({
-                        materialId: line.materialId,
-                      }),
-                    })
-                      .class(
-                        "min-h-10 rounded-lg border border-border px-2.5 text-xs text-danger hover:bg-muted"
-                      )
-                      .children("Quitar")
-                  );
-              }),
-
-              allMaterials.length === 0
-                ? h.div
-                    .class(
-                      "flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-border bg-surface p-3"
-                    )
-                    .children(
-                      h.span
-                        .class("text-muted-foreground")
-                        .children(
-                          "Primero cargá tus insumos para poder elegirlos acá."
-                        ),
-                      h.a
-                        .attr("href", AppRoute.Materials.href())
-                        .class(
-                          "font-semibold text-primary underline underline-offset-2"
-                        )
-                        .children("Ir a Insumos →")
-                    )
-                : (() => {
-                    const recipeLineIds = new Set(
-                      model.recipeEditor.lines.map((line) => line.materialId)
-                    );
-                    const allItems = allMaterials.map((m) => ({
-                      value: m.id,
-                      label: formatMaterialOptionLabel(m),
-                    }));
-                    const filteredItems = filterRecipeMaterials(
-                      allMaterials,
-                      model.recipeEditor.addMaterialQuery
-                    ).map((m) => ({
-                      value: m.id,
-                      label: formatMaterialOptionLabel(m),
-                    }));
-                    return h.div
-                      .class("flex flex-wrap items-center gap-2")
-                      .children(
-                        Combobox(h, {
-                          key: `recipe-material-picker-${entry.design.id}`,
-                          props: {
-                            open: model.recipeEditor.addMaterialOpen,
-                            value:
-                              model.recipeEditor.addMaterialId === ""
-                                ? null
-                                : model.recipeEditor.addMaterialId,
-                            inputValue: model.recipeEditor.addMaterialQuery,
-                            items: allItems,
-                            filteredItems,
-                            autoHighlight: true,
-                            openOnInputClick: true,
-                            disabled: model.busy,
-                            side: "bottom",
-                            align: "start",
-                            sideOffset: 6,
-                            collisionAvoidance: {
-                              side: "flip",
-                              align: "shift",
-                            },
-                            collisionPadding: 12,
-                            placeholder: "Buscá un insumo...",
-                            dismissLabel: "Cerrar lista de insumos",
-                          },
-                          onEmit: {
-                            RequestedOpen: () =>
-                              AppMessage.ToggledRecipeMaterialPicker({
-                                open: true,
-                              }),
-                            RequestedClose: () =>
-                              AppMessage.ToggledRecipeMaterialPicker({
-                                open: false,
-                              }),
-                            Picked: ({ value }) =>
-                              AppMessage.PickedRecipeMaterial({
-                                materialId:
-                                  typeof value === "string" && value.length > 0
-                                    ? Option.some(value)
-                                    : Option.none(),
-                              }),
-                            RequestedInputValue: ({ inputValue, reason }) =>
-                              AppMessage.UpdatedRecipeMaterialQuery({
-                                query: inputValue,
-                                clearSelection:
-                                  reason === "input-change" ||
-                                  reason === "input-clear" ||
-                                  reason === "clear-press",
-                              }),
-                            Highlighted: Function.constUndefined,
-                            Settled: Function.constUndefined,
-                          },
-                          view: (combobox) =>
-                            h.div.class("min-w-44 flex-1").children(
-                              combobox
-                                .inputGroup(
-                                  h.div.class(
-                                    "flex min-h-10 w-full items-center gap-1.5 rounded-xl border border-border bg-surface pl-2.5 pr-1 text-foreground transition-colors focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20 data-[popup-open]:border-primary"
-                                  )
-                                )
-                                .children(
-                                  makeSearchIcon(
-                                    h,
-                                    "h-4 w-4 shrink-0 text-muted-foreground"
-                                  ),
-                                  combobox.input(
-                                    h.input
-                                      .attr("aria-label", "Insumo para agregar")
-                                      .class(
-                                        "min-h-10 min-w-0 flex-1 bg-transparent py-1.5 text-base text-foreground placeholder:text-muted-foreground focus:outline-none"
-                                      )
-                                  ),
-                                  model.recipeEditor.addMaterialQuery.length >
-                                    0 ||
-                                    model.recipeEditor.addMaterialId.length > 0
-                                    ? combobox
-                                        .clear({
-                                          element: h.button
-                                            .attr(
-                                              "aria-label",
-                                              "Limpiar insumo"
-                                            )
-                                            .class(
-                                              "flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
-                                            ),
-                                          keepMounted: true,
-                                        })
-                                        ?.children("×")
-                                    : null,
-                                  combobox
-                                    .trigger(
-                                      h.button
-                                        .attr(
-                                          "aria-label",
-                                          "Abrir lista de insumos"
-                                        )
-                                        .class(
-                                          "flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
-                                        )
-                                    )
-                                    .children(
-                                      combobox
-                                        .icon(
-                                          h.span.class(
-                                            "inline-flex transition-transform data-[popup-open]:rotate-180"
-                                          )
-                                        )
-                                        .children(
-                                          makeChevronDownIcon(h, "h-4 w-4")
-                                        )
-                                    )
-                                ),
-                              combobox
-                                .positioner(
-                                  h.div.class(
-                                    "z-50 m-0 w-[min(calc(100vw-3rem),max(var(--anchor-width),22rem))] overflow-visible border-0 bg-transparent p-0"
-                                  )
-                                )
-                                .children(
-                                  combobox
-                                    .popup(
-                                      h.div.class(
-                                        "overflow-hidden rounded-xl border border-border bg-surface text-foreground shadow-lg"
-                                      )
-                                    )
-                                    .children(
-                                      combobox
-                                        .empty(
-                                          h.div.class(
-                                            "px-3 py-3 text-xs text-muted-foreground empty:hidden"
-                                          )
-                                        )
-                                        .children(
-                                          "No encontramos insumos con ese texto."
-                                        ),
-                                      combobox
-                                        .list(
-                                          h.div.class(
-                                            "max-h-[min(15rem,calc(var(--available-height,15rem)-0.5rem))] divide-y divide-border/60 overflow-y-auto overscroll-contain"
-                                          )
-                                        )
-                                        .children(
-                                          ...combobox.items.map(({ value }) => {
-                                            const mat =
-                                              materialsById.get(value);
-                                            if (!mat) return null;
-                                            const supplier =
-                                              mat.supplierName.trim();
-                                            const code =
-                                              mat.supplierCode.trim();
-                                            const metaLine = [
-                                              formatUnitShort(mat.unit),
-                                              supplier,
-                                              code.length > 0 ? `#${code}` : "",
-                                              `Stock: ${formatQtyNumber(mat.stockQtyMillis)}`,
-                                            ]
-                                              .filter((part) => part.length > 0)
-                                              .join(" · ");
-                                            const alreadyInRecipe =
-                                              recipeLineIds.has(mat.id);
-                                            return combobox
-                                              .item({
-                                                element: h.div.class(
-                                                  "flex cursor-pointer items-center justify-between gap-2 px-3 py-2.5 text-left transition-colors data-[highlighted]:bg-accent/70 data-[selected]:bg-accent/50"
-                                                ),
-                                                value,
-                                              })
-                                              .children(
-                                                h.div
-                                                  .class("min-w-0 flex-1")
-                                                  .children(
-                                                    h.p
-                                                      .class(
-                                                        "truncate text-sm font-medium text-foreground"
-                                                      )
-                                                      .children(mat.name),
-                                                    h.p
-                                                      .class(
-                                                        "truncate text-[11px] text-muted-foreground tabular-nums"
-                                                      )
-                                                      .children(metaLine)
-                                                  ),
-                                                h.div
-                                                  .class(
-                                                    "flex shrink-0 items-center gap-1.5"
-                                                  )
-                                                  .children(
-                                                    alreadyInRecipe
-                                                      ? h.span
-                                                          .class(
-                                                            "rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
-                                                          )
-                                                          .children("Agregado")
-                                                      : null,
-                                                    combobox
-                                                      .itemIndicator({
-                                                        element: h.span.class(
-                                                          "text-xs font-semibold text-primary"
-                                                        ),
-                                                        value,
-                                                      })
-                                                      ?.children("✓")
-                                                  )
-                                              );
-                                          })
-                                        )
-                                    )
-                                )
-                            ),
-                        }),
-                        Input(h, {
-                          props: {
-                            value: model.recipeEditor.addQty,
-                            disabled: model.busy,
-                          },
-                          onUpdate: ({ value }) =>
-                            AppMessage.UpdatedRecipeAddField({
-                              field: "addQty",
-                              value,
-                            }),
-                        })
-                          .attr("aria-label", "Cantidad de insumo")
-                          .attr("type", "number")
-                          .attr("step", "any")
-                          .attr("min", "0")
-                          .attr("placeholder", "Cant.")
-                          .class(
-                            "min-h-10 w-24 rounded-xl border border-border bg-surface px-2 text-center text-base tabular-nums"
-                          ),
-                        Button(h, {
-                          props: { disabled: model.busy },
-                          onPress: AppMessage.AddedRecipeDraftLine(),
-                        })
-                          .class(
-                            "min-h-10 rounded-xl border border-border bg-surface px-3.5 text-xs font-semibold hover:bg-muted"
-                          )
-                          .children("+ Agregar")
-                      );
-                  })(),
-
-              h.div.class("flex justify-end").children(
-                Button(h, {
-                  props: { disabled: model.busy, focusableWhenDisabled: true },
-                  onPress: AppMessage.SubmittedRecipe(),
-                })
-                  .class(
-                    "min-h-11 rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground"
-                  )
-                  .children("Guardar materiales")
-              )
-            )
+        ? renderRecipeLinesEditor(h, {
+            comboboxKey: `recipe-material-picker-${entry.design.id}`,
+            lines: model.recipeEditor.lines,
+            addMaterialId: model.recipeEditor.addMaterialId,
+            addMaterialQuery: model.recipeEditor.addMaterialQuery,
+            addMaterialOpen: model.recipeEditor.addMaterialOpen,
+            addQty: model.recipeEditor.addQty,
+            busy: model.busy,
+            materialsById,
+            allMaterials,
+            containerClass:
+              "space-y-3 rounded-xl border border-border bg-muted/40 p-3.5 text-xs",
+            title: "Qué lleva 1 pieza",
+            subtitle: null,
+            showSaveButton: true,
+            onTogglePicker: (open) =>
+              AppMessage.ToggledRecipeMaterialPicker({ open }),
+            onPickMaterial: (materialId) =>
+              AppMessage.PickedRecipeMaterial({ materialId }),
+            onUpdateQuery: (query, clearSelection) =>
+              AppMessage.UpdatedRecipeMaterialQuery({ query, clearSelection }),
+            onUpdateAddQty: (value) =>
+              AppMessage.UpdatedRecipeAddField({ field: "addQty", value }),
+            onAddLine: () => AppMessage.AddedRecipeDraftLine(),
+            onUpdateLineQty: (materialId, value) =>
+              AppMessage.UpdatedRecipeLineQty({ materialId, value }),
+            onRemoveLine: (materialId) =>
+              AppMessage.RemovedRecipeDraftLine({ materialId }),
+          })
         : null
     );
 };
@@ -1407,7 +1400,13 @@ export function renderDesignsView(h: Html.H<AppMessage>, model: AppModel) {
         ),
 
         isTopNewFormOpen
-          ? renderNewDesignForm(h, model, false, materialsById)
+          ? renderNewDesignForm(
+              h,
+              model,
+              false,
+              materialsById,
+              model.workspace.materials
+            )
           : null,
 
         renderSearchField(h, {
@@ -1459,7 +1458,13 @@ export function renderDesignsView(h: Html.H<AppMessage>, model: AppModel) {
             .children(`${categoryLabel} (${items.length})`),
 
           isTopNewFormOpen
-            ? renderNewDesignForm(h, model, false, materialsById)
+            ? renderNewDesignForm(
+                h,
+                model,
+                false,
+                materialsById,
+                model.workspace.materials
+              )
             : null,
 
           renderSearchField(h, {

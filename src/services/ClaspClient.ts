@@ -94,6 +94,20 @@ export const SimpleMutationResultSchema = Schema.Union([
 ]);
 export type SimpleMutationResult = typeof SimpleMutationResultSchema.Type;
 
+export const CreateDesignCommandResultSchema = Schema.Union([
+  Schema.Struct({
+    ok: Schema.Literal(true),
+    design: DesignWithRecipeSchema,
+    message: Schema.String,
+  }),
+  Schema.Struct({
+    ok: Schema.Literal(false),
+    message: Schema.String,
+  }),
+]);
+export type CreateDesignCommandResult =
+  typeof CreateDesignCommandResultSchema.Type;
+
 export const BatchPlanCommandResultSchema = Schema.Union([
   Schema.Struct({
     ok: Schema.Literal(true),
@@ -894,9 +908,43 @@ export class ClaspClient extends Context.Service<
       },
       ...initial,
     };
+    let designs: Array<DesignWithRecipe> = [...snapshot.designs];
+    let createdDesignCount = 0;
+    const materialsById = new Map(snapshot.materials.map((m) => [m.id, m]));
+    const computeTestDesignStats = (
+      recipe: ReadonlyArray<{
+        readonly materialId: string;
+        readonly qtyPerUnitMillis: number;
+      }>
+    ) => {
+      let unitCostMicros = 0;
+      let canBuild = recipe.length === 0 ? 0 : Number.POSITIVE_INFINITY;
+      for (const line of recipe) {
+        const mat = materialsById.get(line.materialId);
+        if (!mat) {
+          canBuild = 0;
+          continue;
+        }
+        unitCostMicros += Math.round(
+          (line.qtyPerUnitMillis * mat.currentUnitCostMicros) / 1000
+        );
+        const lineCapacity =
+          line.qtyPerUnitMillis > 0
+            ? Math.floor(mat.stockQtyMillis / line.qtyPerUnitMillis)
+            : 0;
+        canBuild = Math.min(canBuild, lineCapacity);
+      }
+      return {
+        unitCostMicros,
+        canBuild: Number.isFinite(canBuild) ? canBuild : 0,
+      };
+    };
 
     return Layer.succeed(ClaspClient, {
-      loadWorkspace: Effect.succeed(snapshot),
+      loadWorkspace: Effect.sync(() => ({
+        ...snapshot,
+        designs: [...designs],
+      })),
       loadMaterialHistory: () =>
         Effect.succeed({ priceHistory: [], movements: [] }),
       createMaterial: (payload) =>
@@ -950,48 +998,59 @@ export class ClaspClient extends Context.Service<
       recordPurchase: () => Effect.void,
       recordAdjustment: () => Effect.void,
       createDesign: (payload) =>
-        Effect.succeed({
-          design: {
-            id: "des-test-new",
-            name: payload.name,
-            sku: payload.sku,
-            category: payload.category,
-            wholesalePriceMicros: payload.wholesalePriceMicros,
-            retailPriceMicros: payload.retailPriceMicros,
-            notes: payload.notes,
-            createdAt: "2026-12-13T00:00:00.000Z",
-            updatedAt: "2026-12-13T00:00:00.000Z",
-            archivedAt: null,
-          },
-          recipe: (payload.recipe ?? []).map((l) => ({
-            designId: "des-test-new",
+        Effect.sync(() => {
+          createdDesignCount += 1;
+          const id =
+            createdDesignCount === 1
+              ? "des-test-new"
+              : `des-test-new-${createdDesignCount}`;
+          const recipe = (payload.recipe ?? []).map((l) => ({
+            designId: id,
             materialId: l.materialId,
             qtyPerUnitMillis: l.qtyPerUnitMillis,
             notes: l.notes,
-          })),
-          photos: [
-            ...(payload.copyPhotoIds ?? []).map((pid, idx) => ({
-              id: `dph-copy-${idx}-${pid}`,
-              designId: "des-test-new",
-              mimeType: "image/jpeg",
-              sortOrder: idx,
-              url: `/api/design-photos/dph-copy-${idx}-${pid}`,
+          }));
+          const stats = computeTestDesignStats(recipe);
+          const created: DesignWithRecipe = {
+            design: {
+              id,
+              name: payload.name,
+              sku: payload.sku,
+              category: payload.category,
+              wholesalePriceMicros: payload.wholesalePriceMicros,
+              retailPriceMicros: payload.retailPriceMicros,
+              notes: payload.notes,
               createdAt: "2026-12-13T00:00:00.000Z",
-            })),
-            ...(payload.photos ?? []).map((p, idx) => {
-              const order = (payload.copyPhotoIds?.length ?? 0) + idx;
-              return {
-                id: `dph-test-${order}`,
-                designId: "des-test-new",
-                mimeType: p.mimeType,
-                sortOrder: order,
-                url: `/api/design-photos/dph-test-${order}`,
+              updatedAt: "2026-12-13T00:00:00.000Z",
+              archivedAt: null,
+            },
+            recipe,
+            photos: [
+              ...(payload.copyPhotoIds ?? []).map((pid, idx) => ({
+                id: `dph-copy-${idx}-${pid}`,
+                designId: id,
+                mimeType: "image/jpeg",
+                sortOrder: idx,
+                url: `/api/design-photos/dph-copy-${idx}-${pid}`,
                 createdAt: "2026-12-13T00:00:00.000Z",
-              };
-            }),
-          ],
-          unitCostMicros: 0,
-          canBuild: 0,
+              })),
+              ...(payload.photos ?? []).map((p, idx) => {
+                const order = (payload.copyPhotoIds?.length ?? 0) + idx;
+                return {
+                  id: `dph-test-${order}`,
+                  designId: id,
+                  mimeType: p.mimeType,
+                  sortOrder: order,
+                  url: `/api/design-photos/dph-test-${order}`,
+                  createdAt: "2026-12-13T00:00:00.000Z",
+                };
+              }),
+            ],
+            unitCostMicros: stats.unitCostMicros,
+            canBuild: stats.canBuild,
+          };
+          designs = [created, ...designs];
+          return created;
         }),
       updateDesign: (payload) =>
         Effect.succeed({
@@ -1065,28 +1124,39 @@ export class ClaspClient extends Context.Service<
           ],
         }),
       saveRecipe: (payload) =>
-        Effect.succeed({
-          design: {
-            id: payload.designId,
-            name: "Updated Design",
-            sku: "",
-            category: "necklace",
-            wholesalePriceMicros: null,
-            retailPriceMicros: null,
-            notes: "",
-            createdAt: "2026-12-13T00:00:00.000Z",
-            updatedAt: "2026-12-13T00:00:00.000Z",
-            archivedAt: null,
-          },
-          recipe: payload.lines.map((l) => ({
+        Effect.sync(() => {
+          const existing = designs.find(
+            (d) => d.design.id === payload.designId
+          );
+          const recipe = payload.lines.map((l) => ({
             designId: payload.designId,
             materialId: l.materialId,
             qtyPerUnitMillis: l.qtyPerUnitMillis,
             notes: l.notes,
-          })),
-          photos: [],
-          unitCostMicros: 0,
-          canBuild: 0,
+          }));
+          const stats = computeTestDesignStats(recipe);
+          const updated: DesignWithRecipe = {
+            design: existing?.design ?? {
+              id: payload.designId,
+              name: "Updated Design",
+              sku: "",
+              category: "necklace",
+              wholesalePriceMicros: null,
+              retailPriceMicros: null,
+              notes: "",
+              createdAt: "2026-12-13T00:00:00.000Z",
+              updatedAt: "2026-12-13T00:00:00.000Z",
+              archivedAt: null,
+            },
+            recipe,
+            photos: existing?.photos ?? [],
+            unitCostMicros: stats.unitCostMicros,
+            canBuild: stats.canBuild,
+          };
+          designs = designs.map((d) =>
+            d.design.id === payload.designId ? updated : d
+          );
+          return updated;
         }),
       computeBatchPlan: () =>
         Effect.succeed({
@@ -1414,9 +1484,8 @@ export class CreateDesignCommand extends Command.Service<CreateDesignCommand>()(
         })
       ),
       photos: Schema.Array(DesignPhotoUploadSchema),
-      copyPhotoIds: Schema.Array(Schema.String),
     },
-    success: SimpleMutationResultSchema,
+    success: CreateDesignCommandResultSchema,
   }
 ) {
   static readonly layer = this.toLayer(
@@ -1424,9 +1493,10 @@ export class CreateDesignCommand extends Command.Service<CreateDesignCommand>()(
       const client = yield* ClaspClient;
       return (payload) =>
         Effect.match(client.createDesign(payload), {
-          onSuccess: (d) => ({
+          onSuccess: (design) => ({
             ok: true as const,
-            message: `Modelo «${d.design.name}» guardado.`,
+            design,
+            message: `Modelo «${design.design.name}» guardado.`,
           }),
           onFailure: (err) => ({ ok: false as const, message: err.message }),
         });

@@ -50,7 +50,8 @@ See [GLOSSARY.md](./GLOSSARY.md): **Material**, **Design**, **Recipe**, **Build*
 - Adding a Material to a Recipe uses an inline searchable combobox that opens on tap and filters live (accent-insensitive) across Material name, supplier name, supplier code, unit, and notes.
 - Recipes reject duplicate Materials and zero/negative quantities.
 - Live Recipe editor previews the exact **Material Cost per Unit** and **Gross Margin** before saving.
-- Designs can be duplicated inline (`Duplicar`), pre-filling metadata, optional Recipe copy, and optional photo carry-over (with per-photo removal and additional uploads up to 8 total photos).
+- Creating a Design includes an inline editable Recipe builder (live searchable combobox, quantities, and live Material Cost per Unit preview) so makers can create a Design and add its Materials in one continuous flow; saving opens the new Design detail view directly (and opens the Recipe editor automatically when saved with no Materials yet).
+- Designs can be duplicated inline (`Duplicar`), pre-filling metadata and editable Recipe lines while leaving photos blank so each variant gets its own photo.
 
 ### FR-4: Live Build-Capacity Forecasting & Batch Planner
 - **Per-Design Forecast:** For every Design with a non-empty Recipe, Argolla computes in real time:
