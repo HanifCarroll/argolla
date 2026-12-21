@@ -590,7 +590,7 @@ export const formatInputQty = (millis: number): string => {
   const value = millis / 1000;
   return Number.isInteger(value)
     ? String(value)
-    : value.toFixed(2).replace(/\.?0+$/u, "");
+    : value.toFixed(3).replace(/\.?0+$/u, "");
 };
 
 export const formatInputMoney = (micros: number | null): string => {
@@ -599,6 +599,26 @@ export const formatInputMoney = (micros: number | null): string => {
   return Number.isInteger(value)
     ? String(value)
     : value.toFixed(2).replace(/\.?0+$/u, "");
+};
+
+export const effectiveDraftRecipeLines = (
+  lines: ReadonlyArray<RecipeDraftLine>,
+  addMaterialId: string,
+  addQty: string
+): ReadonlyArray<RecipeDraftLine> => {
+  const pendingMatId = addMaterialId.trim();
+  const pendingQtyOpt = toQtyMillisChecked(addQty);
+  if (
+    pendingMatId.length === 0 ||
+    Option.isNone(pendingQtyOpt) ||
+    lines.some((line) => line.materialId === pendingMatId)
+  ) {
+    return lines;
+  }
+  return [
+    ...lines,
+    { materialId: pendingMatId, qty: addQty.trim(), notes: "" },
+  ];
 };
 
 export const computeDraftRecipeCostMicros = (

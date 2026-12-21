@@ -863,6 +863,14 @@ describe("Warehouse UI and PWA runtime", () => {
   });
 
   it("duplicates designs inline with editable recipe lines and leaves photos blank", async () => {
+    const strandMaterial = {
+      ...pearl,
+      id: "mat-strand",
+      name: "Tira cristal 4 mm",
+      unit: "strand" as const,
+      stockQtyMillis: toQtyMillis(1),
+      currentUnitCostMicros: toCostMicros(8000),
+    };
     const designWithPhoto = {
       design: {
         id: "des-1",
@@ -881,6 +889,12 @@ describe("Warehouse UI and PWA runtime", () => {
           designId: "des-1",
           materialId: "mat-pearl",
           qtyPerUnitMillis: toQtyMillis(42),
+          notes: "",
+        },
+        {
+          designId: "des-1",
+          materialId: "mat-strand",
+          qtyPerUnitMillis: 125,
           notes: "",
         },
       ],
@@ -906,7 +920,7 @@ describe("Warehouse UI and PWA runtime", () => {
             ok: true,
             snapshot: {
               user: null,
-              materials: [pearl],
+              materials: [pearl, strandMaterial],
               designs: [designWithPhoto],
               customDesignTypes: [],
               suppliers: ["Once Perlas"],
@@ -938,6 +952,7 @@ describe("Warehouse UI and PWA runtime", () => {
         expect(story.model.designForm.photos).toEqual([]);
         expect(story.model.designForm.recipeLines).toEqual([
           { materialId: "mat-pearl", qty: "42", notes: "" },
+          { materialId: "mat-strand", qty: "0.125", notes: "" },
         ]);
 
         story.send(
@@ -951,7 +966,9 @@ describe("Warehouse UI and PWA runtime", () => {
         story.send(
           AppMessage.RemovedNewDesignRecipeLine({ materialId: "mat-pearl" })
         );
-        expect(story.model.designForm.recipeLines).toEqual([]);
+        expect(story.model.designForm.recipeLines).toEqual([
+          { materialId: "mat-strand", qty: "0.125", notes: "" },
+        ]);
       }).pipe(
         Effect.provide(Router.memory({ routes: AppRoute, url: "/designs" }))
       )
@@ -961,7 +978,7 @@ describe("Warehouse UI and PWA runtime", () => {
       Layer.provide(
         ClaspClient.testLayer({
           suppliers: ["Once Perlas"],
-          materials: [pearl],
+          materials: [pearl, strandMaterial],
           forecasts: [sampleForecast],
           designs: [designWithPhoto],
         })
@@ -987,7 +1004,7 @@ describe("Warehouse UI and PWA runtime", () => {
         yield* play
           .expect(HtmlLocator.role("button", { name: "Quitar foto copiada 1" }))
           .toBeAbsent();
-        // Pre-filled recipe is directly editable
+        // Pre-filled recipe is directly editable and preserves 3-decimal thousandths (0.125)
         yield* play
           .expect(
             HtmlLocator.role("spinbutton", {
@@ -995,8 +1012,15 @@ describe("Warehouse UI and PWA runtime", () => {
             })
           )
           .toHaveValue("42");
+        yield* play
+          .expect(
+            HtmlLocator.role("spinbutton", {
+              name: "Cantidad de Tira cristal 4 mm",
+            })
+          )
+          .toHaveValue("0.125");
 
-        // Saving the duplicate opens the newly created copy with no carried-over photo
+        // Saving the duplicate opens the newly created copy with exact 0.125 qty and no photo
         yield* play.click(
           HtmlLocator.role("button", { name: "Guardar copia" })
         );
@@ -1015,6 +1039,8 @@ describe("Warehouse UI and PWA runtime", () => {
           )
           .toBeAbsent();
         yield* play.expect(Locator.text("42 u. · Perla de río 6 mm")).toExist();
+        // 42*150 ($6.300) + 0.125*8000 ($1.000) = $7.300 (0.13 would be $7.340)
+        yield* play.expect(Locator.text("$7.300")).toExist();
       }).pipe(
         Effect.scoped,
         Effect.provide(
@@ -1083,7 +1109,7 @@ describe("Warehouse UI and PWA runtime", () => {
         yield* play.click(HtmlLocator.role("button", { name: "+ Agregar" }));
         yield* play.expect(Locator.text("Costo: $1.500")).toExist();
 
-        // Also select a second insumo + qty and hit Guardar modelo directly without clicking + Agregar
+        // Also select a second insumo + qty — cost preview includes it before saving
         yield* play.type(combobox, "argolla");
         yield* play.click(
           HtmlLocator.role("option", { name: /Argolla dorada 6 mm/u })
@@ -1092,6 +1118,7 @@ describe("Warehouse UI and PWA runtime", () => {
           HtmlLocator.role("spinbutton", { name: "Cantidad de insumo" }),
           "2"
         );
+        yield* play.expect(Locator.text("Costo: $1.590")).toExist();
 
         yield* play.click(
           HtmlLocator.role("button", { name: "Guardar modelo" })
@@ -1148,12 +1175,25 @@ describe("Warehouse UI and PWA runtime", () => {
         yield* play
           .expect(HtmlLocator.role("heading", { name: "Pulsera Sol" }))
           .toExist();
-        yield* play
-          .expect(HtmlLocator.role("button", { name: "Guardar materiales" }))
-          .toExist();
-        yield* play
-          .expect(HtmlLocator.role("combobox", { name: "Insumo para agregar" }))
-          .toExist();
+        const detailCombobox = HtmlLocator.role("combobox", {
+          name: "Insumo para agregar",
+        });
+        yield* play.expect(detailCombobox).toExist();
+
+        // Picking a material + qty and pressing Guardar materiales directly includes the pending row
+        yield* play.type(detailCombobox, "perla");
+        yield* play.click(
+          HtmlLocator.role("option", { name: /Perla de río 6 mm/u })
+        );
+        yield* play.type(
+          HtmlLocator.role("spinbutton", { name: "Cantidad de insumo" }),
+          "5"
+        );
+        yield* play.expect(Locator.text("Costo: $750")).toExist();
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Guardar materiales" })
+        );
+        yield* play.expect(Locator.text("5 u. · Perla de río 6 mm")).toExist();
       }).pipe(
         Effect.scoped,
         Effect.provide(
@@ -1187,6 +1227,17 @@ describe("Warehouse UI and PWA runtime", () => {
         expect(story.model.busy).toBeFalsy();
         expect(Option.isSome(story.model.statusBanner)).toBeTruthy();
         expect(story.model.designForm.open).toBeTruthy();
+
+        // Unrelated mutation success (such as creating a first Material) preserves unfinished designForm draft
+        story.send(
+          AppMessage.CompletedMutation({
+            ok: true,
+            message: "Insumo «Perla» guardado.",
+            reload: false,
+          })
+        );
+        expect(story.model.designForm.open).toBeTruthy();
+        expect(story.model.designForm.name).toBe("Aros Mar");
       }).pipe(
         Effect.provide(Router.memory({ routes: AppRoute, url: "/designs" }))
       )

@@ -35,6 +35,7 @@ import {
   AppMessage,
   DesignBrowseState,
   computeDraftRecipeCostMicros,
+  effectiveDraftRecipeLines,
   filterRecipeMaterials,
   formatMaterialOptionLabel,
   type AppModel,
@@ -188,7 +189,11 @@ const renderRecipeLinesEditor = (
   options: RecipeDraftEditorOptions
 ) => {
   const draftCostMicros = computeDraftRecipeCostMicros(
-    options.lines,
+    effectiveDraftRecipeLines(
+      options.lines,
+      options.addMaterialId,
+      options.addQty
+    ),
     options.materialsById
   );
 
@@ -509,7 +514,8 @@ const renderDesignFormPricesSection = (
   h: Html.H<AppMessage>,
   model: AppModel,
   fieldBg: string,
-  draftRecipeCostMicros: number
+  draftRecipeCostMicros: number,
+  hasEffectiveRecipeLines: boolean
 ) => {
   const f = model.designForm;
   return h.div.class("space-y-2").children(
@@ -529,7 +535,7 @@ const renderDesignFormPricesSection = (
           h.span
             .class("text-[11px] text-muted-foreground")
             .children(
-              f.recipeLines.length > 0
+              hasEffectiveRecipeLines
                 ? "Calculado según los insumos cargados."
                 : "Se calcula solo al cargar los insumos."
             )
@@ -589,8 +595,13 @@ const renderNewDesignForm = (
   const containerClass = isInlineDuplicate
     ? "space-y-4 rounded-xl border border-border bg-muted/40 p-3.5"
     : "space-y-4 rounded-2xl border border-border bg-surface p-4 shadow-xs sm:p-5";
-  const draftRecipeCostMicros = computeDraftRecipeCostMicros(
+  const effectiveRecipeLines = effectiveDraftRecipeLines(
     f.recipeLines,
+    f.addMaterialId,
+    f.addQty
+  );
+  const draftRecipeCostMicros = computeDraftRecipeCostMicros(
+    effectiveRecipeLines,
     materialsById
   );
 
@@ -726,7 +737,13 @@ const renderNewDesignForm = (
         AppMessage.RemovedNewDesignRecipeLine({ materialId }),
     }),
 
-    renderDesignFormPricesSection(h, model, fieldBg, draftRecipeCostMicros),
+    renderDesignFormPricesSection(
+      h,
+      model,
+      fieldBg,
+      draftRecipeCostMicros,
+      effectiveRecipeLines.length > 0
+    ),
 
     renderDesignFormPhotosSection(h, model, isInlineDuplicate),
 

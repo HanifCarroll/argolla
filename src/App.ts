@@ -211,6 +211,70 @@ const addDraftRecipeLine = (
   };
 };
 
+interface ParsedRecipeLine {
+  readonly materialId: string;
+  readonly qtyPerUnitMillis: number;
+  readonly notes: string;
+}
+
+const parseRecipeSubmission = (
+  lines: ReadonlyArray<RecipeDraftLine>,
+  rawAddMaterialId: string,
+  rawAddQty: string
+):
+  | { readonly ok: true; readonly lines: ReadonlyArray<ParsedRecipeLine> }
+  | { readonly ok: false; readonly message: string } => {
+  const parsed: Array<ParsedRecipeLine> = [];
+  for (const line of lines) {
+    const qtyOpt = toQtyMillisChecked(line.qty);
+    if (Option.isNone(qtyOpt)) {
+      return {
+        ok: false,
+        message: "Cada material necesita una cantidad mayor a 0.",
+      };
+    }
+    parsed.push({
+      materialId: line.materialId,
+      qtyPerUnitMillis: qtyOpt.value,
+      notes: line.notes,
+    });
+  }
+
+  const pendingMatId = rawAddMaterialId.trim();
+  const pendingQtyRaw = rawAddQty.trim();
+  if (pendingMatId.length > 0 || pendingQtyRaw.length > 0) {
+    if (pendingMatId.length === 0) {
+      return {
+        ok: false,
+        message:
+          "Elegí un insumo de la lista para esa cantidad (o dejala vacía).",
+      };
+    }
+    if (parsed.some((line) => line.materialId === pendingMatId)) {
+      return {
+        ok: false,
+        message:
+          "Ese insumo ya está en la lista. Cambiale el número ahí arriba.",
+      };
+    }
+    const pendingQtyOpt = toQtyMillisChecked(pendingQtyRaw);
+    if (Option.isNone(pendingQtyOpt)) {
+      return {
+        ok: false,
+        message:
+          "Ingresá una cantidad mayor a 0 para el insumo elegido (o limpialo antes de guardar).",
+      };
+    }
+    parsed.push({
+      materialId: pendingMatId,
+      qtyPerUnitMillis: pendingQtyOpt.value,
+      notes: "",
+    });
+  }
+
+  return { ok: true, lines: parsed };
+};
+
 const mapAddDesignType = (res: AddDesignTypeCommandResult): AppMessage =>
   res.ok
     ? AppMessage.CompletedAddDesignType({
@@ -1697,56 +1761,14 @@ export const App = Html.component({
         retailPriceMicros = retailOpt.value;
       }
 
-      const parsedRecipe: Array<{
-        readonly materialId: string;
-        readonly qtyPerUnitMillis: number;
-        readonly notes: string;
-      }> = [];
-      for (const line of f.recipeLines) {
-        const qtyOpt = toQtyMillisChecked(line.qty);
-        if (Option.isNone(qtyOpt)) {
-          return $.evolve({
-            statusBanner: failBanner(
-              "Cada material necesita una cantidad mayor a 0."
-            ),
-          });
-        }
-        parsedRecipe.push({
-          materialId: line.materialId,
-          qtyPerUnitMillis: qtyOpt.value,
-          notes: line.notes,
-        });
-      }
-
-      const pendingMatId = f.addMaterialId.trim();
-      const pendingQtyRaw = f.addQty.trim();
-      if (pendingMatId.length > 0 || pendingQtyRaw.length > 0) {
-        if (pendingMatId.length === 0) {
-          return $.evolve({
-            statusBanner: failBanner(
-              "Elegí un insumo de la lista para esa cantidad (o dejala vacía)."
-            ),
-          });
-        }
-        if (parsedRecipe.some((line) => line.materialId === pendingMatId)) {
-          return $.evolve({
-            statusBanner: failBanner(
-              "Ese insumo ya está en la lista. Cambiale el número ahí arriba."
-            ),
-          });
-        }
-        const pendingQtyOpt = toQtyMillisChecked(pendingQtyRaw);
-        if (Option.isNone(pendingQtyOpt)) {
-          return $.evolve({
-            statusBanner: failBanner(
-              "Ingresá una cantidad mayor a 0 para el insumo elegido (o limpialo antes de guardar)."
-            ),
-          });
-        }
-        parsedRecipe.push({
-          materialId: pendingMatId,
-          qtyPerUnitMillis: pendingQtyOpt.value,
-          notes: "",
+      const recipeResult = parseRecipeSubmission(
+        f.recipeLines,
+        f.addMaterialId,
+        f.addQty
+      );
+      if (!recipeResult.ok) {
+        return $.evolve({
+          statusBanner: failBanner(recipeResult.message),
         });
       }
 
@@ -1758,7 +1780,7 @@ export const App = Html.component({
           wholesalePriceMicros,
           retailPriceMicros,
           notes: f.notes.trim(),
-          recipe: parsedRecipe,
+          recipe: [...recipeResult.lines],
           photos: f.photos.map((p) => ({
             mimeType: p.mimeType,
             dataBase64: p.dataUrl,
@@ -2053,30 +2075,20 @@ export const App = Html.component({
     SubmittedRecipe: ($) => {
       const ed = $.model.recipeEditor;
       if (!ed.designId) return $.model;
-      const parsedLines: Array<{
-        readonly materialId: string;
-        readonly qtyPerUnitMillis: number;
-        readonly notes: string;
-      }> = [];
-      for (const l of ed.lines) {
-        const qtyOpt = toQtyMillisChecked(l.qty);
-        if (Option.isNone(qtyOpt)) {
-          return $.evolve({
-            statusBanner: failBanner(
-              "Cada material necesita una cantidad mayor a 0."
-            ),
-          });
-        }
-        parsedLines.push({
-          materialId: l.materialId,
-          qtyPerUnitMillis: qtyOpt.value,
-          notes: l.notes,
+      const recipeResult = parseRecipeSubmission(
+        ed.lines,
+        ed.addMaterialId,
+        ed.addQty
+      );
+      if (!recipeResult.ok) {
+        return $.evolve({
+          statusBanner: failBanner(recipeResult.message),
         });
       }
       return $.evolve({ busy: true, statusBanner: Option.none() }).run(
         SaveRecipeCommand.make({
           designId: ed.designId,
-          lines: parsedLines,
+          lines: [...recipeResult.lines],
         }).pipe(Command.map((res) => mapMutation(res)))
       );
     },
@@ -2330,7 +2342,6 @@ export const App = Html.component({
         confirmDeleteMaterialId: ok ? null : $.model.confirmDeleteMaterialId,
         purchaseForm: ok ? EMPTY_PURCHASE_FORM : $.model.purchaseForm,
         adjustmentForm: ok ? EMPTY_ADJUSTMENT_FORM : $.model.adjustmentForm,
-        designForm: ok ? EMPTY_DESIGN_FORM : $.model.designForm,
         designEditForm: ok ? EMPTY_DESIGN_EDIT_FORM : $.model.designEditForm,
         recipeEditor: ok ? EMPTY_RECIPE_EDITOR : $.model.recipeEditor,
         visionLab: { ...$.model.visionLab, savingBenchmark: false },
