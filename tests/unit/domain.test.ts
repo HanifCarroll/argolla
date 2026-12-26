@@ -7,16 +7,23 @@ import {
   computeDesignForecast,
 } from "../../src/domain/forecast.ts";
 import {
+  computeSalesOverview,
+  computeSoldTotalsByDesign,
+  filterSales,
+  listAvailableSaleMonths,
+} from "../../src/domain/sales.ts";
+import {
   computeLineCostMicros,
   formatMoneyMicros,
   formatQtyWithUnit,
   toCostMicros,
   toQtyMillis,
   type Design,
+  type DesignWithRecipe,
   type Material,
   type RecipeLine,
+  type SaleRecord,
 } from "../../src/domain/types.ts";
-import { scoreVisionBenchmark } from "../../src/domain/vision-accuracy.ts";
 
 const makeMaterial = (
   id: string,
@@ -47,7 +54,8 @@ const makeDesign = (
   id: string,
   name: string,
   retailPrice: number | null = 30,
-  wholesalePrice: number | null = 20
+  wholesalePrice: number | null = 20,
+  finishedStockQty = 0
 ): Design => ({
   id,
   name,
@@ -56,13 +64,14 @@ const makeDesign = (
   wholesalePriceMicros:
     wholesalePrice === null ? null : toCostMicros(wholesalePrice),
   retailPriceMicros: retailPrice === null ? null : toCostMicros(retailPrice),
+  finishedStockQty,
   notes: "",
   createdAt: "2026-12-13T00:00:00.000Z",
   updatedAt: "2026-12-13T00:00:00.000Z",
   archivedAt: null,
 });
 
-describe("domain forecasting, costing, and vision accuracy", () => {
+describe("domain forecasting, costing, and sales summaries", () => {
   it("computes exact unit costs, buildable capacity, bottlenecks, and batch shortfalls", () => {
     const pearl = makeMaterial(
       "m1",
@@ -87,7 +96,7 @@ describe("domain forecasting, costing, and vision accuracy", () => {
       [clasp.id, clasp],
     ]);
 
-    const necklace = makeDesign("d1", "Pearl Necklace", 35);
+    const necklace = makeDesign("d1", "Pearl Necklace", 35, 20, 4);
 
     const necklaceRecipe: ReadonlyArray<RecipeLine> = [
       {
@@ -124,6 +133,7 @@ describe("domain forecasting, costing, and vision accuracy", () => {
       materialsById
     );
     expect(forecast1.canBuild).toBe(2);
+    expect(forecast1.finishedStockQty).toBe(4);
     expect(forecast1.unitCostMicros).toBe(toCostMicros(40 * 0.12 + 0.35));
     expect(forecast1.bottleneckMaterialNames).toEqual(["6mm Pearl"]);
     expect(forecast1.wholesalePriceMicros).toBe(toCostMicros(20));
@@ -148,42 +158,102 @@ describe("domain forecasting, costing, and vision accuracy", () => {
     expect(plan.shortfalls[1]?.deficitMillis).toBe(toQtyMillis(30));
   });
 
-  it("scores AI vision accuracy metrics and cost deltas cleanly", () => {
-    const pearl = makeMaterial("m1", "6mm Pearl", "pcs", 100, 0.1);
-    const chain = makeMaterial("m2", "Gold Chain", "cm", 100, 0.05);
-    const materialsById = new Map([
-      [pearl.id, pearl],
-      [chain.id, chain],
-    ]);
+  it("summarizes finished stock value, direct vs wholesale revenue, profit, and excludes voided sales", () => {
+    const designs: ReadonlyArray<DesignWithRecipe> = [
+      {
+        design: makeDesign("d1", "Collar Perla", 24_000, 16_000, 4),
+        recipe: [],
+        photos: [],
+        unitCostMicros: toCostMicros(8400),
+        canBuild: 6,
+      },
+      {
+        design: makeDesign("d2", "Aros Mini", null, 11_000, 2),
+        recipe: [],
+        photos: [],
+        unitCostMicros: toCostMicros(4000),
+        canBuild: 5,
+      },
+    ];
 
-    const score = scoreVisionBenchmark(
-      [
-        {
-          materialId: "m1",
-          materialName: "6mm Pearl",
-          unit: "pcs",
-          estimatedQtyMillis: toQtyMillis(40),
-          actualQtyMillis: toQtyMillis(40),
-        },
-        {
-          materialId: "m2",
-          materialName: "Gold Chain",
-          unit: "cm",
-          estimatedQtyMillis: toQtyMillis(19.5),
-          actualQtyMillis: toQtyMillis(20),
-        },
-      ],
-      materialsById
+    const sales: ReadonlyArray<SaleRecord> = [
+      {
+        id: "sal-1",
+        designId: "d1",
+        designName: "Collar Perla",
+        quantitySold: 2,
+        channel: "direct",
+        unitPriceMicros: toCostMicros(24_000),
+        totalRevenueMicros: toCostMicros(48_000),
+        unitCostMicros: toCostMicros(8400),
+        totalCostMicros: toCostMicros(16_800),
+        status: "active",
+        notes: "Feria",
+        soldAt: "2026-12-26T14:00:00.000Z",
+        voidedAt: null,
+      },
+      {
+        id: "sal-2",
+        designId: "d2",
+        designName: "Aros Mini",
+        quantitySold: 3,
+        channel: "wholesale",
+        unitPriceMicros: toCostMicros(11_000),
+        totalRevenueMicros: toCostMicros(33_000),
+        unitCostMicros: toCostMicros(4000),
+        totalCostMicros: toCostMicros(12_000),
+        status: "active",
+        notes: "Local Palermo",
+        soldAt: "2026-11-18T14:00:00.000Z",
+        voidedAt: null,
+      },
+      {
+        id: "sal-3",
+        designId: "d1",
+        designName: "Collar Perla",
+        quantitySold: 5,
+        channel: "direct",
+        unitPriceMicros: toCostMicros(24_000),
+        totalRevenueMicros: toCostMicros(120_000),
+        unitCostMicros: toCostMicros(8400),
+        totalCostMicros: toCostMicros(42_000),
+        status: "voided",
+        notes: "Anulada",
+        soldAt: "2026-12-25T14:00:00.000Z",
+        voidedAt: "2026-12-25T15:00:00.000Z",
+      },
+    ];
+
+    expect(listAvailableSaleMonths(sales)).toEqual(["2026-12", "2026-11"]);
+
+    const allSummary = computeSalesOverview(designs, sales, null);
+    expect(allSummary.inStockUnits).toBe(6);
+    expect(allSummary.inStockModelsCount).toBe(2);
+    expect(allSummary.inStockValueMicros).toBe(
+      toCostMicros(4 * 24_000 + 2 * 11_000)
     );
+    expect(allSummary.soldUnits).toBe(5);
+    expect(allSummary.soldRevenueMicros).toBe(toCostMicros(81_000));
+    expect(allSummary.soldCostMicros).toBe(toCostMicros(28_800));
+    expect(allSummary.soldProfitMicros).toBe(toCostMicros(52_200));
+    expect(allSummary.directRevenueMicros).toBe(toCostMicros(48_000));
+    expect(allSummary.wholesaleRevenueMicros).toBe(toCostMicros(33_000));
 
-    expect(score.exactMatchPct).toBe(100);
-    expect(score.mapePct).toBe(1.3);
-    expect(score.recallPct).toBe(100);
-    expect(score.precisionPct).toBe(100);
-    expect(score.actualCostMicros).toBe(toCostMicros(5));
+    const decSummary = computeSalesOverview(designs, sales, "2026-12");
+    expect(decSummary.soldUnits).toBe(2);
+    expect(decSummary.soldRevenueMicros).toBe(toCostMicros(48_000));
+
+    const byDesign = computeSoldTotalsByDesign(sales);
+    expect(byDesign.get("d1")?.soldQty).toBe(2);
+    expect(byDesign.get("d2")?.soldQty).toBe(3);
+
+    expect(filterSales(sales, { channel: "wholesale" })).toHaveLength(1);
+    expect(
+      filterSales(sales, { monthKey: "2026-12", includeVoided: false })
+    ).toHaveLength(1);
   });
 
-  it("formats sub-cent money and fractional quantities cleanly", () => {
+  it("formats sub-cent money and fractional quantities", () => {
     expect(formatMoneyMicros(80)).toBe("$0,0080");
     expect(formatMoneyMicros(15_000)).toBe("$1,50");
     expect(formatMoneyMicros(15_000_000)).toBe("$1.500");

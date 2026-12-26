@@ -13,7 +13,6 @@ import { makeServerRouterLayer } from "../../src/server/router.ts";
 import { AppConfig } from "../../src/services/AppConfig.ts";
 import { Auth } from "../../src/services/Auth.ts";
 import { Db } from "../../src/services/Db.ts";
-import { VisionEstimator } from "../../src/services/VisionEstimator.ts";
 
 const ORIGIN = "https://argolla.hanifcarroll.com";
 
@@ -69,18 +68,13 @@ describe("Clasp D1 persistence and end-to-end HTTP workflows via Miniflare", () 
     await mf.dispose();
   });
 
-  it("handles materials, purchases with price history, recipes, builds, idempotent voids, and vision benchmarks", async () => {
+  it("handles materials, purchases, recipes, builds, finished stock, sales, and idempotent voids", async () => {
     const layer = makeServerRouterLayer({
       document: (rendered) =>
         `<!doctype html><html><head>${rendered.head}</head><body><div id="app">${rendered.html}</div></body></html>`,
     }).pipe(
       Layer.provideMerge(
-        Layer.mergeAll(
-          AppConfig.testLayer(),
-          Db.fromD1(d1),
-          Auth.testLayer(),
-          VisionEstimator.testLayer()
-        )
+        Layer.mergeAll(AppConfig.testLayer(), Db.fromD1(d1), Auth.testLayer())
       )
     );
 
@@ -303,51 +297,157 @@ describe("Clasp D1 persistence and end-to-end HTTP workflows via Miniflare", () 
       };
       expect(restoredBody.material.stockQtyMillis).toBe(toQtyMillis(100));
 
-      const estRes = await handler.handler(
-        new Request(`${ORIGIN}/api/vision/estimate`, {
-          method: "POST",
-          headers: { "content-type": "application/json", origin: ORIGIN },
-          body: JSON.stringify({
-            imageBase64: "dGVzdA==",
-            mimeType: "image/jpeg",
-            designId: designWrap.design.id,
-          }),
-        })
-      );
-      expect(estRes.status).toBe(200);
-
-      const saveBenchRes = await handler.handler(
-        new Request(`${ORIGIN}/api/vision/benchmarks`, {
-          method: "POST",
-          headers: { "content-type": "application/json", origin: ORIGIN },
-          body: JSON.stringify({
-            designId: designWrap.design.id,
-            designName: "Perla Strand",
-            provider: "mock",
-            model: "mock-v1",
-            lines: [
-              {
-                materialId: pearl.id,
-                materialName: "6mm Freshwater Pearl",
-                unit: "pcs",
-                estimatedQtyMillis: toQtyMillis(38),
-                actualQtyMillis: toQtyMillis(40),
-                confidence: 0.9,
-              },
-            ],
-          }),
-        })
-      );
-      expect(saveBenchRes.status).toBe(201);
-
-      const listBenchRes = await handler.handler(
+      // Foto IA endpoints are removed and return 404
+      const removedVisionRes = await handler.handler(
         new Request(`${ORIGIN}/api/vision/benchmarks`)
       );
-      expect(listBenchRes.status).toBe(200);
-      const benches = (await listBenchRes.json()) as {
-        readonly summary: { readonly verifiedCount: number };
+      expect(removedVisionRes.status).toBe(404);
+
+      // Build increments finished stock automatically
+      const buildForStockRes = await handler.handler(
+        new Request(`${ORIGIN}/api/builds`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            designId: designWrap.design.id,
+            quantityBuilt: 2,
+            notes: "Stock inicial por armado",
+          }),
+        })
+      );
+      expect(buildForStockRes.status).toBe(201);
+
+      // Manual adjustment adds 3 more finished pieces without changing raw materials
+      const adjStockRes = await handler.handler(
+        new Request(
+          `${ORIGIN}/api/designs/${designWrap.design.id}/finished-stock`,
+          {
+            method: "POST",
+            headers: { "content-type": "application/json", origin: ORIGIN },
+            body: JSON.stringify({
+              deltaQty: 3,
+              notes: "Piezas ya armadas",
+            }),
+          }
+        )
+      );
+      expect(adjStockRes.status).toBe(200);
+      const adjStockBody = (await adjStockRes.json()) as {
+        readonly design: {
+          readonly design: { readonly finishedStockQty: number };
+        };
+        readonly adjustment: { readonly balanceAfter: number };
       };
-      expect(benches.summary.verifiedCount).toBe(1);
+      expect(adjStockBody.design.design.finishedStockQty).toBe(5);
+      expect(adjStockBody.adjustment.balanceAfter).toBe(5);
+
+      // Reject adjusting finished stock below zero
+      const negStockRes = await handler.handler(
+        new Request(
+          `${ORIGIN}/api/designs/${designWrap.design.id}/finished-stock`,
+          {
+            method: "POST",
+            headers: { "content-type": "application/json", origin: ORIGIN },
+            body: JSON.stringify({ deltaQty: -10 }),
+          }
+        )
+      );
+      expect(negStockRes.status).toBe(409);
+
+      // Record a direct sale of 2 units
+      const saleRes = await handler.handler(
+        new Request(`${ORIGIN}/api/sales`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            designId: designWrap.design.id,
+            quantitySold: 2,
+            channel: "direct",
+            unitPriceMicros: toCostMicros(24_000),
+            notes: "Feria Palermo",
+          }),
+        })
+      );
+      expect(saleRes.status).toBe(201);
+      const saleBody = (await saleRes.json()) as {
+        readonly id: string;
+        readonly quantitySold: number;
+        readonly totalRevenueMicros: number;
+        readonly status: string;
+      };
+      expect(saleBody.quantitySold).toBe(2);
+      expect(saleBody.totalRevenueMicros).toBe(toCostMicros(48_000));
+      expect(saleBody.status).toBe("active");
+
+      // Reject overselling remaining 3 units
+      const oversellRes = await handler.handler(
+        new Request(`${ORIGIN}/api/sales`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            designId: designWrap.design.id,
+            quantitySold: 4,
+            channel: "wholesale",
+            unitPriceMicros: toCostMicros(16_000),
+          }),
+        })
+      );
+      expect(oversellRes.status).toBe(409);
+
+      // List sales and verify workspace includes them
+      const listSalesRes = await handler.handler(
+        new Request(`${ORIGIN}/api/sales`)
+      );
+      expect(listSalesRes.status).toBe(200);
+      const listedSales = (await listSalesRes.json()) as {
+        readonly sales: ReadonlyArray<{ readonly id: string }>;
+      };
+      expect(listedSales.sales.map((s) => s.id)).toContain(saleBody.id);
+
+      // Void sale restores finished stock and is idempotent (second void -> 409)
+      const voidSaleRes = await handler.handler(
+        new Request(`${ORIGIN}/api/sales/${saleBody.id}/void`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(voidSaleRes.status).toBe(200);
+      const voidSaleTwiceRes = await handler.handler(
+        new Request(`${ORIGIN}/api/sales/${saleBody.id}/void`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(voidSaleTwiceRes.status).toBe(409);
+
+      // Confirm finished stock returned to 5 after voiding sale
+      const wsAfterVoidRes = await handler.handler(
+        new Request(`${ORIGIN}/api/workspace`)
+      );
+      const wsAfterVoid = (await wsAfterVoidRes.json()) as {
+        readonly designs: ReadonlyArray<{
+          readonly design: {
+            readonly id: string;
+            readonly finishedStockQty: number;
+          };
+        }>;
+      };
+      const updatedDesign = wsAfterVoid.designs.find(
+        (d) => d.design.id === designWrap.design.id
+      );
+      expect(updatedDesign?.design.finishedStockQty).toBe(5);
+
+      // Verify index usage on design_sales query plan
+      const planRows = await d1
+        .prepare(
+          "EXPLAIN QUERY PLAN SELECT id FROM design_sales ORDER BY sold_at DESC, id DESC LIMIT 200"
+        )
+        .all<{ readonly detail: string }>();
+      expect(
+        planRows.results.some((r) =>
+          r.detail.includes("idx_design_sales_sold_at")
+        )
+      ).toBeTruthy();
 
       const customTypeRes = await handler.handler(
         new Request(`${ORIGIN}/api/design-types`, {

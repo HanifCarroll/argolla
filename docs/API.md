@@ -2,13 +2,13 @@
 
 All `/api/*` endpoints (except `GET /api/health`) require a valid `argolla_session` cookie (or explicit localhost `DEV_ALLOW_INSECURE=true`). Mutating endpoints (`POST`, `PUT`, `PATCH`, `DELETE`) enforce same-origin checks (`Sec-Fetch-Site` / `Origin` / `Referer`).
 
-Quantities on the wire use integer `qtyMillis` (`1000 = 1.000` unit) and costs use integer `costMicros` (`10000 = $1.0000`) to guarantee zero floating-point drift end to end.
+Quantities on the wire use integer `qtyMillis` (`1000 = 1.000` unit) and costs use integer `costMicros` (`10000 = $1.0000`) to guarantee zero floating-point drift end to end. Finished stock and sale quantities use integer unit counts.
 
 ## System & Auth
 
-- `GET /api/health` → `200 { ok, runtime, dbOk, visionProvider, authConfigured }`
+- `GET /api/health` → `200 { ok, runtime, dbOk, authConfigured }`
 - `GET /api/me` → `200 { email, displayName, expiresAt } | null`
-- `GET /api/workspace` → `200 { user, materials, designs, customDesignTypes, suppliers, forecasts, lowStockMaterials, recentBuilds, benchmarkSummary, benchmarks }`
+- `GET /api/workspace` → `200 { user, materials, designs, customDesignTypes, suppliers, forecasts, lowStockMaterials, recentBuilds, sales }`
 - `GET /auth/google` → `302` redirect to Google OAuth consent with PKCE `S256` + `HttpOnly` `clasp_oauth_tx` cookie
 - `GET /auth/google/callback` → verifies `state` + PKCE, checks `email_verified && ALLOWED_EMAILS`, creates D1 session, sets 1-year `argolla_session` cookie, redirects `302` to `/`
 - `POST /auth/logout` → deletes D1 session, clears `argolla_session` cookie, redirects `302` to `/login` (or `200 { ok: true }` for JSON `Accept`)
@@ -45,14 +45,15 @@ Quantities on the wire use integer `qtyMillis` (`1000 = 1.000` unit) and costs u
 - `POST /api/forecast/plan` → `200 BatchPlanResult`
   - Payload: `{ targets: Array<{ designId, desiredQty }> }`
 - `GET /api/builds` → `200 { builds }`
-- `POST /api/builds` → `201 BuildRecord` (or `409 InsufficientStockError` with `{ shortages }`)
+- `POST /api/builds` → `201 BuildRecord` (deducts materials and increments `designs.finished_stock_qty`, or `409 InsufficientStockError` with `{ shortages }`)
   - Payload: `{ designId, quantityBuilt, notes? }`
-- `POST /api/builds/:id/void` → `200 BuildRecord` (or `409 BuildAlreadyVoidedError`)
+- `POST /api/builds/:id/void` → `200 BuildRecord` (restores materials and decrements `designs.finished_stock_qty`, or `409 BuildAlreadyVoidedError`)
 
-## AI Vision Check & Accuracy Benchmark
+## Finished Stock & Sales
 
-- `POST /api/vision/estimate` → `200 VisionEstimateResult`
-  - Payload: `{ imageBase64, mimeType, designId }`
-- `GET /api/vision/benchmarks` → `200 { summary, benchmarks }`
-- `POST /api/vision/benchmarks` → `201 VisionBenchmarkRecord`
-  - Payload: `{ designId, designName, provider, model, notes?, lines: Array<{ materialId, materialName, unit, estimatedQtyMillis, actualQtyMillis, confidence, reasoning? }> }`
+- `GET /api/sales` → `200 { sales: SaleRecord[] }` (bounded list ordered newest-first)
+- `POST /api/sales` → `201 SaleRecord` (deducts `designs.finished_stock_qty` and snapshots `unitCostMicros` + `unitPriceMicros`, or `409 InsufficientFinishedStockError`)
+  - Payload: `{ designId, quantitySold, channel ("direct" | "wholesale"), unitPriceMicros, notes? }`
+- `POST /api/sales/:id/void` → `200 SaleRecord` (restores `designs.finished_stock_qty` idempotently, or `409 SaleAlreadyVoidedError`)
+- `POST /api/designs/:id/finished-stock` → `200 { design: DesignWithRecipe, adjustment: FinishedStockAdjustment }` (or `409 InsufficientFinishedStockError`)
+  - Payload: `{ deltaQty, notes? }`

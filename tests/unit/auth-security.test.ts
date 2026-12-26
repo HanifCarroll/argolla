@@ -20,7 +20,6 @@ import {
   SESSION_COOKIE_NAME,
 } from "../../src/services/Auth.ts";
 import { Db } from "../../src/services/Db.ts";
-import { VisionEstimator } from "../../src/services/VisionEstimator.ts";
 
 const PROD_ORIGIN = "https://argolla.hanifcarroll.com";
 
@@ -113,15 +112,10 @@ describe("Google OAuth allowlist, rolling 1-year sessions, fail-closed auth, and
       SecureRandom.layerWebCrypto
     );
     const authLayer = Auth.liveLayer.pipe(Layer.provide(authDeps));
-    const visionLayer = VisionEstimator.testLayer();
     const baseLayer = makeServerRouterLayer({
       document: (rendered) =>
         `<!doctype html><html><head>${rendered.head}</head><body><div id="app">${rendered.html}</div></body></html>`,
-    }).pipe(
-      Layer.provideMerge(
-        Layer.mergeAll(cfgLayer, dbLayer, authLayer, visionLayer)
-      )
-    );
+    }).pipe(Layer.provideMerge(Layer.mergeAll(cfgLayer, dbLayer, authLayer)));
     return HttpRouter.toWebHandler(
       withTestClock
         ? baseLayer.pipe(Layer.provideMerge(TestClock.layer()))

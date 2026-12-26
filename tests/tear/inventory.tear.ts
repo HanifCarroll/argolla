@@ -13,7 +13,6 @@ import { makeServerRouterLayer } from "../../src/server/router.ts";
 import { AppConfig } from "../../src/services/AppConfig.ts";
 import { Auth } from "../../src/services/Auth.ts";
 import { Db } from "../../src/services/Db.ts";
-import { VisionEstimator } from "../../src/services/VisionEstimator.ts";
 
 type InventoryAction =
   | {
@@ -24,6 +23,13 @@ type InventoryAction =
   | { readonly kind: "adjust"; readonly deltaUnits: number }
   | { readonly kind: "build"; readonly qty: number }
   | { readonly kind: "voidLast" }
+  | { readonly kind: "adjustFinishedStock"; readonly deltaQty: number }
+  | {
+      readonly kind: "sell";
+      readonly qty: number;
+      readonly channel: "direct" | "wholesale";
+    }
+  | { readonly kind: "voidLastSale" }
   | { readonly kind: "forecast" };
 
 interface MaterialSnap {
@@ -46,6 +52,8 @@ interface InventorySnapshot {
   readonly materials: ReadonlyArray<MaterialSnap>;
   readonly movementSums: ReadonlyArray<MovementSumSnap>;
   readonly builds: ReadonlyArray<BuildSnap>;
+  readonly finishedStockQty: number;
+  readonly activeSalesCount: number;
   readonly forecastCanBuild: number | null;
 }
 
@@ -67,12 +75,7 @@ const createAppHandler = (d1: D1Database) => {
       `<!doctype html><html><head>${rendered.head}</head><body><div id="app">${rendered.html}</div></body></html>`,
   }).pipe(
     Layer.provideMerge(
-      Layer.mergeAll(
-        AppConfig.testLayer(),
-        Db.fromD1(d1),
-        Auth.testLayer(),
-        VisionEstimator.testLayer()
-      )
+      Layer.mergeAll(AppConfig.testLayer(), Db.fromD1(d1), Auth.testLayer())
     )
   );
   return HttpRouter.toWebHandler(layer, { disableLogger: true });
@@ -245,6 +248,43 @@ const inventoryHost = host<
       return { status: res.status, buildId: targetId };
     }
 
+    if (action.kind === "adjustFinishedStock") {
+      const res = await jsonPost(
+        app.handler,
+        `/api/designs/${app.designId}/finished-stock`,
+        {
+          deltaQty: action.deltaQty,
+          notes: "Tear finished stock count",
+        }
+      );
+      return { status: res.status };
+    }
+
+    if (action.kind === "sell") {
+      const res = await jsonPost(app.handler, "/api/sales", {
+        designId: app.designId,
+        quantitySold: action.qty,
+        channel: action.channel,
+        unitPriceMicros: action.channel === "direct" ? 200_000 : 140_000,
+        notes: "Tear sale",
+      });
+      return { status: res.status };
+    }
+
+    if (action.kind === "voidLastSale") {
+      const active = app.store.query<{ readonly id: string }>(
+        "SELECT id FROM design_sales WHERE status = 'active' ORDER BY sold_at DESC, id DESC LIMIT 1"
+      );
+      const targetId = active[0]?.id ?? "missing-sale";
+      const res = await app.handler.handler(
+        new Request(`${ORIGIN}/api/sales/${targetId}/void`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      return { status: res.status };
+    }
+
     const fRes = await app.handler.handler(
       new Request(`${ORIGIN}/api/forecast`)
     );
@@ -278,7 +318,24 @@ const inventoryHost = host<
           )
         : null;
 
-    return { materials, movementSums, builds, forecastCanBuild };
+    const designRows = app.store.query<{ readonly finished_stock_qty: number }>(
+      "SELECT finished_stock_qty FROM designs WHERE id = ? LIMIT 1",
+      [app.designId]
+    );
+    const salesCountRows = app.store.query<{ readonly cnt: number }>(
+      "SELECT COUNT(*) AS cnt FROM design_sales WHERE status = 'active'"
+    );
+    const finishedStockQty = designRows[0]?.finished_stock_qty ?? -1;
+    const activeSalesCount = salesCountRows[0]?.cnt ?? 0;
+
+    return {
+      materials,
+      movementSums,
+      builds,
+      finishedStockQty,
+      activeSalesCount,
+      forecastCanBuild,
+    };
   },
 
   close: async (app) => {
@@ -315,6 +372,11 @@ export default test<
     choice<InventoryAction>({ kind: "build", qty: 1 }, 3),
     choice<InventoryAction>({ kind: "build", qty: 3 }, 1),
     choice<InventoryAction>({ kind: "voidLast" }, 2),
+    choice<InventoryAction>({ kind: "adjustFinishedStock", deltaQty: 2 }, 1),
+    choice<InventoryAction>({ kind: "adjustFinishedStock", deltaQty: -1 }, 1),
+    choice<InventoryAction>({ kind: "sell", qty: 1, channel: "direct" }, 3),
+    choice<InventoryAction>({ kind: "sell", qty: 2, channel: "wholesale" }, 1),
+    choice<InventoryAction>({ kind: "voidLastSale" }, 2),
     choice<InventoryAction>({ kind: "forecast" }, 1),
   ],
   act: (w, action) => {
@@ -326,31 +388,31 @@ export default test<
       readonly buildId?: string | null;
       readonly canBuild?: number | null;
     };
-    if (sent.action.kind === "purchase") {
-      expect(reply.status, "purchase succeeds").toEqual(201);
-    } else if (sent.action.kind === "adjust") {
-      expect(
-        reply.status === 201 || reply.status === 400,
-        "adjustment either succeeds or rejects negative balance"
-      ).toEqual(true);
-    } else if (sent.action.kind === "build") {
-      expect(
-        reply.status === 201 || reply.status === 409,
-        "build either succeeds or rejects insufficient stock"
-      ).toEqual(true);
-      if (reply.status === 201 && reply.buildId) {
-        w.state.activeBuildIds.push(reply.buildId);
-      }
-    } else if (sent.action.kind === "voidLast") {
-      expect(
-        reply.status === 200 || reply.status === 404 || reply.status === 409,
-        "void returns 200, 404 when empty, or 409 on race"
-      ).toEqual(true);
-      if (reply.status === 200 && reply.buildId) {
-        w.state.voidedBuildIds.push(reply.buildId);
-      }
-    } else if (sent.action.kind === "forecast") {
-      expect(reply.status, "forecast succeeds").toEqual(200);
+    const allowed: Readonly<
+      Record<InventoryAction["kind"], ReadonlyArray<number>>
+    > = {
+      purchase: [201],
+      adjust: [201, 400],
+      build: [201, 409],
+      voidLast: [200, 404, 409],
+      adjustFinishedStock: [200, 409],
+      sell: [201, 409],
+      voidLastSale: [200, 404, 409],
+      forecast: [200],
+    };
+    expect(
+      allowed[sent.action.kind].includes(reply.status),
+      `${sent.action.kind} returned allowed HTTP status ${reply.status}`
+    ).toEqual(true);
+    if (sent.action.kind === "build" && reply.status === 201 && reply.buildId) {
+      w.state.activeBuildIds.push(reply.buildId);
+    }
+    if (
+      sent.action.kind === "voidLast" &&
+      reply.status === 200 &&
+      reply.buildId
+    ) {
+      w.state.voidedBuildIds.push(reply.buildId);
     }
   },
   check: (w) => {
@@ -369,6 +431,16 @@ export default test<
         "material stock equals exact sum of movement ledger"
       ).toEqual(sumMap.get(mat.id) ?? 0);
     }
+
+    expect(
+      snap.finishedStockQty >= 0,
+      "finished stock never goes negative"
+    ).toEqual(true);
+
+    expect(
+      snap.activeSalesCount >= 0,
+      "active sales count is non-negative"
+    ).toEqual(true);
 
     expect(
       snap.forecastCanBuild !== null && snap.forecastCanBuild >= 0,

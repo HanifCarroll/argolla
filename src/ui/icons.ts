@@ -52,7 +52,7 @@ export const makeDesignsIcon = <M>(h: Html.H<M>, className = "h-5 w-5") =>
       h.circle.attr("cx", "12").attr("cy", "20").attr("r", "1.6")
     );
 
-export const makeCameraIcon = <M>(h: Html.H<M>, className = "h-5 w-5") =>
+export const makeStockIcon = <M>(h: Html.H<M>, className = "h-5 w-5") =>
   h.svg
     .attr("viewBox", "0 0 24 24")
     .attr("fill", "none")
@@ -63,11 +63,9 @@ export const makeCameraIcon = <M>(h: Html.H<M>, className = "h-5 w-5") =>
     .attr("aria-hidden", "true")
     .class(className)
     .children(
-      h.path.attr(
-        "d",
-        "M14.5 4h-5L7.5 6.5H4a2 2 0 0 0-2 2V19a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8.5a2 2 0 0 0-2-2h-3.5z"
-      ),
-      h.circle.attr("cx", "12").attr("cy", "13").attr("r", "3.5")
+      h.path.attr("d", "M6 7h12l1.2 12a2 2 0 0 1-2 2.2H6.8a2 2 0 0 1-2-2.2z"),
+      h.path.attr("d", "M9 7V5.5a3 3 0 0 1 6 0V7"),
+      h.path.attr("d", "m9.5 14 1.8 1.8 3.4-3.6")
     );
 
 export const makeCheckCircleIcon = <M>(h: Html.H<M>, className = "h-5 w-5") =>

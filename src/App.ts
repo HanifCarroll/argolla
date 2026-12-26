@@ -24,7 +24,6 @@ import {
   DeleteDesignPhotoCommand,
   DeleteMaterialCommand,
   EMPTY_WORKSPACE,
-  EstimateVisionCommand,
   LoadMaterialHistoryCommand,
   LoadWorkspaceCommand,
   LogBuildCommand,
@@ -33,24 +32,24 @@ import {
   RecordAdjustmentCommand,
   RecordPurchaseCommand,
   SaveRecipeCommand,
-  SaveVisionBenchmarkCommand,
   UpdateDesignCommand,
   UpdateMaterialCommand,
+  AdjustFinishedStockCommand,
+  RecordSaleCommand,
   VoidBuildCommand,
+  VoidSaleCommand,
   type AddDesignTypeCommandResult,
   type AddSupplierCommandResult,
   type BatchPlanCommandResult,
   type CreateDesignCommandResult,
   type MaterialHistoryCommandResult,
-  type PreparedPhotoResult,
   type SimpleMutationResult,
-  type VisionEstimateCommandResult,
   type WorkspaceCommandResult,
 } from "./services/ClaspClient.ts";
 import { renderDashboardView } from "./ui/DashboardView.ts";
 import { renderDesignsView } from "./ui/DesignsView.ts";
 import {
-  makeCameraIcon,
+  makeStockIcon,
   makeDesignsIcon,
   makeHomeIcon,
   makeMaterialsIcon,
@@ -69,18 +68,22 @@ import {
   EMPTY_PURCHASE_FORM,
   EMPTY_RECIPE_EDITOR,
   formatMaterialOptionLabel,
-  EMPTY_VISION_LAB,
+  EMPTY_FINISHED_STOCK_ADJUST_FORM,
+  EMPTY_SELL_FORM,
   computeMaterialUnitCostMicros,
   formatInputMoney,
   formatInputQty,
-  parseNonNegativeDecimal,
   parsePositiveDecimal,
   toCostMicrosChecked,
   toNonNegQtyMillisChecked,
   toQtyMillisChecked,
   type RecipeDraftLine,
 } from "./ui/model.ts";
-import { renderVisionView } from "./ui/VisionView.ts";
+import {
+  renderFinishedStockAdjustModal,
+  renderSellModal,
+  renderStockView,
+} from "./ui/StockView.ts";
 
 export { AppMessage, AppModel } from "./ui/model.ts";
 
@@ -89,7 +92,7 @@ const shouldLoadWorkspaceForRoute = (route: AppRoute): boolean =>
     Home: () => true,
     Materials: () => true,
     Designs: () => true,
-    Vision: () => true,
+    Stock: () => true,
     Login: () => false,
     NotFound: () => false,
   });
@@ -327,42 +330,12 @@ const rejectPhotoMessage = (reason: string): string => {
   return `No pudimos cargar esa foto (${reason}).`;
 };
 
-const mapPreparedPhoto = (res: PreparedPhotoResult): AppMessage =>
-  res.ok
-    ? AppMessage.CompletedPreparePhoto({
-        ok: true,
-        fileName: res.fileName,
-        mimeType: res.mimeType,
-        imageBase64: res.imageBase64,
-        error: Option.none(),
-      })
-    : AppMessage.CompletedPreparePhoto({
-        ok: false,
-        fileName: "",
-        mimeType: "",
-        imageBase64: "",
-        error: Option.some(res.message),
-      });
-
-const mapVisionEstimate = (res: VisionEstimateCommandResult): AppMessage =>
-  res.ok
-    ? AppMessage.CompletedVisionEstimate({
-        ok: true,
-        estimate: res.estimate,
-        error: Option.none(),
-      })
-    : AppMessage.CompletedVisionEstimate({
-        ok: false,
-        estimate: null,
-        error: Option.some(res.message),
-      });
-
 const routeTitle = (route: AppRoute): string =>
   AppRoute.match(route, {
     Home: () => "Qué podés armar — Warehouse",
     Materials: () => "Insumos — Warehouse",
     Designs: () => "Modelos — Warehouse",
-    Vision: () => "Foto IA — Warehouse",
+    Stock: () => "Stock y ventas — Warehouse",
     Login: () => "Ingresar — Warehouse",
     NotFound: () => "Página no encontrada — Warehouse",
   });
@@ -398,9 +371,22 @@ const navItems = (route: AppRoute) => [
     href: AppRoute.Home.href(),
     active: AppRoute.match(route, {
       Home: () => true,
+      Stock: () => false,
       Materials: () => false,
       Designs: () => false,
-      Vision: () => false,
+      Login: () => false,
+      NotFound: () => false,
+    }),
+  },
+  {
+    key: "stock" as const,
+    label: "Stock",
+    href: AppRoute.Stock.href(),
+    active: AppRoute.match(route, {
+      Home: () => false,
+      Stock: () => true,
+      Materials: () => false,
+      Designs: () => false,
       Login: () => false,
       NotFound: () => false,
     }),
@@ -411,9 +397,9 @@ const navItems = (route: AppRoute) => [
     href: AppRoute.Materials.href(),
     active: AppRoute.match(route, {
       Home: () => false,
+      Stock: () => false,
       Materials: () => true,
       Designs: () => false,
-      Vision: () => false,
       Login: () => false,
       NotFound: () => false,
     }),
@@ -424,22 +410,9 @@ const navItems = (route: AppRoute) => [
     href: AppRoute.Designs.href(),
     active: AppRoute.match(route, {
       Home: () => false,
+      Stock: () => false,
       Materials: () => false,
       Designs: () => true,
-      Vision: () => false,
-      Login: () => false,
-      NotFound: () => false,
-    }),
-  },
-  {
-    key: "vision" as const,
-    label: "Foto IA",
-    href: AppRoute.Vision.href(),
-    active: AppRoute.match(route, {
-      Home: () => false,
-      Materials: () => false,
-      Designs: () => false,
-      Vision: () => true,
       Login: () => false,
       NotFound: () => false,
     }),
@@ -450,7 +423,7 @@ const NAV_ICON_RENDERERS = {
   home: makeHomeIcon,
   materials: makeMaterialsIcon,
   designs: makeDesignsIcon,
-  vision: makeCameraIcon,
+  stock: makeStockIcon,
 } as const;
 
 const renderNavIcon = (
@@ -509,7 +482,13 @@ export const App = Html.component({
       designForm: EMPTY_DESIGN_FORM,
       designEditForm: EMPTY_DESIGN_EDIT_FORM,
       recipeEditor: EMPTY_RECIPE_EDITOR,
-      visionLab: EMPTY_VISION_LAB,
+      stockTabMode: "in_stock",
+      stockSearch: "",
+      stockShowZero: false,
+      salesChannelFilter: "all",
+      salesMonthFilter: "",
+      sellForm: EMPTY_SELL_FORM,
+      finishedStockAdjustForm: EMPTY_FINISHED_STOCK_ADJUST_FORM,
     };
 
     return baseModel;
@@ -2093,241 +2072,186 @@ export const App = Html.component({
       );
     },
 
-    SelectedVisionDesign: ($, { designId }) =>
-      $.evolve({
-        visionLab: {
-          ...$.model.visionLab,
-          selectedDesignId: designId,
-          lines: [],
-        },
-      }),
+    SelectedStockTabMode: ($, { mode }) => $.evolve({ stockTabMode: mode }),
 
-    UpdatedVisionCustomName: ($, { value }) =>
-      $.evolve({
-        visionLab: { ...$.model.visionLab, customDesignName: value },
-      }),
+    UpdatedStockSearch: ($, { value }) => $.evolve({ stockSearch: value }),
 
-    UpdatedVisionNotes: ($, { value }) =>
-      $.evolve({
-        visionLab: { ...$.model.visionLab, benchmarkNotes: value },
-      }),
+    ToggledStockShowZero: ($) =>
+      $.evolve({ stockShowZero: !$.model.stockShowZero }),
 
-    PickedVisionPhoto: ($, { file }) =>
-      $.evolve({ statusBanner: Option.none() }).run(
-        PreparePhotoFileCommand.make({ file }).pipe(
-          Command.map(mapPreparedPhoto)
-        )
-      ),
+    SelectedSalesChannelFilter: ($, { channel }) =>
+      $.evolve({ salesChannelFilter: channel }),
 
-    RejectedVisionPhoto: ($, { reason }) =>
-      $.evolve({
-        statusBanner: failBanner(`Elegí un archivo de foto (${reason}).`),
-      }),
+    SelectedSalesMonthFilter: ($, { monthKey }) =>
+      $.evolve({ salesMonthFilter: monthKey }),
 
-    CompletedPreparePhoto: (
-      $,
-      { ok, fileName, mimeType, imageBase64, error }
-    ) =>
-      ok
-        ? $.evolve({
-            visionLab: {
-              ...$.model.visionLab,
-              photoName: fileName,
-              photoMimeType: mimeType,
-              photoDataUrl: imageBase64,
-            },
-          })
-        : $.evolve({
-            statusBanner: Option.match(error, {
-              onNone: () => failBanner("No pudimos cargar esa foto."),
-              onSome: failBanner,
-            }),
-          }),
-
-    RequestedVisionEstimate: ($) => {
-      const lab = $.model.visionLab;
-      if (!lab.photoDataUrl || !lab.photoMimeType) {
-        return $.evolve({
-          statusBanner: failBanner("Sacá o elegí una foto primero."),
-        });
-      }
+    OpenedSellModal: ($, { designId }) => {
+      const entry = $.model.workspace.designs.find(
+        (d) => d.design.id === designId
+      );
+      if (!entry) return $;
+      const defaultChannel =
+        entry.design.retailPriceMicros !== null ||
+        entry.design.wholesalePriceMicros === null
+          ? ("direct" as const)
+          : ("wholesale" as const);
+      const defaultPriceMicros =
+        defaultChannel === "direct"
+          ? entry.design.retailPriceMicros
+          : entry.design.wholesalePriceMicros;
       return $.evolve({
-        visionLab: { ...lab, estimating: true },
         statusBanner: Option.none(),
-      }).run(
-        EstimateVisionCommand.make({
-          imageBase64: lab.photoDataUrl,
-          mimeType: lab.photoMimeType,
-          designId: lab.selectedDesignId || null,
-        }).pipe(Command.map(mapVisionEstimate))
-      );
+        sellForm: {
+          open: true,
+          designId,
+          quantity: "1",
+          channel: defaultChannel,
+          unitPrice: formatInputMoney(defaultPriceMicros),
+          notes: "",
+        },
+      });
     },
 
-    CompletedVisionEstimate: ($, { ok, estimate, error }) => {
-      const lab = $.model.visionLab;
-      if (!ok || !estimate) {
-        return $.evolve({
-          visionLab: { ...lab, estimating: false },
-          statusBanner: Option.match(error, {
-            onNone: () =>
-              failBanner("No pudimos analizar esa foto. Probá con mejor luz."),
-            onSome: failBanner,
-          }),
-        });
-      }
+    ClosedSellModal: ($) => $.evolve({ sellForm: EMPTY_SELL_FORM }),
 
-      const selectedDesign = $.model.workspace.designs.find(
-        (d) => d.design.id === lab.selectedDesignId
+    SteppedSellQty: ($, { delta }) => {
+      const form = $.model.sellForm;
+      const entry = $.model.workspace.designs.find(
+        (d) => d.design.id === form.designId
       );
-      const actualByMaterial = new Map<string, number>();
-      if (selectedDesign) {
-        for (const r of selectedDesign.recipe) {
-          actualByMaterial.set(r.materialId, r.qtyPerUnitMillis);
-        }
-      }
-      const materialsById = new Map(
-        $.model.workspace.materials.map((m) => [m.id, m])
-      );
-
-      const seenMaterials = new Set<string>();
-      const draftLines = estimate.lines.map((line) => {
-        if (line.materialId) seenMaterials.add(line.materialId);
-        const actualMillis = line.materialId
-          ? (actualByMaterial.get(line.materialId) ?? 0)
-          : 0;
-        return {
-          materialId: line.materialId,
-          materialName: line.materialName,
-          unit: line.unit,
-          estimatedQtyMillis: line.estimatedQtyMillis,
-          actualQtyInput: actualMillis > 0 ? formatInputQty(actualMillis) : "0",
-          confidence: line.confidence,
-          reasoning: line.reasoning,
-        };
-      });
-
-      if (selectedDesign) {
-        for (const r of selectedDesign.recipe) {
-          if (!seenMaterials.has(r.materialId)) {
-            const mat = materialsById.get(r.materialId);
-            if (mat) {
-              draftLines.push({
-                materialId: mat.id,
-                materialName: mat.name,
-                unit: mat.unit,
-                estimatedQtyMillis: 0,
-                actualQtyInput: formatInputQty(r.qtyPerUnitMillis),
-                confidence: 0,
-                reasoning: "No se distinguió en la foto",
-              });
-            }
-          }
-        }
-      }
-
+      const maxQty = Math.max(1, entry?.design.finishedStockQty ?? 1);
+      const current = Math.trunc(Number(form.quantity));
+      const base = Number.isFinite(current) && current >= 1 ? current : 1;
+      const next = Math.max(1, Math.min(maxQty, base + delta));
       return $.evolve({
-        visionLab: {
-          ...lab,
-          estimating: false,
-          provider: estimate.provider,
-          model: estimate.model,
-          estimateNotes: estimate.notes,
-          lines: draftLines,
-        },
-        statusBanner: okBanner(
-          "¡Foto analizada! Revisá las cantidades reales abajo."
-        ),
+        sellForm: { ...form, quantity: String(next) },
       });
     },
 
-    UpdatedVisionActualQty: ($, { index, value }) =>
-      $.evolve({
-        visionLab: {
-          ...$.model.visionLab,
-          lines: $.model.visionLab.lines.map((line, i) =>
-            i === index ? { ...line, actualQtyInput: value } : line
-          ),
+    SelectedSellChannel: ($, { channel }) => {
+      const form = $.model.sellForm;
+      const entry = $.model.workspace.designs.find(
+        (d) => d.design.id === form.designId
+      );
+      let suggestedMicros: number | null = null;
+      if (entry) {
+        suggestedMicros =
+          channel === "direct"
+            ? entry.design.retailPriceMicros
+            : entry.design.wholesalePriceMicros;
+      }
+      return $.evolve({
+        sellForm: {
+          ...form,
+          channel,
+          unitPrice: formatInputMoney(suggestedMicros),
         },
+      });
+    },
+
+    UpdatedSellField: ($, { field, value }) =>
+      $.evolve({
+        sellForm: { ...$.model.sellForm, [field]: value },
       }),
 
-    RequestedSaveVisionBenchmark: ($) => {
-      const lab = $.model.visionLab;
-      const selectedDesign = $.model.workspace.designs.find(
-        (d) => d.design.id === lab.selectedDesignId
-      );
-      const designName =
-        selectedDesign?.design.name ??
-        (lab.customDesignName.trim() || "Pieza nueva");
-
-      const lines = lab.lines.map((line) => {
-        const parsed = parseNonNegativeDecimal(line.actualQtyInput);
-        return {
-          materialId: line.materialId,
-          materialName: line.materialName,
-          unit: line.unit,
-          estimatedQtyMillis: line.estimatedQtyMillis,
-          actualQtyMillis: Option.isSome(parsed)
-            ? toQtyMillis(parsed.value)
-            : 0,
-          confidence: line.confidence,
-          reasoning: line.reasoning,
-        };
-      });
-
-      if (lines.length === 0) {
+    SubmittedSale: ($) => {
+      const form = $.model.sellForm;
+      if (!form.designId) return $;
+      const qty = Math.trunc(Number(form.quantity));
+      if (!Number.isInteger(qty) || qty <= 0) {
         return $.evolve({
-          statusBanner: failBanner("Primero analizá una foto para guardar."),
+          statusBanner: failBanner(
+            "La cantidad vendida debe ser un número entero mayor a 0."
+          ),
         });
       }
-
-      return $.evolve({
-        busy: true,
-        visionLab: { ...lab, savingBenchmark: true },
-      }).run(
-        SaveVisionBenchmarkCommand.make({
-          designId: selectedDesign ? selectedDesign.design.id : null,
-          designName,
-          provider: lab.provider,
-          model: lab.model || "unknown",
-          notes: lab.benchmarkNotes.trim(),
-          lines,
+      const priceOpt = toCostMicrosChecked(form.unitPrice);
+      if (Option.isNone(priceOpt)) {
+        return $.evolve({
+          statusBanner: failBanner("Ingresá un precio unitario válido."),
+        });
+      }
+      return $.evolve({ busy: true, statusBanner: Option.none() }).run(
+        RecordSaleCommand.make({
+          designId: form.designId,
+          quantitySold: qty,
+          channel: form.channel,
+          unitPriceMicros: priceOpt.value,
+          notes: form.notes.trim(),
         }).pipe(Command.map((res) => mapMutation(res)))
       );
     },
 
-    RequestedApplyVisionToRecipe: ($) => {
-      const lab = $.model.visionLab;
-      if (!lab.selectedDesignId) return $.model;
-      const lines: Array<{
-        readonly materialId: string;
-        readonly qtyPerUnitMillis: number;
-        readonly notes: string;
-      }> = [];
-      for (const l of lab.lines) {
-        if (!l.materialId) continue;
-        const parsed = parsePositiveDecimal(l.actualQtyInput);
-        const qtyMillis = Option.isSome(parsed)
-          ? toQtyMillis(parsed.value)
-          : l.estimatedQtyMillis;
-        if (qtyMillis > 0) {
-          lines.push({
-            materialId: l.materialId,
-            qtyPerUnitMillis: qtyMillis,
-            notes: "Cargado desde Foto IA",
-          });
-        }
+    RequestedVoidSale: ($, { saleId }) =>
+      $.evolve({ busy: true, statusBanner: Option.none() }).run(
+        VoidSaleCommand.make({ saleId }).pipe(
+          Command.map((res) => mapMutation(res))
+        )
+      ),
+
+    OpenedFinishedStockAdjustModal: ($, { designId }) => {
+      const fallbackId = $.model.workspace.designs[0]?.design.id ?? "";
+      return $.evolve({
+        statusBanner: Option.none(),
+        finishedStockAdjustForm: {
+          open: true,
+          designId: designId ?? fallbackId,
+          direction: "add",
+          amount: "1",
+          notes: "",
+        },
+      });
+    },
+
+    ClosedFinishedStockAdjustModal: ($) =>
+      $.evolve({ finishedStockAdjustForm: EMPTY_FINISHED_STOCK_ADJUST_FORM }),
+
+    SteppedFinishedStockAdjustAmount: ($, { delta }) => {
+      const form = $.model.finishedStockAdjustForm;
+      const current = Math.trunc(Number(form.amount));
+      const base = Number.isFinite(current) && current >= 1 ? current : 1;
+      const next = Math.max(1, base + delta);
+      return $.evolve({
+        finishedStockAdjustForm: { ...form, amount: String(next) },
+      });
+    },
+
+    UpdatedFinishedStockAdjustField: ($, { field, value }) => {
+      const form = $.model.finishedStockAdjustForm;
+      if (field === "direction") {
+        const direction = value === "remove" ? "remove" : "add";
+        return $.evolve({
+          finishedStockAdjustForm: { ...form, direction },
+        });
       }
-      if (lines.length === 0) {
+      return $.evolve({
+        finishedStockAdjustForm: { ...form, [field]: value },
+      });
+    },
+
+    SubmittedFinishedStockAdjust: ($) => {
+      const form = $.model.finishedStockAdjustForm;
+      const designId =
+        form.designId || $.model.workspace.designs[0]?.design.id || "";
+      if (!designId) {
+        return $.evolve({
+          statusBanner: failBanner("Elegí un modelo para ajustar su stock."),
+        });
+      }
+      const amount = Math.trunc(Number(form.amount));
+      if (!Number.isInteger(amount) || amount <= 0) {
         return $.evolve({
           statusBanner: failBanner(
-            "Tiene que haber al menos un insumo del taller con cantidad mayor a 0."
+            "La cantidad debe ser un número entero mayor a 0."
           ),
         });
       }
-      return $.evolve({ busy: true }).run(
-        SaveRecipeCommand.make({
-          designId: lab.selectedDesignId,
-          lines,
+      const deltaQty = form.direction === "remove" ? -amount : amount;
+      return $.evolve({ busy: true, statusBanner: Option.none() }).run(
+        AdjustFinishedStockCommand.make({
+          designId,
+          deltaQty,
+          notes: form.notes.trim(),
         }).pipe(Command.map((res) => mapMutation(res)))
       );
     },
@@ -2344,7 +2268,10 @@ export const App = Html.component({
         adjustmentForm: ok ? EMPTY_ADJUSTMENT_FORM : $.model.adjustmentForm,
         designEditForm: ok ? EMPTY_DESIGN_EDIT_FORM : $.model.designEditForm,
         recipeEditor: ok ? EMPTY_RECIPE_EDITOR : $.model.recipeEditor,
-        visionLab: { ...$.model.visionLab, savingBenchmark: false },
+        sellForm: ok ? EMPTY_SELL_FORM : $.model.sellForm,
+        finishedStockAdjustForm: ok
+          ? EMPTY_FINISHED_STOCK_ADJUST_FORM
+          : $.model.finishedStockAdjustForm,
         statusBanner: ok ? okBanner(message) : failBanner(message),
       });
 
@@ -2380,7 +2307,7 @@ export const App = Html.component({
       Home: () => false,
       Materials: () => false,
       Designs: () => false,
-      Vision: () => false,
+      Stock: () => false,
       Login: () => true,
       NotFound: () => false,
     });
@@ -2528,7 +2455,7 @@ export const App = Html.component({
               Home: () => renderDashboardView(h, model),
               Materials: () => renderMaterialsView(h, model),
               Designs: () => renderDesignsView(h, model),
-              Vision: () => renderVisionView(h, model),
+              Stock: () => renderStockView(h, model),
               Login: () => renderLoginView(h, model),
               NotFound: () =>
                 h.section
@@ -2547,7 +2474,10 @@ export const App = Html.component({
                       )
                       .children("Volver a Hacer")
                   ),
-            })
+            }),
+
+            renderSellModal(h, model),
+            renderFinishedStockAdjustModal(h, model)
           ),
 
         isLogin

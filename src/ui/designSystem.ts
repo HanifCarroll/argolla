@@ -34,6 +34,7 @@ export const ds = {
   },
   segmented: {
     track: "ds-segmented",
+    track2: "ds-segmented-2",
     item: (active: boolean) =>
       active
         ? "ds-segmented-item ds-segmented-item-active"
@@ -41,7 +42,9 @@ export const ds = {
   },
   badge: {
     count: "ds-badge-count",
+    neutral: "ds-badge-count",
     low: "ds-badge-low",
+    success: "ds-badge-success",
   },
 } as const;
 

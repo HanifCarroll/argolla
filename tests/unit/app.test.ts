@@ -53,6 +53,7 @@ const sampleForecast = {
   coverPhotoUrl: null,
   recipeLineCount: 1,
   canBuild: 2,
+  finishedStockQty: 0,
   unitCostMicros: toCostMicros(6300),
   wholesalePriceMicros: toCostMicros(18_000),
   retailPriceMicros: toCostMicros(28_000),
@@ -78,6 +79,7 @@ const makeTestCommands = () =>
               category: "necklace",
               wholesalePriceMicros: toCostMicros(18_000),
               retailPriceMicros: toCostMicros(28_000),
+              finishedStockQty: 0,
               notes: "Se puede usar largo o con doble vuelta.",
               createdAt: "2026-12-13T00:00:00.000Z",
               updatedAt: "2026-12-13T00:00:00.000Z",
@@ -149,13 +151,13 @@ describe("Warehouse UI and PWA runtime", () => {
         story.send(AppMessage.SetAdjustmentDirection({ direction: "add" }));
         expect(story.model.adjustmentForm.direction).toBe("add");
 
-        story.send(AppMessage.ChangedRoute({ route: AppRoute.Vision() }));
-        expect(story.model.route._tag).toBe("Vision");
+        story.send(AppMessage.ChangedRoute({ route: AppRoute.Stock() }));
+        expect(story.model.route._tag).toBe("Stock");
       }).pipe(Effect.provide(Router.memory({ routes: AppRoute, url: "/" })))
     );
   });
 
-  it("renders Hacer, Insumos, Modelos, Foto IA, and Ingresar via HtmlPlay and SSR", async () => {
+  it("renders Hacer, Stock, Insumos, Modelos, and Ingresar via HtmlPlay and SSR", async () => {
     await Effect.runPromise(
       Effect.gen(function* () {
         const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
@@ -219,8 +221,8 @@ describe("Warehouse UI and PWA runtime", () => {
         serverText: "Modelos",
       },
       {
-        url: "/vision",
-        serverText: "Foto IA",
+        url: "/stock",
+        serverText: "Stock y ventas",
       },
       {
         url: "/login",
@@ -651,15 +653,7 @@ describe("Warehouse UI and PWA runtime", () => {
               forecasts: [],
               lowStockMaterials: [],
               recentBuilds: [],
-              benchmarkSummary: {
-                totalBenchmarks: 0,
-                verifiedCount: 0,
-                avgExactMatchPct: null,
-                avgMapePct: null,
-                avgRecallPct: null,
-                avgPrecisionPct: null,
-              },
-              benchmarks: [],
+              sales: [],
             },
             error: Option.none(),
           })
@@ -775,6 +769,7 @@ describe("Warehouse UI and PWA runtime", () => {
                 category: "necklace",
                 wholesalePriceMicros: toCostMicros(18_000),
                 retailPriceMicros: toCostMicros(28_000),
+                finishedStockQty: 0,
                 notes: "Se puede usar largo o con doble vuelta.",
                 createdAt: "2026-12-13T00:00:00.000Z",
                 updatedAt: "2026-12-13T00:00:00.000Z",
@@ -879,6 +874,7 @@ describe("Warehouse UI and PWA runtime", () => {
         category: "necklace" as const,
         wholesalePriceMicros: toCostMicros(18_000),
         retailPriceMicros: toCostMicros(28_000),
+        finishedStockQty: 0,
         notes: "Se puede usar largo o con doble vuelta.",
         createdAt: "2026-12-13T00:00:00.000Z",
         updatedAt: "2026-12-13T00:00:00.000Z",
@@ -927,15 +923,7 @@ describe("Warehouse UI and PWA runtime", () => {
               forecasts: [sampleForecast],
               lowStockMaterials: [],
               recentBuilds: [],
-              benchmarkSummary: {
-                totalBenchmarks: 0,
-                verifiedCount: 0,
-                avgExactMatchPct: null,
-                avgMapePct: null,
-                avgRecallPct: null,
-                avgPrecisionPct: null,
-              },
-              benchmarks: [],
+              sales: [],
             },
             error: Option.none(),
           })
@@ -1381,6 +1369,7 @@ describe("Warehouse UI and PWA runtime", () => {
         category: "bracelet",
         wholesalePriceMicros: toCostMicros(5000),
         retailPriceMicros: toCostMicros(8900),
+        finishedStockQty: 0,
         notes: "Cadena fina regulable.",
         createdAt: "2026-12-13T00:00:00.000Z",
         updatedAt: "2026-12-13T00:00:00.000Z",
@@ -1406,6 +1395,7 @@ describe("Warehouse UI and PWA runtime", () => {
         category: "necklace",
         wholesalePriceMicros: toCostMicros(18_000),
         retailPriceMicros: toCostMicros(28_000),
+        finishedStockQty: 0,
         notes: "Se puede usar largo o con doble vuelta.",
         createdAt: "2026-12-13T00:00:00.000Z",
         updatedAt: "2026-12-13T00:00:00.000Z",
@@ -1498,5 +1488,98 @@ describe("Warehouse UI and PWA runtime", () => {
     expect(EFFECT_UI_CSP).toContain("script-src 'self'");
     expect(EFFECT_UI_CSP).toContain("img-src 'self' data: blob: https:");
     expect(EFFECT_UI_CSP).toContain("frame-ancestors 'none'");
+  });
+
+  it("opens sell modal, switches sale channel pricing, and adjusts finished stock on Stock view", async () => {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const story = yield* Story.make(App, { route: AppRoute.Stock() });
+          story.send(
+            AppMessage.CompletedLoadWorkspace({
+              ok: true,
+              snapshot: {
+                user: null,
+                materials: [],
+                designs: [
+                  {
+                    design: {
+                      id: "des-stock-1",
+                      name: "Collar Perla Barroca",
+                      sku: "CP-01",
+                      category: "necklace",
+                      wholesalePriceMicros: toCostMicros(16_000),
+                      retailPriceMicros: toCostMicros(24_000),
+                      finishedStockQty: 4,
+                      notes: "",
+                      createdAt: "2026-12-26T00:00:00.000Z",
+                      updatedAt: "2026-12-26T00:00:00.000Z",
+                      archivedAt: null,
+                    },
+                    recipe: [],
+                    photos: [],
+                    unitCostMicros: toCostMicros(8400),
+                    canBuild: 6,
+                  },
+                ],
+                customDesignTypes: [],
+                suppliers: [],
+                forecasts: [],
+                lowStockMaterials: [],
+                recentBuilds: [],
+                sales: [],
+              },
+              error: Option.none(),
+            })
+          );
+
+          story.send(AppMessage.OpenedSellModal({ designId: "des-stock-1" }));
+          expect(story.model.sellForm.open).toBeTruthy();
+          expect(story.model.sellForm.channel).toBe("direct");
+          expect(story.model.sellForm.unitPrice).toBe("24000");
+
+          story.send(AppMessage.SelectedSellChannel({ channel: "wholesale" }));
+          expect(story.model.sellForm.channel).toBe("wholesale");
+          expect(story.model.sellForm.unitPrice).toBe("16000");
+
+          story.send(AppMessage.SteppedSellQty({ delta: 2 }));
+          expect(story.model.sellForm.quantity).toBe("3");
+
+          story.send(AppMessage.SteppedSellQty({ delta: 10 }));
+          expect(story.model.sellForm.quantity).toBe("4");
+
+          story.send(AppMessage.ClosedSellModal());
+          expect(story.model.sellForm.open).toBeFalsy();
+
+          story.send(AppMessage.SelectedStockTabMode({ mode: "sold" }));
+          expect(story.model.stockTabMode).toBe("sold");
+          story.send(
+            AppMessage.SelectedSalesChannelFilter({ channel: "wholesale" })
+          );
+          expect(story.model.salesChannelFilter).toBe("wholesale");
+
+          story.send(
+            AppMessage.OpenedFinishedStockAdjustModal({
+              designId: "des-stock-1",
+            })
+          );
+          expect(story.model.finishedStockAdjustForm.open).toBeTruthy();
+          story.send(
+            AppMessage.UpdatedFinishedStockAdjustField({
+              field: "direction",
+              value: "remove",
+            })
+          );
+          expect(story.model.finishedStockAdjustForm.direction).toBe("remove");
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Router.memory({ routes: AppRoute, url: "/stock" }),
+              ClaspCommandsLayer.pipe(Layer.provide(ClaspClient.testLayer()))
+            )
+          )
+        )
+      )
+    );
   });
 });

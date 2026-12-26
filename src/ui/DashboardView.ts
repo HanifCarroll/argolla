@@ -200,11 +200,22 @@ const renderForecastCard = (
                       )
                   )
               ),
-            h.span
-              .class(
-                `shrink-0 rounded-full px-3 py-1 text-xs font-semibold tabular-nums ${badgeClass}`
+            h.div
+              .class("flex shrink-0 flex-col items-end gap-1")
+              .children(
+                h.span
+                  .class(
+                    `rounded-full px-3 py-1 text-xs font-semibold tabular-nums ${badgeClass}`
+                  )
+                  .children(badgeText),
+                forecast.finishedStockQty > 0
+                  ? h.span
+                      .class(
+                        "rounded-full bg-success/12 px-2.5 py-0.5 text-[11px] font-semibold text-success tabular-nums"
+                      )
+                      .children(`${forecast.finishedStockQty} en stock`)
+                  : null
               )
-              .children(badgeText)
           ),
 
         h.div

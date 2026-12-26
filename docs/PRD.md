@@ -7,24 +7,24 @@ Building handmade accessories (necklaces, bracelets, earrings, charms) requires 
 Without a dedicated system:
 - It is hard to know at a glance **how many units of a finished accessory can still be built** from current stock before taking an order or attending a market.
 - Supplier prices shift over time, silently eroding margins unless unit costs update automatically when supplies are restocked.
-- Measuring and counting every Material in a finished Design is tedious, and there is no way to test whether an AI vision model is accurate enough to estimate Material usage from a photo alone.
+- Once pieces are built, it is easy to lose track of how many finished accessories are currently ready to sell and how much has already been sold across direct and wholesale channels.
 
-**Argolla** solves this with a mobile-first, private PWA designed for a non-technical shop owner on Android (with full desktop support), combining exact inventory and Recipe accounting with an experimental AI Vision estimator and accuracy benchmark suite.
+**Warehouse** (`argolla`) solves this with a mobile-first, private PWA designed for a non-technical shop owner on Android (with full desktop support), combining exact raw-supply inventory, Recipe costing, finished-goods stock, and direct/wholesale sales tracking.
 
 ---
 
 ## 2. Target User & Platform
 
 - **Primary user:** Non-technical handmade jewelry and accessories maker working on a workbench and buying supplies in stores or online.
-- **Primary device:** Android phone (Chrome / installed Home Screen PWA) for quick workbench build logging, restocking at the store, and snapping photos for Vision Checks.
-- **Secondary device:** Desktop browser for bulk Recipe setup, price history audits, and reviewing Vision Benchmark accuracy tables.
+- **Primary device:** Android phone (Chrome / installed Home Screen PWA) for quick workbench build logging, checking ready stock, logging sales, and restocking at the store.
+- **Secondary device:** Desktop browser for bulk Recipe setup, price history audits, and reviewing finished stock and monthly sales summaries.
 - **Language & tone:** Plain, jargon-free English using the strict vocabulary in [GLOSSARY.md](./GLOSSARY.md).
 
 ---
 
 ## 3. Core Vocabulary (Canonical Terms)
 
-See [GLOSSARY.md](./GLOSSARY.md): **Material**, **Design**, **Recipe**, **Build**, **Purchase**, **Vision Check**. Ambiguous terms (`piece`, `component`, `item`) are intentionally excluded from the product UI and API.
+See [GLOSSARY.md](./GLOSSARY.md): **Material**, **Design**, **Recipe**, **Build**, **Purchase**, **Finished Stock**, **Sale**. Ambiguous terms (`piece`, `component`, `item`) are intentionally excluded from the product UI and API.
 
 ---
 
@@ -68,36 +68,18 @@ See [GLOSSARY.md](./GLOSSARY.md): **Material**, **Design**, **Recipe**, **Build*
   4. Records `stock_movements` linked to the Build ID.
 - **Undo (Void Build):** Any active Build can be voided from Recent Builds (`POST /api/builds/:id/void`). Voiding atomically restores the exact snapshotted quantities back to stock, records `build_void` movements, and is idempotent (double-tapping Void cannot restore stock twice).
 
-### FR-6: AI Vision Recipe Estimator & Accuracy Benchmark
-- **Goal:** Let the maker snap or upload a photo of a finished Design, have an AI vision model estimate which Materials from the catalog appear in the photo and in what quantities, and **benchmark how accurate AI estimation is compared to manually counted Recipes**.
-- **Workflow:**
-  1. Upload or capture a photo on mobile (`<input accept="image/*" capture="environment">` / drag-and-drop), compressed client-side to a bounded JPEG payload.
-  2. Optionally select an existing Design (whose verified Recipe serves as ground truth) or enter a Design name.
-  3. Server sends the image + compact Material catalog (IDs, names, categories, units, store codes) to the configured `VisionEstimator` provider (Cloudflare Workers AI `@cf/meta/llama-3.2-11b-vision-instruct` by default, or optional OpenAI/Gemini API keys for comparison).
-  4. Argolla displays the estimated Materials, quantities, confidence score (`0–1`), and brief reasoning.
-  5. With one tap, the user can **Apply Estimate to Recipe** (pre-filling a new or existing Recipe) OR **Verify & Save Benchmark** after confirming/editing the actual quantities.
-- **Accuracy Metrics Computed & Stored:**
-  - **Exact Match %:** Share of Materials where AI estimate matches actual count (exact for `pcs`, within `±5%` for continuous `cm`/`g` supplies).
-  - **MAPE (Mean Absolute Percentage Error):** Average relative quantity error across matched lines.
-  - **Material Recall & Precision:** Whether the AI spotted every Material actually in the piece and avoided hallucinating absent Materials.
-  - **Cost Delta:** Estimated Material cost vs. actual Material cost (`$` and `%`).
-- **Benchmark History View:** Displays aggregate accuracy across all saved Vision Checks plus per-provider/model comparisons so the maker can objectively decide when AI vision is trustworthy enough for fast prototyping.
-
-### FR-7: Private Android-First PWA & Google Allowlist Authentication
-- **Installable PWA:** Valid `/manifest.webmanifest`, app icons (`192x192`, `512x512`, maskable SVG), `theme-color`, and a lightweight `/sw.js` shell/icon service worker (explicitly avoiding caching authenticated HTML/API responses so stale auth state never occurs).
-- **Authentication:**
-  - Single `"Continue with Google"` button on `/login`.
-  - OAuth 2.0 Authorization Code flow with PKCE (`S256`) and `HttpOnly` `state` validation.
-  - Server checks `email_verified === true` AND `email.toLowerCase()` is in `ALLOWED_EMAILS`. Non-allowlisted Google accounts receive `403 Access Denied` with no session created.
-  - **1-Year Rolling Session:** D1 `sessions` table stores SHA-256 hash of a 32-byte CSPRNG token (`argolla_session` cookie: `HttpOnly; SameSite=Lax; Path=/; Max-Age=31536000`, `Secure` on HTTPS). Sessions older than 24h since `last_seen_at` automatically extend `expires_at` by another 365 days so regular use never forces re-login.
-  - **Fail Closed:** If `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET`, or `ALLOWED_EMAILS` is missing, the server refuses access (`403`) unless `DEV_ALLOW_INSECURE=true` on explicit `localhost` / `127.0.0.1`.
-  - **Private SEO posture:** `/robots.txt` returns `Disallow: /`, `/sitemap.xml` returns `404`, and `workers.dev` / preview URLs are disabled in production.
-
+### FR-6: Finished Stock & Sales (`Stock y ventas`)
+- **Goal:** Track ready-to-sell finished inventory for every Design and record direct (`Venta directa`) and wholesale (`Venta a local`) sales with automatic revenue and estimated profit summaries.
+- **Lifecycle:**
+  1. Logging a **Build** (`Hice N`) deducts raw Materials and atomically increments that Design's `finishedStockQty` (`En stock`). Voiding a Build reverses both.
+  2. **Manual adjustment (`+ Ajustar stock`):** Lets the maker add pre-existing finished pieces or correct counts (gifts, damage, physical count) without altering raw Materials, strictly preventing negative stock.
+  3. **Recording a Sale (`Vender`):** Two-tap modal with quantity stepper, channel toggle (`Venta directa` pre-filling retail price vs. `Venta a local` pre-filling wholesale price), editable unit price, and optional client/fair note. Atomically deducts `finishedStockQty` and snapshots `unitCostMicros` and `unitPriceMicros`.
+  4. **Sales History & Summary (`Vendidas`):** Groups sales chronologically (`Hoy`, `Ayer`, date), filters by channel (`Todas` / `Directa` / `A local`) and month, shows estimated profit per sale and overall channel split, and supports idempotent `Anular` (restoring finished stock).
 ---
 
 ## 5. Non-Functional Requirements
 
-- **Correctness first:** All multi-table mutations (`Purchase`, `Build`, `Void Build`, `Save Recipe`, `Save Benchmark`) execute inside a single `D1Client.batch` (`sql.batch`). Concurrency races during Build deductions are prevented by `WHERE stock_qty_millis >= ?` guards and verified by `@anomaly/tear` concurrent model tests.
+- **Correctness first:** All multi-table mutations (`Purchase`, `Build`, `Void Build`, `Save Recipe`, `Sale`, `Void Sale`, `Adjust Finished Stock`) execute inside a single `D1Client.batch` (`sql.batch`). Concurrency races during Build deductions are prevented by `WHERE stock_qty_millis >= ?` guards and verified by `@anomaly/tear` concurrent model tests.
 - **Zero floating-point drift:** All stock, Recipe quantities, and prices use integer fixed-point math (`qty_millis` and `cost_micros`) in persistence and domain calculations.
 - **Audit-ready open source:** Zero hardcoded emails, personal names, secrets, or proprietary data in git. Clear documentation, reproducible checks (`bun run ci`), MIT license, and `SECURITY.md`.
 
@@ -107,4 +89,3 @@ See [GLOSSARY.md](./GLOSSARY.md): **Material**, **Design**, **Recipe**, **Build*
 
 - Public storefront / checkout / customer orders.
 - Accounting tax exports or multi-currency live FX feeds (single shop currency, default `USD`, stored per Material).
-- Storing raw user photos in R2 (Vision Checks process the uploaded photo ephemerally in memory and persist only structured numeric benchmark results so private jewelry photos are not accumulated).
