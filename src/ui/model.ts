@@ -180,6 +180,8 @@ export type FinishedStockAdjustFormState =
 export const AppModel = Schema.Struct({
   route: AppRoute,
   darkMode: Schema.Boolean,
+  mobileHeaderHidden: Schema.Boolean,
+  mobileHeaderScrolled: Schema.Boolean,
   loading: Schema.Boolean,
   busy: Schema.Boolean,
   workspace: WorkspaceSnapshotSchema,
@@ -229,6 +231,10 @@ export type AppModel = typeof AppModel.Type;
 export const AppMessage = UiSchema.TaggedEnum({
   ChangedRoute: { route: AppRoute },
   ToggledTheme: { darkMode: Schema.Boolean },
+  UpdatedMobileHeaderScroll: {
+    hidden: Schema.Boolean,
+    scrolled: Schema.Boolean,
+  },
   DismissedBanner: {},
 
   RequestedLoadWorkspace: {},

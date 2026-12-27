@@ -59,6 +59,7 @@ import {
 } from "./ui/icons.ts";
 import { renderLoginView } from "./ui/LoginView.ts";
 import { renderMaterialsView } from "./ui/MaterialsView.ts";
+import { mobileHeaderScrollStream } from "./ui/mobileHeaderScroll.ts";
 import {
   AppMessage,
   AppModel,
@@ -485,6 +486,8 @@ export const App = Html.component({
     const baseModel: AppModel = {
       route: $.props.route,
       darkMode: false,
+      mobileHeaderHidden: false,
+      mobileHeaderScrolled: false,
       loading: shouldLoadWorkspaceForRoute($.props.route),
       busy: false,
       workspace: EMPTY_WORKSPACE,
@@ -527,12 +530,35 @@ export const App = Html.component({
   update: {
     ChangedRoute: ($, { route }) =>
       shouldLoadWorkspaceForRoute(route)
-        ? $.evolve({ route, loading: true }).run(
-            LoadWorkspaceCommand.make({}).pipe(Command.map(mapWorkspace))
-          )
-        : $.evolve({ route }),
+        ? $.evolve({
+            route,
+            loading: true,
+            mobileHeaderHidden: false,
+            mobileHeaderScrolled: false,
+          }).run(LoadWorkspaceCommand.make({}).pipe(Command.map(mapWorkspace)))
+        : $.evolve({
+            route,
+            mobileHeaderHidden: false,
+            mobileHeaderScrolled: false,
+          }),
 
     ToggledTheme: ($, { darkMode }) => $.evolve({ darkMode }),
+
+    UpdatedMobileHeaderScroll: ($, { hidden, scrolled }) => {
+      if ($.model.sellForm.open || $.model.finishedStockAdjustForm.open) {
+        return $.model;
+      }
+      if (
+        $.model.mobileHeaderHidden === hidden &&
+        $.model.mobileHeaderScrolled === scrolled
+      ) {
+        return $.model;
+      }
+      return $.evolve({
+        mobileHeaderHidden: hidden,
+        mobileHeaderScrolled: scrolled,
+      });
+    },
 
     DismissedBanner: ($) => $.evolve({ statusBanner: Option.none() }),
 
@@ -2492,6 +2518,15 @@ export const App = Html.component({
           Stream.succeed(AppMessage.RequestedLoadWorkspace())
         )
       : false,
+    model.route._tag === "Login" ||
+    model.sellForm.open ||
+    model.finishedStockAdjustForm.open
+      ? false
+      : Subscription.make("mobile-header-scroll", model.route._tag, () =>
+          mobileHeaderScrollStream.pipe(
+            Stream.map((change) => AppMessage.UpdatedMobileHeaderScroll(change))
+          )
+        ),
   ],
 
   head: ({ model }) => [
@@ -2515,13 +2550,21 @@ export const App = Html.component({
       .class("min-h-screen bg-background pb-28 text-foreground sm:pb-12")
       .children(
         h.header
+          .attr(
+            "data-mobile-hidden",
+            model.mobileHeaderHidden && !isLogin ? "true" : "false"
+          )
+          .attr(
+            "data-scrolled",
+            model.mobileHeaderScrolled && !isLogin ? "true" : "false"
+          )
           .class(
-            "sticky top-0 z-20 border-b border-border bg-surface/95 px-4 py-3 backdrop-blur-sm sm:px-6"
+            "ds-header sticky top-0 z-20 border-b border-border bg-surface/92 px-4 py-3 backdrop-blur-md sm:px-6"
           )
           .children(
             h.div
               .class(
-                "mx-auto flex max-w-4xl items-center justify-between gap-3"
+                "ds-header-inner mx-auto flex max-w-4xl items-center justify-between gap-3"
               )
               .children(
                 h.div.class("flex items-center gap-3").children(

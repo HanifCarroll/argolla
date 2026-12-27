@@ -15,7 +15,9 @@ import { EFFECT_UI_CSP } from "../../src/server/security.ts";
 import {
   ClaspClient,
   ClaspCommandsLayer,
+  EMPTY_WORKSPACE,
   LoadSalesCommand,
+  LoadWorkspaceCommand,
 } from "../../src/services/ClaspClient.ts";
 import {
   filterDesigns,
@@ -23,6 +25,10 @@ import {
   groupDesignsByCategory,
   groupMaterials,
 } from "../../src/ui/catalog.ts";
+import {
+  createInitialMobileHeaderScrollState,
+  stepMobileHeaderScroll,
+} from "../../src/ui/mobileHeaderScroll.ts";
 import {
   computeMaterialUnitCostMicros,
   filterRecipeMaterials,
@@ -254,6 +260,8 @@ describe("Warehouse UI and PWA runtime", () => {
     );
     for (const item of ssrChecks) {
       expect(item.rendered.html).toContain(item.serverText);
+      expect(item.rendered.html).toContain("ds-header");
+      expect(item.rendered.html).toContain('data-mobile-hidden="false"');
       expect(item.rendered.adopted.length).toBeGreaterThan(0);
     }
   });
@@ -1746,6 +1754,108 @@ describe("Warehouse UI and PWA runtime", () => {
           Effect.provide(
             Layer.mergeAll(
               Router.memory({ routes: AppRoute, url: "/stock" }),
+              ClaspCommandsLayer.pipe(Layer.provide(ClaspClient.testLayer()))
+            )
+          )
+        )
+      )
+    );
+  });
+
+  it("hides mobile header on downward scroll, reveals on upward scroll, and ignores overscroll bounce", () => {
+    const page = { viewportHeight: 800, documentHeight: 2400 };
+    let state = createInitialMobileHeaderScrollState(0);
+    expect(state.hidden).toBeFalsy();
+    expect(state.scrolled).toBeFalsy();
+
+    // Negative iOS rubber-band overscroll at top keeps header visible
+    state = stepMobileHeaderScroll(state, { ...page, scrollY: -24 });
+    expect(state.hidden).toBeFalsy();
+    expect(state.scrolled).toBeFalsy();
+
+    // Within top zone stays visible even when scrolling down
+    state = stepMobileHeaderScroll(state, { ...page, scrollY: 48 });
+    expect(state.hidden).toBeFalsy();
+    expect(state.scrolled).toBeTruthy();
+
+    // Small downward jitter past top zone below threshold stays visible
+    state = stepMobileHeaderScroll(state, { ...page, scrollY: 60 });
+    expect(state.hidden).toBeFalsy();
+
+    // Intentional downward scroll hides header
+    state = stepMobileHeaderScroll(state, { ...page, scrollY: 84 });
+    expect(state.hidden).toBeTruthy();
+    expect(state.scrolled).toBeTruthy();
+
+    // Tiny upward jitter below reveal threshold keeps header hidden
+    state = stepMobileHeaderScroll(state, { ...page, scrollY: 78 });
+    expect(state.hidden).toBeTruthy();
+
+    // Intentional upward scroll reveals header
+    state = stepMobileHeaderScroll(state, { ...page, scrollY: 66 });
+    expect(state.hidden).toBeFalsy();
+
+    // Hide again near the bottom, then bounce upward at bottom edge -> stays hidden
+    state = stepMobileHeaderScroll(state, { ...page, scrollY: 1600 });
+    expect(state.hidden).toBeTruthy();
+    state = stepMobileHeaderScroll(state, { ...page, scrollY: 1584 });
+    expect(state.hidden).toBeTruthy();
+
+    // Scrolling back into the top zone always reveals header
+    state = stepMobileHeaderScroll(state, { ...page, scrollY: 20 });
+    expect(state.hidden).toBeFalsy();
+
+    // Short non-scrollable page never hides header
+    const shortPage = { viewportHeight: 800, documentHeight: 840 };
+    let shortState = createInitialMobileHeaderScrollState(0);
+    shortState = stepMobileHeaderScroll(shortState, {
+      ...shortPage,
+      scrollY: 40,
+    });
+    expect(shortState.hidden).toBeFalsy();
+  });
+
+  it("wires mobile header scroll state in App, ignores scroll during modals, and resets on route change", async () => {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const story = yield* Story.make(App, { route: AppRoute.Home() });
+          expect(story.model.mobileHeaderHidden).toBeFalsy();
+          expect(story.model.mobileHeaderScrolled).toBeFalsy();
+
+          story.send(
+            AppMessage.UpdatedMobileHeaderScroll({
+              hidden: true,
+              scrolled: true,
+            })
+          );
+          expect(story.model.mobileHeaderHidden).toBeTruthy();
+          expect(story.model.mobileHeaderScrolled).toBeTruthy();
+
+          // Route change immediately restores the mobile header
+          story.send(AppMessage.ChangedRoute({ route: AppRoute.Stock() }));
+          expect(story.model.mobileHeaderHidden).toBeFalsy();
+          expect(story.model.mobileHeaderScrolled).toBeFalsy();
+          story.resolve(LoadWorkspaceCommand, {
+            ok: true,
+            snapshot: EMPTY_WORKSPACE,
+          });
+
+          // Scroll events are ignored while the finished-stock adjust modal is open
+          story.send(
+            AppMessage.OpenedFinishedStockAdjustModal({ designId: null })
+          );
+          story.send(
+            AppMessage.UpdatedMobileHeaderScroll({
+              hidden: true,
+              scrolled: true,
+            })
+          );
+          expect(story.model.mobileHeaderHidden).toBeFalsy();
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Router.memory({ routes: AppRoute, url: "/" }),
               ClaspCommandsLayer.pipe(Layer.provide(ClaspClient.testLayer()))
             )
           )
