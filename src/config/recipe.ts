@@ -36,7 +36,7 @@ export const AppRecipeSchema = Schema.Struct({
 export type AppRecipe = typeof AppRecipeSchema.Type;
 
 export const APP_RECIPE: AppRecipe = {
-  slug: "argolla",
+  slug: "warehouse",
   title: "Warehouse",
   description:
     "Control de insumos, precios en pesos, materiales y armado de bijouterie artesanal.",

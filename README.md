@@ -1,4 +1,4 @@
-# Warehouse (`argolla`)
+# Warehouse
 
 **Warehouse** is an open-source, mobile-first PWA for handmade accessories inventory, automatic material cost tracking, once-per-design Recipes, live build-capacity forecasting, finished-goods stock tracking, and sales history.
 

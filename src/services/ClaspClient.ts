@@ -1733,7 +1733,7 @@ export class ClaspClient extends Context.Service<
 }
 
 export class WorkspaceQuery extends Query.Service<WorkspaceQuery>()(
-  "argolla/Workspace",
+  "warehouse/Workspace",
   {
     args: {},
     success: WorkspaceSnapshotSchema,
@@ -1753,7 +1753,7 @@ export class WorkspaceQuery extends Query.Service<WorkspaceQuery>()(
 }
 
 export class RefreshWorkspaceCommand extends Command.Service<RefreshWorkspaceCommand>()(
-  "argolla/RefreshWorkspace",
+  "warehouse/RefreshWorkspace",
   {
     args: {},
     success: Schema.Void,
@@ -1764,7 +1764,7 @@ export class RefreshWorkspaceCommand extends Command.Service<RefreshWorkspaceCom
 }
 
 export class LoadMaterialHistoryCommand extends Command.Service<LoadMaterialHistoryCommand>()(
-  "argolla/LoadMaterialHistory",
+  "warehouse/LoadMaterialHistory",
   {
     args: { materialId: Schema.String },
     success: MaterialHistoryResultSchema,
@@ -1788,7 +1788,7 @@ export class LoadMaterialHistoryCommand extends Command.Service<LoadMaterialHist
 }
 
 export class CreateMaterialCommand extends Command.Service<CreateMaterialCommand>()(
-  "argolla/CreateMaterial",
+  "warehouse/CreateMaterial",
   {
     args: {
       name: Schema.String,
@@ -1823,7 +1823,7 @@ export class CreateMaterialCommand extends Command.Service<CreateMaterialCommand
 }
 
 export class UpdateMaterialCommand extends Command.Service<UpdateMaterialCommand>()(
-  "argolla/UpdateMaterial",
+  "warehouse/UpdateMaterial",
   {
     args: {
       materialId: Schema.String,
@@ -1879,7 +1879,7 @@ export class UpdateMaterialCommand extends Command.Service<UpdateMaterialCommand
 }
 
 export class DeleteMaterialCommand extends Command.Service<DeleteMaterialCommand>()(
-  "argolla/DeleteMaterial",
+  "warehouse/DeleteMaterial",
   {
     args: { materialId: Schema.String },
     success: SimpleMutationResultSchema,
@@ -1902,7 +1902,7 @@ export class DeleteMaterialCommand extends Command.Service<DeleteMaterialCommand
 }
 
 export class AddSupplierCommand extends Command.Service<AddSupplierCommand>()(
-  "argolla/AddSupplier",
+  "warehouse/AddSupplier",
   {
     args: { name: Schema.String },
     success: AddSupplierCommandResultSchema,
@@ -1927,7 +1927,7 @@ export class AddSupplierCommand extends Command.Service<AddSupplierCommand>()(
 }
 
 export class RecordPurchaseCommand extends Command.Service<RecordPurchaseCommand>()(
-  "argolla/RecordPurchase",
+  "warehouse/RecordPurchase",
   {
     args: {
       materialId: Schema.String,
@@ -1956,7 +1956,7 @@ export class RecordPurchaseCommand extends Command.Service<RecordPurchaseCommand
 }
 
 export class RecordAdjustmentCommand extends Command.Service<RecordAdjustmentCommand>()(
-  "argolla/RecordAdjustment",
+  "warehouse/RecordAdjustment",
   {
     args: {
       materialId: Schema.String,
@@ -1983,7 +1983,7 @@ export class RecordAdjustmentCommand extends Command.Service<RecordAdjustmentCom
 }
 
 export class CreateDesignCommand extends Command.Service<CreateDesignCommand>()(
-  "argolla/CreateDesign",
+  "warehouse/CreateDesign",
   {
     args: {
       name: Schema.String,
@@ -2022,7 +2022,7 @@ export class CreateDesignCommand extends Command.Service<CreateDesignCommand>()(
 }
 
 export class UpdateDesignCommand extends Command.Service<UpdateDesignCommand>()(
-  "argolla/UpdateDesign",
+  "warehouse/UpdateDesign",
   {
     args: {
       designId: Schema.String,
@@ -2053,7 +2053,7 @@ export class UpdateDesignCommand extends Command.Service<UpdateDesignCommand>()(
 }
 
 export class SaveRecipeCommand extends Command.Service<SaveRecipeCommand>()(
-  "argolla/SaveRecipe",
+  "warehouse/SaveRecipe",
   {
     args: {
       designId: Schema.String,
@@ -2085,7 +2085,7 @@ export class SaveRecipeCommand extends Command.Service<SaveRecipeCommand>()(
 }
 
 export class ComputeBatchPlanCommand extends Command.Service<ComputeBatchPlanCommand>()(
-  "argolla/ComputeBatchPlan",
+  "warehouse/ComputeBatchPlan",
   {
     args: {
       targets: Schema.Array(
@@ -2111,7 +2111,7 @@ export class ComputeBatchPlanCommand extends Command.Service<ComputeBatchPlanCom
 }
 
 export class LogBuildCommand extends Command.Service<LogBuildCommand>()(
-  "argolla/LogBuild",
+  "warehouse/LogBuild",
   {
     args: {
       designId: Schema.String,
@@ -2138,7 +2138,7 @@ export class LogBuildCommand extends Command.Service<LogBuildCommand>()(
 }
 
 export class VoidBuildCommand extends Command.Service<VoidBuildCommand>()(
-  "argolla/VoidBuild",
+  "warehouse/VoidBuild",
   {
     args: { buildId: Schema.String },
     success: SimpleMutationResultSchema,
@@ -2161,7 +2161,7 @@ export class VoidBuildCommand extends Command.Service<VoidBuildCommand>()(
 }
 
 export class PreparePhotoFileCommand extends Command.Service<PreparePhotoFileCommand>()(
-  "argolla/PreparePhotoFile",
+  "warehouse/PreparePhotoFile",
   {
     args: {
       file: Schema.declare((input): input is File => input instanceof File),
@@ -2182,7 +2182,7 @@ export class PreparePhotoFileCommand extends Command.Service<PreparePhotoFileCom
 }
 
 export class PreparePhotoFilesCommand extends Command.Service<PreparePhotoFilesCommand>()(
-  "argolla/PreparePhotoFiles",
+  "warehouse/PreparePhotoFiles",
   {
     args: {
       files: Schema.Array(
@@ -2207,7 +2207,7 @@ export class PreparePhotoFilesCommand extends Command.Service<PreparePhotoFilesC
 }
 
 export class AddDesignPhotosCommand extends Command.Service<AddDesignPhotosCommand>()(
-  "argolla/AddDesignPhotos",
+  "warehouse/AddDesignPhotos",
   {
     args: {
       designId: Schema.String,
@@ -2233,7 +2233,7 @@ export class AddDesignPhotosCommand extends Command.Service<AddDesignPhotosComma
 }
 
 export class DeleteDesignPhotoCommand extends Command.Service<DeleteDesignPhotoCommand>()(
-  "argolla/DeleteDesignPhoto",
+  "warehouse/DeleteDesignPhoto",
   {
     args: {
       designId: Schema.String,
@@ -2259,7 +2259,7 @@ export class DeleteDesignPhotoCommand extends Command.Service<DeleteDesignPhotoC
 }
 
 export class AddDesignTypeCommand extends Command.Service<AddDesignTypeCommand>()(
-  "argolla/AddDesignType",
+  "warehouse/AddDesignType",
   {
     args: {
       name: Schema.String,
@@ -2286,7 +2286,7 @@ export class AddDesignTypeCommand extends Command.Service<AddDesignTypeCommand>(
 }
 
 export class LoadSalesCommand extends Command.Service<LoadSalesCommand>()(
-  "argolla/LoadSales",
+  "warehouse/LoadSales",
   {
     args: {
       requestSeq: Schema.Finite,
@@ -2332,7 +2332,7 @@ export class LoadSalesCommand extends Command.Service<LoadSalesCommand>()(
 }
 
 export class LoadExpensesCommand extends Command.Service<LoadExpensesCommand>()(
-  "argolla/LoadExpenses",
+  "warehouse/LoadExpenses",
   {
     args: {
       requestSeq: Schema.Finite,
@@ -2376,7 +2376,7 @@ export class LoadExpensesCommand extends Command.Service<LoadExpensesCommand>()(
 }
 
 export class RecordSaleCommand extends Command.Service<RecordSaleCommand>()(
-  "argolla/RecordSale",
+  "warehouse/RecordSale",
   {
     args: {
       designId: Schema.String,
@@ -2407,7 +2407,7 @@ export class RecordSaleCommand extends Command.Service<RecordSaleCommand>()(
 }
 
 export class VoidSaleCommand extends Command.Service<VoidSaleCommand>()(
-  "argolla/VoidSale",
+  "warehouse/VoidSale",
   {
     args: {
       saleId: Schema.String,
@@ -2440,7 +2440,7 @@ export class VoidSaleCommand extends Command.Service<VoidSaleCommand>()(
 }
 
 export class AdjustFinishedStockCommand extends Command.Service<AdjustFinishedStockCommand>()(
-  "argolla/AdjustFinishedStock",
+  "warehouse/AdjustFinishedStock",
   {
     args: {
       designId: Schema.String,
@@ -2467,7 +2467,7 @@ export class AdjustFinishedStockCommand extends Command.Service<AdjustFinishedSt
 }
 
 export class SignOutCommand extends Command.Service<SignOutCommand>()(
-  "argolla/SignOut",
+  "warehouse/SignOut",
   {
     args: {},
     success: SimpleMutationResultSchema,
@@ -2487,7 +2487,7 @@ export class SignOutCommand extends Command.Service<SignOutCommand>()(
 }
 
 export class TransferLocalStockCommand extends Command.Service<TransferLocalStockCommand>()(
-  "argolla/TransferLocalStock",
+  "warehouse/TransferLocalStock",
   {
     args: {
       direction: LocalTransferDirectionSchema,
@@ -2529,7 +2529,7 @@ export class TransferLocalStockCommand extends Command.Service<TransferLocalStoc
 }
 
 export class CreateCommissionCommand extends Command.Service<CreateCommissionCommand>()(
-  "argolla/CreateCommission",
+  "warehouse/CreateCommission",
   {
     args: {
       clientName: Schema.String,
@@ -2569,7 +2569,7 @@ export class CreateCommissionCommand extends Command.Service<CreateCommissionCom
 }
 
 export class BuildCommissionCommand extends Command.Service<BuildCommissionCommand>()(
-  "argolla/BuildCommission",
+  "warehouse/BuildCommission",
   {
     args: {
       commissionId: Schema.String,
@@ -2596,7 +2596,7 @@ export class BuildCommissionCommand extends Command.Service<BuildCommissionComma
 }
 
 export class DeliverCommissionCommand extends Command.Service<DeliverCommissionCommand>()(
-  "argolla/DeliverCommission",
+  "warehouse/DeliverCommission",
   {
     args: {
       commissionId: Schema.String,
@@ -2623,7 +2623,7 @@ export class DeliverCommissionCommand extends Command.Service<DeliverCommissionC
 }
 
 export class CancelCommissionCommand extends Command.Service<CancelCommissionCommand>()(
-  "argolla/CancelCommission",
+  "warehouse/CancelCommission",
   {
     args: {
       commissionId: Schema.String,
@@ -2650,7 +2650,7 @@ export class CancelCommissionCommand extends Command.Service<CancelCommissionCom
 }
 
 export class CreateExpenseCommand extends Command.Service<CreateExpenseCommand>()(
-  "argolla/CreateExpense",
+  "warehouse/CreateExpense",
   {
     args: {
       title: Schema.String,
@@ -2678,7 +2678,7 @@ export class CreateExpenseCommand extends Command.Service<CreateExpenseCommand>(
 }
 
 export class VoidExpenseCommand extends Command.Service<VoidExpenseCommand>()(
-  "argolla/VoidExpense",
+  "warehouse/VoidExpense",
   {
     args: {
       expenseId: Schema.String,

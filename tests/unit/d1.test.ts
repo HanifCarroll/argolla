@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 
 import type { D1Database } from "@cloudflare/workers-types";
-import { Deferred, Effect, Layer } from "effect";
+import { Deferred, Effect, Layer, Option } from "effect";
 import { HttpRouter } from "effect/http";
 import { Miniflare } from "miniflare";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -14,7 +14,7 @@ import { AppConfig } from "../../src/services/AppConfig.ts";
 import { Auth } from "../../src/services/Auth.ts";
 import { Db } from "../../src/services/Db.ts";
 
-const ORIGIN = "https://argolla.hanifcarroll.com";
+const ORIGIN = "https://warehouse.hanifcarroll.com";
 
 const runMigrations = async (db: D1Database): Promise<void> => {
   const dir = path.resolve(process.cwd(), "migrations");
@@ -193,7 +193,7 @@ describe("Clasp D1 persistence and end-to-end HTTP workflows via Miniflare", () 
       workers: [
         {
           config: {
-            name: "argolla-d1-test",
+            name: "warehouse-d1-test",
             compatibilityDate: "2026-08-25",
             manifest: {
               mainModule: "index.js",
@@ -206,7 +206,7 @@ describe("Clasp D1 persistence and end-to-end HTTP workflows via Miniflare", () 
               },
             },
             env: {
-              DB: { type: "d1", id: "argolla-test-db" },
+              DB: { type: "d1", id: "warehouse-test-db" },
             },
           },
         },
@@ -2164,6 +2164,209 @@ describe("Clasp D1 persistence and end-to-end HTTP workflows via Miniflare", () 
         .bind(matTemp.id)
         .first<{ readonly stock_qty_millis: number }>();
       expect(matUnchanged?.stock_qty_millis).toBe(toQtyMillis(20));
+    } finally {
+      await handler.dispose();
+    }
+  });
+
+  it("loads /api/workspace and SSR / in a single batched D1 round-trip without duplicating auth", async () => {
+    let batchCalls = 0;
+    let batchedStatements = 0;
+    let preparedStatements = 0;
+    let authCalls = 0;
+
+    const countingD1 = new Proxy(d1, {
+      get(targetObj, prop, receiver) {
+        if (prop === "prepare") {
+          return (query: string) => {
+            preparedStatements += 1;
+            return targetObj.prepare(query);
+          };
+        }
+        if (prop === "batch") {
+          return async <T = unknown>(
+            statements: ReadonlyArray<D1PreparedStatement>
+          ) => {
+            batchCalls += 1;
+            batchedStatements += statements.length;
+            return await targetObj.batch<T>([...statements]);
+          };
+        }
+        const value: unknown = Reflect.get(targetObj, prop, receiver);
+        if (typeof value === "function") {
+          const bound: unknown = value.bind(targetObj);
+          return bound;
+        }
+        return value;
+      },
+    });
+
+    const countingAuthLayer = Layer.succeed(Auth, {
+      isConfigured: Effect.succeed(true),
+      authenticateRequest: () =>
+        Effect.sync(() => {
+          authCalls += 1;
+          return {
+            _tag: "Authenticated" as const,
+            user: {
+              email: "maker@example.com",
+              displayName: "Shop Maker",
+              expiresAt: "2027-12-12T00:00:00.000Z",
+            },
+            refreshCookieHeader: Option.none(),
+          };
+        }),
+      startGoogleOAuth: () =>
+        Effect.succeed({
+          redirectUrl: "https://accounts.google.com/o/oauth2/v2/auth",
+          setCookieHeader:
+            "warehouse_oauth_tx=test; Path=/auth/google; HttpOnly",
+        }),
+      handleGoogleCallback: () =>
+        Effect.succeed({
+          redirectUrl: "/",
+          setCookies: ["warehouse_session=test; Path=/; HttpOnly"],
+        }),
+      logout: () =>
+        Effect.succeed({
+          clearCookieHeader: "warehouse_session=; Path=/; HttpOnly; Max-Age=0",
+        }),
+    });
+
+    const appLayer = makeServerRouterLayer({
+      document: (rendered) =>
+        `<!doctype html><html><head>${rendered.head}</head><body><div id="app">${rendered.html}</div><script type="application/json" id="state">${JSON.stringify(rendered.state)}</script></body></html>`,
+    }).pipe(
+      Layer.provideMerge(
+        Layer.mergeAll(
+          AppConfig.testLayer(),
+          Db.fromD1(countingD1),
+          countingAuthLayer
+        )
+      )
+    );
+
+    const handler = HttpRouter.toWebHandler(appLayer, { disableLogger: true });
+    await handler.ready();
+    try {
+      // 1. /api/workspace: 1 auth call (middleware only) + 1 D1 batch round-trip
+      batchCalls = 0;
+      batchedStatements = 0;
+      preparedStatements = 0;
+      authCalls = 0;
+      const wsRes = await handler.handler(
+        new Request(`${ORIGIN}/api/workspace`)
+      );
+      expect(wsRes.status).toBe(200);
+      const ws = (await wsRes.json()) as {
+        readonly user: { readonly email: string } | null;
+        readonly materials: ReadonlyArray<unknown>;
+      };
+      expect(ws.user?.email).toBe("maker@example.com");
+      expect(authCalls).toBe(1);
+      expect(batchCalls).toBe(1);
+      expect(batchedStatements).toBe(preparedStatements);
+
+      // 2. /api/me: reuses middleware session user (no second auth call)
+      authCalls = 0;
+      const meRes = await handler.handler(new Request(`${ORIGIN}/api/me`));
+      expect(meRes.status).toBe(200);
+      expect(await meRes.json()).toMatchObject({ email: "maker@example.com" });
+      expect(authCalls).toBe(1);
+
+      // 3. SSR GET /: 1 auth call + 1 D1 batch round-trip, hydrated query embedded in #state
+      batchCalls = 0;
+      batchedStatements = 0;
+      preparedStatements = 0;
+      authCalls = 0;
+      const htmlRes = await handler.handler(new Request(`${ORIGIN}/`));
+      expect(htmlRes.status).toBe(200);
+      const html = await htmlRes.text();
+      expect(authCalls).toBe(1);
+      expect(batchCalls).toBe(1);
+      expect(batchedStatements).toBe(preparedStatements);
+      expect(html).toContain("warehouse/Workspace");
+      expect(html).toContain("maker@example.com");
+
+      // 4. Multi-day sales and expenses in the same month (including across Argentina UTC-3 midnight)
+      //    must produce separate daily points rather than collapsing to one row per month.
+      await d1.batch([
+        d1.prepare(
+          `INSERT INTO design_sales (id, design_id, design_name, quantity_sold, channel, stock_source, commission_id, client_name, is_custom, unit_price_micros, total_revenue_micros, unit_cost_micros, total_cost_micros, status, notes, sold_at, voided_at)
+           VALUES ('sale-day-1', 'des-multi', 'Collar Multi', 1, 'direct', 'studio', NULL, '', 0, 5000000, 5000000, 1000000, 1000000, 'active', '', '2026-10-16T01:30:00.000Z', NULL)`
+        ),
+        d1.prepare(
+          `INSERT INTO design_sales (id, design_id, design_name, quantity_sold, channel, stock_source, commission_id, client_name, is_custom, unit_price_micros, total_revenue_micros, unit_cost_micros, total_cost_micros, status, notes, sold_at, voided_at)
+           VALUES ('sale-day-2', 'des-multi', 'Collar Multi', 2, 'direct', 'studio', NULL, '', 0, 5000000, 10000000, 1000000, 2000000, 'active', '', '2026-10-16T15:00:00.000Z', NULL)`
+        ),
+        d1.prepare(
+          `INSERT INTO shop_expenses (id, title, amount_micros, category, notes, incurred_at, status, voided_at)
+           VALUES ('exp-day-1', 'Bolsas dia 1', 1500000, 'packaging', '', '2026-10-16T01:00:00.000Z', 'active', NULL)`
+        ),
+        d1.prepare(
+          `INSERT INTO shop_expenses (id, title, amount_micros, category, notes, incurred_at, status, voided_at)
+           VALUES ('exp-day-2', 'Envio dia 2', 2500000, 'shipping', '', '2026-10-16T18:00:00.000Z', 'active', NULL)`
+        ),
+      ]);
+
+      batchCalls = 0;
+      batchedStatements = 0;
+      preparedStatements = 0;
+      const multiDayRes = await handler.handler(
+        new Request(`${ORIGIN}/api/workspace`)
+      );
+      expect(multiDayRes.status).toBe(200);
+      expect(batchCalls).toBe(1);
+      expect(batchedStatements).toBe(preparedStatements);
+      const multiDayWs = (await multiDayRes.json()) as {
+        readonly salesDailyProfitSeries: ReadonlyArray<{
+          readonly dayKey: string;
+          readonly soldQty: number;
+          readonly directRevenueMicros: number;
+        }>;
+        readonly expensesDailySeries: ReadonlyArray<{
+          readonly dayKey: string;
+          readonly totalAmountMicros: number;
+        }>;
+      };
+      const octSales = multiDayWs.salesDailyProfitSeries.filter((p) =>
+        p.dayKey.startsWith("2026-10-")
+      );
+      expect(octSales).toEqual([
+        expect.objectContaining({
+          dayKey: "2026-10-16",
+          soldQty: 2,
+          directRevenueMicros: 10_000_000,
+        }),
+        expect.objectContaining({
+          dayKey: "2026-10-15",
+          soldQty: 1,
+          directRevenueMicros: 5_000_000,
+        }),
+      ]);
+      const octExpenses = multiDayWs.expensesDailySeries.filter((p) =>
+        p.dayKey.startsWith("2026-10-")
+      );
+      expect(octExpenses).toEqual([
+        expect.objectContaining({
+          dayKey: "2026-10-16",
+          totalAmountMicros: 2_500_000,
+        }),
+        expect.objectContaining({
+          dayKey: "2026-10-15",
+          totalAmountMicros: 1_500_000,
+        }),
+      ]);
+
+      // Clean up inserted synthetic multi-day rows
+      await d1.batch([
+        d1.prepare(
+          "DELETE FROM design_sales WHERE id IN ('sale-day-1', 'sale-day-2')"
+        ),
+        d1.prepare(
+          "DELETE FROM shop_expenses WHERE id IN ('exp-day-1', 'exp-day-2')"
+        ),
+      ]);
     } finally {
       await handler.dispose();
     }

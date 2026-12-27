@@ -777,7 +777,7 @@ const renderStaleRefreshBanner = (
     );
 
 export const App = Html.component({
-  name: "ArgollaApp",
+  name: "WarehouseApp",
   props: Schema.Struct({ route: AppRoute }),
   model: AppModel,
   message: AppMessage,

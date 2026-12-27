@@ -68,7 +68,7 @@ interface InventoryState {
   voidedBuildIds: Array<string>;
 }
 
-const ORIGIN = "https://argolla.hanifcarroll.com";
+const ORIGIN = "https://warehouse.hanifcarroll.com";
 
 const createAppHandler = (d1: D1Database) => {
   const layer = makeServerRouterLayer({
@@ -132,7 +132,7 @@ const inventoryHost = host<
   InventorySnapshot
 >({
   open: async () => {
-    const dir = mkdtempSync(path.join(tmpdir(), "tear-argolla-"));
+    const dir = mkdtempSync(path.join(tmpdir(), "tear-warehouse-"));
     const store = new D1Store("DB", path.join(dir, "db.sqlite"));
     const ctx: BindingContext = {
       node: "web",
@@ -368,7 +368,7 @@ export default test<
   InventoryState,
   { inventory: typeof inventoryHost }
 >({
-  id: "argolla-inventory-d1",
+  id: "warehouse-inventory-d1",
   maxSteps: 14,
   concurrency: 2,
   hosts: { inventory: inventoryHost },

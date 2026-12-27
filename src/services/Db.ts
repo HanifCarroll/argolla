@@ -376,6 +376,28 @@ export interface ForecastSnapshot {
   readonly recentBuilds: ReadonlyArray<BuildRecord>;
 }
 
+export interface WorkspaceDbSnapshot {
+  readonly serverNowIso: string;
+  readonly materials: ReadonlyArray<Material>;
+  readonly designs: ReadonlyArray<DesignWithRecipe>;
+  readonly customDesignTypes: ReadonlyArray<string>;
+  readonly suppliers: ReadonlyArray<string>;
+  readonly forecasts: ReadonlyArray<DesignForecast>;
+  readonly lowStockMaterials: ReadonlyArray<Material>;
+  readonly recentBuilds: ReadonlyArray<BuildRecord>;
+  readonly sales: ReadonlyArray<SaleRecord>;
+  readonly salesHasMore: boolean;
+  readonly salesMonthlyRollups: ReadonlyArray<SalesMonthlyRollup>;
+  readonly salesDesignTotals: ReadonlyArray<DesignSalesTotal>;
+  readonly salesDailyProfitSeries: ReadonlyArray<SalesDailyProfitPoint>;
+  readonly expensesMonthlyRollups: ReadonlyArray<ExpensesMonthlyRollup>;
+  readonly expensesDailySeries: ReadonlyArray<ExpensesDailyPoint>;
+  readonly materialPurchasesMonthlyRollups: ReadonlyArray<MaterialPurchasesMonthlyRollup>;
+  readonly commissions: ReadonlyArray<CommissionRecord>;
+  readonly expenses: ReadonlyArray<ShopExpense>;
+  readonly expensesHasMore: boolean;
+}
+
 export interface MaterialHistoryResult {
   readonly material: Material;
   readonly priceHistory: ReadonlyArray<MaterialPriceHistory>;
@@ -488,6 +510,7 @@ export interface DbService {
     name: string
   ) => Effect.Effect<AddDesignTypeResult, DbError | ValidationError>;
 
+  readonly getWorkspaceSnapshot: Effect.Effect<WorkspaceDbSnapshot, DbError>;
   readonly getForecastSnapshot: Effect.Effect<ForecastSnapshot, DbError>;
   readonly computeBatchPlan: (
     targets: ReadonlyArray<BatchTarget>
@@ -1338,6 +1361,160 @@ const normalizeSupplierName = (
   return Effect.succeed(matched ?? trimmed);
 };
 
+const mergeCustomDesignTypes = (
+  typeRows: ReadonlyArray<DesignTypeRow>,
+  designCategoryRows: ReadonlyArray<DesignCategoryRow>
+): ReadonlyArray<string> => {
+  const builtInLower = new Set<string>();
+  for (const [k, label] of Object.entries(BUILT_IN_DESIGN_CATEGORY_LABELS)) {
+    builtInLower.add(k.toLowerCase());
+    builtInLower.add(label.toLowerCase());
+  }
+  for (const k of DESIGN_CATEGORIES) {
+    builtInLower.add(k.toLowerCase());
+  }
+  const seenLower = new Set<string>();
+  const out: Array<string> = [];
+  for (const candidate of [
+    ...typeRows.map((r) => r.name),
+    ...designCategoryRows.map((r) => r.category),
+  ]) {
+    const trimmed = candidate.trim().replaceAll(/\s+/gu, " ");
+    if (trimmed.length === 0 || trimmed === CUSTOM_DESIGN_CATEGORY_VALUE) {
+      continue;
+    }
+    const lower = trimmed.toLowerCase();
+    if (builtInLower.has(lower) || seenLower.has(lower)) continue;
+    seenLower.add(lower);
+    out.push(trimmed);
+  }
+  out.sort((a, b) => a.localeCompare(b, "es-AR", { sensitivity: "base" }));
+  return out;
+};
+
+const mergeSuppliers = (
+  supplierRows: ReadonlyArray<SupplierRow>,
+  materialRows: ReadonlyArray<MaterialSupplierRow>
+): ReadonlyArray<string> => {
+  const seenLower = new Set<string>();
+  const out: Array<string> = [];
+  for (const candidate of [
+    ...supplierRows.map((r) => r.name),
+    ...materialRows.map((r) => r.supplier_name),
+  ]) {
+    const trimmed = candidate.trim().replaceAll(/\s+/gu, " ");
+    if (trimmed.length === 0 || trimmed === CUSTOM_SUPPLIER_VALUE) {
+      continue;
+    }
+    const lower = trimmed.toLowerCase();
+    if (seenLower.has(lower)) continue;
+    seenLower.add(lower);
+    out.push(trimmed);
+  }
+  out.sort((a, b) => a.localeCompare(b, "es-AR", { sensitivity: "base" }));
+  return out;
+};
+
+const mapBuildsWithSnapshots = (
+  buildRows: ReadonlyArray<BuildRow>,
+  snapshotRows: ReadonlyArray<BuildSnapshotRow>
+): ReadonlyArray<BuildRecord> => {
+  if (buildRows.length === 0) return [];
+  const byBuild = new Map<string, Array<BuildMaterialSnapshot>>();
+  for (const row of snapshotRows) {
+    const snap = mapSnapshotRow(row);
+    const list = byBuild.get(snap.buildId);
+    if (list) {
+      list.push(snap);
+    } else {
+      byBuild.set(snap.buildId, [snap]);
+    }
+  }
+  return buildRows.map((row) => ({
+    id: row.id,
+    designId: row.design_id,
+    designName: row.design_name,
+    quantityBuilt: row.quantity_built,
+    finishedStockAdded: row.finished_stock_added,
+    totalCostMicros: row.total_cost_micros,
+    status: decodeBuildStatus(row.status),
+    notes: row.notes,
+    builtAt: row.built_at,
+    voidedAt: row.voided_at,
+    snapshots: byBuild.get(row.id) ?? [],
+  }));
+};
+
+const mapCommissionsWithMaterials = (
+  rows: ReadonlyArray<CommissionRow>,
+  matRows: ReadonlyArray<CommissionMaterialRow>
+): ReadonlyArray<CommissionRecord> => {
+  if (rows.length === 0) return [];
+  const matsByCommission = new Map<string, Array<CommissionMaterial>>();
+  for (const mr of matRows) {
+    const mapped = mapCommissionMaterialRow(mr);
+    const list = matsByCommission.get(mapped.commissionId);
+    if (list) {
+      list.push(mapped);
+    } else {
+      matsByCommission.set(mapped.commissionId, [mapped]);
+    }
+  }
+  return rows.map((row) =>
+    mapCommissionRow(row, matsByCommission.get(row.id) ?? [])
+  );
+};
+
+const mapSalesAggregatesResult = (
+  serverNowIso: string,
+  monthlyRows: ReadonlyArray<SalesMonthlyRollupRow>,
+  designRows: ReadonlyArray<DesignSalesTotalRow>,
+  dailyRows: ReadonlyArray<SalesDailyProfitRow>,
+  expenseRows: ReadonlyArray<ExpensesMonthlyRollupRow>,
+  expenseDailyRows: ReadonlyArray<ExpensesDailyRow>,
+  purchaseRows: ReadonlyArray<MaterialPurchasesMonthlyRollupRow>
+): SalesAggregatesResult => ({
+  monthlyRollups: monthlyRows.map((row) => ({
+    monthKey: row.month_key,
+    channel: decodeSaleChannel(row.channel),
+    saleCount: row.sale_count,
+    unitsSold: row.units_sold,
+    revenueMicros: row.revenue_micros,
+    costMicros: row.cost_micros,
+  })),
+  designTotals: designRows.map((row) => ({
+    designId: row.design_id,
+    soldQty: row.sold_qty,
+    soldRevenueMicros: row.sold_revenue_micros,
+    soldCostMicros: row.sold_cost_micros,
+  })),
+  dailyProfitSeries: dailyRows.map((row) => ({
+    dayKey: row.day_key,
+    monthKey: row.month_key,
+    soldQty: row.sold_qty,
+    directRevenueMicros: row.direct_revenue_micros,
+    directCostMicros: row.direct_cost_micros,
+    wholesaleRevenueMicros: row.wholesale_revenue_micros,
+    wholesaleCostMicros: row.wholesale_cost_micros,
+  })),
+  expensesMonthlyRollups: expenseRows.map((row) => ({
+    monthKey: row.month_key,
+    expenseCount: row.expense_count,
+    totalAmountMicros: row.total_amount_micros,
+  })),
+  expensesDailySeries: expenseDailyRows.map((row) => ({
+    dayKey: row.day_key,
+    monthKey: row.month_key,
+    totalAmountMicros: row.total_amount_micros,
+  })),
+  materialPurchasesMonthlyRollups: purchaseRows.map((row) => ({
+    monthKey: row.month_key,
+    purchaseCount: row.purchase_count,
+    totalCostMicros: row.total_cost_micros,
+  })),
+  serverNowIso,
+});
+
 const makeD1Service = (
   getDb: () => Effect.Effect<D1Database, DbUnavailableError>
 ): DbService => {
@@ -1445,22 +1622,9 @@ const makeD1Service = (
     })
   );
 
-  const loadDesignPhotosForDesign = (designId: string) =>
-    withD1Client(getDb, (sql) =>
-      Effect.gen(function* () {
-        const rows = yield* sql<DesignPhotoMetaRow>`
-          SELECT id, design_id, mime_type, sort_order, created_at
-          FROM design_photos
-          WHERE design_id = ${designId}
-          ORDER BY sort_order ASC, created_at ASC
-        `;
-        return rows.map(mapDesignPhotoMetaRow);
-      })
-    );
-
   const loadCustomDesignTypes = withD1Client(getDb, (sql) =>
     Effect.gen(function* () {
-      const [typeRows, designCategoryRows] = yield* Effect.all([
+      const [typeRows, designCategoryRows] = yield* sql.batch([
         sql<DesignTypeRow>`
           SELECT name
           FROM design_types
@@ -1472,39 +1636,13 @@ const makeD1Service = (
           WHERE archived_at IS NULL
         `,
       ]);
-      const builtInLower = new Set<string>();
-      for (const [k, label] of Object.entries(
-        BUILT_IN_DESIGN_CATEGORY_LABELS
-      )) {
-        builtInLower.add(k.toLowerCase());
-        builtInLower.add(label.toLowerCase());
-      }
-      for (const k of DESIGN_CATEGORIES) {
-        builtInLower.add(k.toLowerCase());
-      }
-      const seenLower = new Set<string>();
-      const out: Array<string> = [];
-      for (const candidate of [
-        ...typeRows.map((r) => r.name),
-        ...designCategoryRows.map((r) => r.category),
-      ]) {
-        const trimmed = candidate.trim().replaceAll(/\s+/gu, " ");
-        if (trimmed.length === 0 || trimmed === CUSTOM_DESIGN_CATEGORY_VALUE) {
-          continue;
-        }
-        const lower = trimmed.toLowerCase();
-        if (builtInLower.has(lower) || seenLower.has(lower)) continue;
-        seenLower.add(lower);
-        out.push(trimmed);
-      }
-      out.sort((a, b) => a.localeCompare(b, "es-AR", { sensitivity: "base" }));
-      return out;
+      return mergeCustomDesignTypes(typeRows, designCategoryRows);
     })
   );
 
   const loadSuppliers = withD1Client(getDb, (sql) =>
     Effect.gen(function* () {
-      const [supplierRows, materialRows] = yield* Effect.all([
+      const [supplierRows, materialRows] = yield* sql.batch([
         sql<SupplierRow>`
           SELECT name
           FROM suppliers
@@ -1516,23 +1654,7 @@ const makeD1Service = (
           WHERE archived_at IS NULL
         `,
       ]);
-      const seenLower = new Set<string>();
-      const out: Array<string> = [];
-      for (const candidate of [
-        ...supplierRows.map((r) => r.name),
-        ...materialRows.map((r) => r.supplier_name),
-      ]) {
-        const trimmed = candidate.trim().replaceAll(/\s+/gu, " ");
-        if (trimmed.length === 0 || trimmed === CUSTOM_SUPPLIER_VALUE) {
-          continue;
-        }
-        const lower = trimmed.toLowerCase();
-        if (seenLower.has(lower)) continue;
-        seenLower.add(lower);
-        out.push(trimmed);
-      }
-      out.sort((a, b) => a.localeCompare(b, "es-AR", { sensitivity: "base" }));
-      return out;
+      return mergeSuppliers(supplierRows, materialRows);
     })
   );
 
@@ -1617,31 +1739,37 @@ const makeD1Service = (
 
   const getDesignWithRecipeEffect = (id: string) =>
     Effect.gen(function* () {
-      const [designOpt, recipeRows, photos] = yield* Effect.all([
-        withD1Client(getDb, (sql) =>
+      const [designOpt, recipeRows, photos] = yield* withD1Client(
+        getDb,
+        (sql) =>
           Effect.gen(function* () {
-            const rows = yield* sql<DesignRow>`
-              SELECT id, name, sku, category, wholesale_price_micros, retail_price_micros, finished_stock_qty, local_stock_qty, notes, created_at, updated_at, archived_at
-              FROM designs
-              WHERE id = ${id}
-              LIMIT 1
-            `;
-            return rows[0] ? Option.some(mapDesignRow(rows[0])) : Option.none();
+            const [dRows, rRows, pRows] = yield* sql.batch([
+              sql<DesignRow>`
+                SELECT id, name, sku, category, wholesale_price_micros, retail_price_micros, finished_stock_qty, local_stock_qty, notes, created_at, updated_at, archived_at
+                FROM designs
+                WHERE id = ${id}
+                LIMIT 1
+              `,
+              sql<RecipeLineRow>`
+                SELECT design_id, material_id, qty_per_unit_millis, notes
+                FROM recipe_lines
+                WHERE design_id = ${id}
+                ORDER BY material_id ASC
+              `,
+              sql<DesignPhotoMetaRow>`
+                SELECT id, design_id, mime_type, sort_order, created_at
+                FROM design_photos
+                WHERE design_id = ${id}
+                ORDER BY sort_order ASC, created_at ASC
+              `,
+            ]);
+            return [
+              dRows[0] ? Option.some(mapDesignRow(dRows[0])) : Option.none(),
+              rRows.map(mapRecipeLineRow),
+              pRows.map(mapDesignPhotoMetaRow),
+            ] as const;
           })
-        ),
-        withD1Client(getDb, (sql) =>
-          Effect.gen(function* () {
-            const rows = yield* sql<RecipeLineRow>`
-              SELECT design_id, material_id, qty_per_unit_millis, notes
-              FROM recipe_lines
-              WHERE design_id = ${id}
-              ORDER BY material_id ASC
-            `;
-            return rows.map(mapRecipeLineRow);
-          })
-        ),
-        loadDesignPhotosForDesign(id),
-      ]);
+      );
       const materials = yield* loadMaterialsByIds(
         recipeRows.map((line) => line.materialId)
       );
@@ -1726,46 +1854,28 @@ const makeD1Service = (
     withD1Client(getDb, (sql) =>
       Effect.gen(function* () {
         const safeLimit = Math.max(1, Math.min(limit, 100));
-        const buildRows = yield* sql<BuildRow>`
-          SELECT id, design_id, design_name, quantity_built, finished_stock_added, total_cost_micros,
-                 status, notes, built_at, voided_at
-          FROM builds
-          ORDER BY built_at DESC, id DESC
-          LIMIT ${safeLimit}
-        `;
-        if (buildRows.length === 0) return [];
-
-        const snapshotRows = yield* sql<BuildSnapshotRow>`
-          SELECT bms.build_id, bms.material_id, bms.material_name, bms.unit,
-                 bms.qty_deducted_millis, bms.unit_cost_micros
-          FROM build_material_snapshots bms
-          INNER JOIN builds b ON b.id = bms.build_id
-          ORDER BY b.built_at DESC, bms.material_name ASC
-        `;
-        const byBuild = new Map<string, Array<BuildMaterialSnapshot>>();
-        for (const row of snapshotRows) {
-          const snap = mapSnapshotRow(row);
-          const list = byBuild.get(snap.buildId);
-          if (list) {
-            list.push(snap);
-          } else {
-            byBuild.set(snap.buildId, [snap]);
-          }
-        }
-
-        return buildRows.map((row) => ({
-          id: row.id,
-          designId: row.design_id,
-          designName: row.design_name,
-          quantityBuilt: row.quantity_built,
-          finishedStockAdded: row.finished_stock_added,
-          totalCostMicros: row.total_cost_micros,
-          status: decodeBuildStatus(row.status),
-          notes: row.notes,
-          builtAt: row.built_at,
-          voidedAt: row.voided_at,
-          snapshots: byBuild.get(row.id) ?? [],
-        }));
+        const [buildRows, snapshotRows] = yield* sql.batch([
+          sql<BuildRow>`
+            SELECT id, design_id, design_name, quantity_built, finished_stock_added, total_cost_micros,
+                   status, notes, built_at, voided_at
+            FROM builds
+            ORDER BY built_at DESC, id DESC
+            LIMIT ${safeLimit}
+          `,
+          sql<BuildSnapshotRow>`
+            SELECT bms.build_id, bms.material_id, bms.material_name, bms.unit,
+                   bms.qty_deducted_millis, bms.unit_cost_micros
+            FROM build_material_snapshots bms
+            INNER JOIN (
+              SELECT id, built_at
+              FROM builds
+              ORDER BY built_at DESC, id DESC
+              LIMIT ${safeLimit}
+            ) b ON b.id = bms.build_id
+            ORDER BY b.built_at DESC, bms.material_name ASC
+          `,
+        ]);
+        return mapBuildsWithSnapshots(buildRows, snapshotRows);
       })
     );
 
@@ -1865,16 +1975,28 @@ const makeD1Service = (
     listMaterials: (filter) =>
       withD1Client(getDb, (sql) =>
         Effect.gen(function* () {
-          const rows = yield* sql<MaterialRow>`
-            SELECT m.id, m.name, m.category, m.supplier_name, m.supplier_code, m.unit,
-                   m.stock_qty_millis, m.low_stock_threshold_millis, m.current_unit_cost_micros,
-                   m.currency, m.notes, m.created_at, m.updated_at, m.archived_at,
-                   mp.id AS photo_id
-            FROM materials m
-            LEFT JOIN material_photos mp ON mp.material_id = m.id
-            ORDER BY m.name ASC
-            LIMIT ${DEFAULT_LIMIT}
-          `;
+          const rows = filter?.includeArchived
+            ? yield* sql<MaterialRow>`
+                SELECT m.id, m.name, m.category, m.supplier_name, m.supplier_code, m.unit,
+                       m.stock_qty_millis, m.low_stock_threshold_millis, m.current_unit_cost_micros,
+                       m.currency, m.notes, m.created_at, m.updated_at, m.archived_at,
+                       mp.id AS photo_id
+                FROM materials m
+                LEFT JOIN material_photos mp ON mp.material_id = m.id
+                ORDER BY m.name ASC
+                LIMIT ${DEFAULT_LIMIT}
+              `
+            : yield* sql<MaterialRow>`
+                SELECT m.id, m.name, m.category, m.supplier_name, m.supplier_code, m.unit,
+                       m.stock_qty_millis, m.low_stock_threshold_millis, m.current_unit_cost_micros,
+                       m.currency, m.notes, m.created_at, m.updated_at, m.archived_at,
+                       mp.id AS photo_id
+                FROM materials m
+                LEFT JOIN material_photos mp ON mp.material_id = m.id
+                WHERE m.archived_at IS NULL
+                ORDER BY m.name ASC
+                LIMIT ${DEFAULT_LIMIT}
+              `;
           const all = rows.map(mapMaterialRow);
           const q = filter?.query?.trim().toLowerCase() ?? "";
           return all.filter((m) => {
@@ -2583,12 +2705,15 @@ const makeD1Service = (
 
     listDesigns: Effect.gen(function* () {
       const [activeMaterials, designs, recipeLines, designPhotos] =
-        yield* Effect.all([
-          loadActiveMaterials,
-          loadActiveDesigns,
-          loadAllRecipeLines,
-          loadAllDesignPhotos,
-        ]);
+        yield* Effect.all(
+          [
+            loadActiveMaterials,
+            loadActiveDesigns,
+            loadAllRecipeLines,
+            loadAllDesignPhotos,
+          ],
+          { concurrency: "unbounded" }
+        );
       const materials = yield* loadMaterialsForRecipes(
         activeMaterials,
         recipeLines
@@ -2994,6 +3119,335 @@ const makeD1Service = (
         };
       }),
 
+    getWorkspaceSnapshot: Effect.gen(function* () {
+      const serverNowIso = yield* nowIso;
+      const salesPageLimit = 50;
+      const salesFetchLimit = salesPageLimit + 1;
+      const expensesPageLimit = 50;
+      const expensesFetchLimit = expensesPageLimit + 1;
+      const buildsLimit = 25;
+
+      const batched = yield* withD1Client(getDb, (sql) =>
+        sql.batch([
+          sql<MaterialRow>`
+            SELECT m.id, m.name, m.category, m.supplier_name, m.supplier_code, m.unit,
+                   m.stock_qty_millis, m.low_stock_threshold_millis, m.current_unit_cost_micros,
+                   m.currency, m.notes, m.created_at, m.updated_at, m.archived_at,
+                   mp.id AS photo_id
+            FROM materials m
+            LEFT JOIN material_photos mp ON mp.material_id = m.id
+            WHERE m.archived_at IS NULL
+            ORDER BY m.name ASC
+            LIMIT ${DEFAULT_LIMIT}
+          `,
+          sql<DesignRow>`
+            SELECT id, name, sku, category, wholesale_price_micros, retail_price_micros,
+                   finished_stock_qty, local_stock_qty, notes, created_at, updated_at, archived_at
+            FROM designs
+            WHERE archived_at IS NULL
+            ORDER BY name ASC
+            LIMIT ${DEFAULT_LIMIT}
+          `,
+          sql<RecipeLineRow>`
+            SELECT rl.design_id, rl.material_id, rl.qty_per_unit_millis, rl.notes
+            FROM recipe_lines rl
+            INNER JOIN designs d ON d.id = rl.design_id AND d.archived_at IS NULL
+            ORDER BY rl.design_id ASC, rl.material_id ASC
+          `,
+          sql<MaterialRow>`
+            SELECT m.id, m.name, m.category, m.supplier_name, m.supplier_code, m.unit,
+                   m.stock_qty_millis, m.low_stock_threshold_millis, m.current_unit_cost_micros,
+                   m.currency, m.notes, m.created_at, m.updated_at, m.archived_at,
+                   mp.id AS photo_id
+            FROM materials m
+            LEFT JOIN material_photos mp ON mp.material_id = m.id
+            WHERE m.archived_at IS NULL
+              AND m.id IN (
+                SELECT DISTINCT rl.material_id
+                FROM recipe_lines rl
+                INNER JOIN designs d ON d.id = rl.design_id AND d.archived_at IS NULL
+              )
+          `,
+          sql<DesignPhotoMetaRow>`
+            SELECT id, design_id, mime_type, sort_order, created_at
+            FROM design_photos
+            ORDER BY design_id ASC, sort_order ASC, created_at ASC
+          `,
+          sql<DesignTypeRow>`
+            SELECT name
+            FROM design_types
+            ORDER BY name COLLATE NOCASE ASC
+          `,
+          sql<DesignCategoryRow>`
+            SELECT DISTINCT category
+            FROM designs
+            WHERE archived_at IS NULL
+          `,
+          sql<SupplierRow>`
+            SELECT name
+            FROM suppliers
+            ORDER BY name COLLATE NOCASE ASC
+          `,
+          sql<MaterialSupplierRow>`
+            SELECT DISTINCT supplier_name
+            FROM materials
+            WHERE archived_at IS NULL
+          `,
+          sql<BuildRow>`
+            SELECT id, design_id, design_name, quantity_built, finished_stock_added, total_cost_micros,
+                   status, notes, built_at, voided_at
+            FROM builds
+            ORDER BY built_at DESC, id DESC
+            LIMIT ${buildsLimit}
+          `,
+          sql<BuildSnapshotRow>`
+            SELECT bms.build_id, bms.material_id, bms.material_name, bms.unit,
+                   bms.qty_deducted_millis, bms.unit_cost_micros
+            FROM build_material_snapshots bms
+            INNER JOIN (
+              SELECT id, built_at
+              FROM builds
+              ORDER BY built_at DESC, id DESC
+              LIMIT ${buildsLimit}
+            ) b ON b.id = bms.build_id
+            ORDER BY b.built_at DESC, bms.material_name ASC
+          `,
+          sql<SaleRow>`
+            SELECT id, design_id, design_name, quantity_sold, channel,
+                   stock_source, commission_id, client_name, is_custom,
+                   unit_price_micros, total_revenue_micros, unit_cost_micros, total_cost_micros,
+                   status, notes, sold_at, voided_at
+            FROM design_sales
+            ORDER BY sold_at DESC, id DESC
+            LIMIT ${salesFetchLimit}
+          `,
+          sql<CommissionRow>`
+            SELECT id, client_name, kind, design_id, title, quantity,
+                   unit_price_micros, total_price_micros, estimated_cost_micros,
+                   built_cost_micros, materials_deducted, status, sale_id,
+                   notes, created_at, ready_at, delivered_at, cancelled_at
+            FROM commissions
+            WHERE status IN (${"pending"}, ${"ready"})
+            ORDER BY CASE status WHEN 'ready' THEN 0 ELSE 1 END ASC, created_at DESC, id DESC
+            LIMIT ${DEFAULT_LIMIT}
+          `,
+          sql<CommissionMaterialRow>`
+            SELECT commission_id, material_id, material_name, unit, qty_millis, unit_cost_micros
+            FROM commission_materials
+            WHERE commission_id IN (
+              SELECT id
+              FROM commissions
+              WHERE status IN (${"pending"}, ${"ready"})
+              ORDER BY CASE status WHEN 'ready' THEN 0 ELSE 1 END ASC, created_at DESC, id DESC
+              LIMIT ${DEFAULT_LIMIT}
+            )
+            ORDER BY commission_id ASC, material_name ASC
+          `,
+          sql<ShopExpenseRow>`
+            SELECT id, title, amount_micros, category, notes, incurred_at, status, voided_at
+            FROM shop_expenses
+            WHERE status = ${"active"}
+            ORDER BY incurred_at DESC, id DESC
+            LIMIT ${expensesFetchLimit}
+          `,
+          sql<SalesMonthlyRollupRow>`
+            SELECT substr(datetime(sold_at, '-3 hours'), 1, 7) AS month_key,
+                   channel,
+                   COUNT(*) AS sale_count,
+                   COALESCE(SUM(quantity_sold), 0) AS units_sold,
+                   COALESCE(SUM(total_revenue_micros), 0) AS revenue_micros,
+                   COALESCE(SUM(total_cost_micros), 0) AS cost_micros
+            FROM design_sales
+            WHERE status = ${"active"}
+            GROUP BY month_key, channel
+            ORDER BY month_key DESC, channel ASC
+          `,
+          sql<DesignSalesTotalRow>`
+            SELECT s.design_id,
+                   COALESCE(SUM(s.quantity_sold), 0) AS sold_qty,
+                   COALESCE(SUM(s.total_revenue_micros), 0) AS sold_revenue_micros,
+                   COALESCE(SUM(s.total_cost_micros), 0) AS sold_cost_micros
+            FROM design_sales s
+            INNER JOIN designs d ON d.id = s.design_id AND d.archived_at IS NULL
+            WHERE s.status = ${"active"}
+            GROUP BY s.design_id
+          `,
+          sql<SalesDailyProfitRow>`
+            WITH anchor AS (
+              SELECT CASE
+                WHEN ls IS NOT NULL AND le IS NOT NULL THEN CASE WHEN ls >= le THEN ls ELSE le END
+                WHEN ls IS NOT NULL THEN ls
+                WHEN le IS NOT NULL THEN le
+                ELSE ${serverNowIso}
+              END AS anchor_iso
+              FROM (
+                SELECT
+                  (SELECT MAX(sold_at) FROM design_sales WHERE status = ${"active"}) AS ls,
+                  (SELECT MAX(incurred_at) FROM shop_expenses WHERE status = ${"active"}) AS le
+              )
+            ),
+            cutoff AS (
+              SELECT substr(datetime(anchor_iso, '-1094 days', '-3 hours'), 1, 10) AS cutoff_day_key
+              FROM anchor
+            )
+            SELECT substr(datetime(s.sold_at, '-3 hours'), 1, 10) AS day_key,
+                   substr(datetime(s.sold_at, '-3 hours'), 1, 7) AS month_key,
+                   COALESCE(SUM(s.quantity_sold), 0) AS sold_qty,
+                   COALESCE(SUM(CASE WHEN s.channel = 'direct' THEN s.total_revenue_micros ELSE 0 END), 0) AS direct_revenue_micros,
+                   COALESCE(SUM(CASE WHEN s.channel = 'direct' THEN s.total_cost_micros ELSE 0 END), 0) AS direct_cost_micros,
+                   COALESCE(SUM(CASE WHEN s.channel = 'wholesale' THEN s.total_revenue_micros ELSE 0 END), 0) AS wholesale_revenue_micros,
+                   COALESCE(SUM(CASE WHEN s.channel = 'wholesale' THEN s.total_cost_micros ELSE 0 END), 0) AS wholesale_cost_micros
+            FROM design_sales s
+            CROSS JOIN cutoff
+            WHERE s.status = ${"active"}
+              AND substr(datetime(s.sold_at, '-3 hours'), 1, 10) >= cutoff.cutoff_day_key
+            GROUP BY day_key, month_key
+            ORDER BY day_key DESC
+            LIMIT 1096
+          `,
+          sql<ExpensesMonthlyRollupRow>`
+            SELECT substr(datetime(incurred_at, '-3 hours'), 1, 7) AS month_key,
+                   COUNT(*) AS expense_count,
+                   COALESCE(SUM(amount_micros), 0) AS total_amount_micros
+            FROM shop_expenses
+            WHERE status = ${"active"}
+            GROUP BY month_key
+            ORDER BY month_key DESC
+          `,
+          sql<ExpensesDailyRow>`
+            WITH anchor AS (
+              SELECT CASE
+                WHEN ls IS NOT NULL AND le IS NOT NULL THEN CASE WHEN ls >= le THEN ls ELSE le END
+                WHEN ls IS NOT NULL THEN ls
+                WHEN le IS NOT NULL THEN le
+                ELSE ${serverNowIso}
+              END AS anchor_iso
+              FROM (
+                SELECT
+                  (SELECT MAX(sold_at) FROM design_sales WHERE status = ${"active"}) AS ls,
+                  (SELECT MAX(incurred_at) FROM shop_expenses WHERE status = ${"active"}) AS le
+              )
+            ),
+            cutoff AS (
+              SELECT substr(datetime(anchor_iso, '-1094 days', '-3 hours'), 1, 10) AS cutoff_day_key
+              FROM anchor
+            )
+            SELECT substr(datetime(e.incurred_at, '-3 hours'), 1, 10) AS day_key,
+                   substr(datetime(e.incurred_at, '-3 hours'), 1, 7) AS month_key,
+                   COALESCE(SUM(e.amount_micros), 0) AS total_amount_micros
+            FROM shop_expenses e
+            CROSS JOIN cutoff
+            WHERE e.status = ${"active"}
+              AND substr(datetime(e.incurred_at, '-3 hours'), 1, 10) >= cutoff.cutoff_day_key
+            GROUP BY day_key, month_key
+            ORDER BY day_key DESC
+            LIMIT 1096
+          `,
+          sql<MaterialPurchasesMonthlyRollupRow>`
+            SELECT substr(datetime(recorded_at, '-3 hours'), 1, 7) AS month_key,
+                   COUNT(*) AS purchase_count,
+                   COALESCE(SUM(total_cost_micros), 0) AS total_cost_micros
+            FROM material_price_history
+            GROUP BY month_key
+            ORDER BY month_key DESC
+          `,
+        ])
+      );
+
+      const [
+        materialRows,
+        designRows,
+        recipeRows,
+        recipeMaterialRows,
+        photoRows,
+        typeRows,
+        designCategoryRows,
+        supplierRows,
+        materialSupplierRows,
+        buildRows,
+        buildSnapshotRows,
+        saleRows,
+        commissionRows,
+        commissionMaterialRows,
+        expenseRows,
+        monthlySaleRows,
+        designSalesTotalRows,
+        dailySaleRows,
+        monthlyExpenseRows,
+        dailyExpenseRows,
+        purchaseRollupRows,
+      ] = batched;
+
+      const activeMaterials = materialRows.map(mapMaterialRow);
+      const activeDesigns = designRows.map(mapDesignRow);
+      const recipeLines = recipeRows.map(mapRecipeLineRow);
+      const designPhotos = photoRows.map(mapDesignPhotoMetaRow);
+      const seenMaterialIds = new Set(activeMaterials.map((m) => m.id));
+      const extraRecipeMaterials: Array<Material> = [];
+      for (const row of recipeMaterialRows) {
+        if (!seenMaterialIds.has(row.id)) {
+          seenMaterialIds.add(row.id);
+          extraRecipeMaterials.push(mapMaterialRow(row));
+        }
+      }
+      const materialsForRecipes: ReadonlyArray<Material> =
+        extraRecipeMaterials.length === 0
+          ? activeMaterials
+          : [...activeMaterials, ...extraRecipeMaterials];
+      const { designsWithRecipes, forecasts } = buildDesignForecastsAndLists(
+        materialsForRecipes,
+        activeDesigns,
+        recipeLines,
+        designPhotos
+      );
+      const lowStockMaterials = activeMaterials.filter(
+        (m) => m.stockQtyMillis <= m.lowStockThresholdMillis
+      );
+      const salesHasMore = saleRows.length > salesPageLimit;
+      const sales = (
+        salesHasMore ? saleRows.slice(0, salesPageLimit) : saleRows
+      ).map(mapSaleRow);
+      const expensesHasMore = expenseRows.length > expensesPageLimit;
+      const expenses = (
+        expensesHasMore ? expenseRows.slice(0, expensesPageLimit) : expenseRows
+      ).map(mapShopExpenseRow);
+      const salesAggregates = mapSalesAggregatesResult(
+        serverNowIso,
+        monthlySaleRows,
+        designSalesTotalRows,
+        dailySaleRows,
+        monthlyExpenseRows,
+        dailyExpenseRows,
+        purchaseRollupRows
+      );
+
+      return {
+        serverNowIso: salesAggregates.serverNowIso,
+        materials: activeMaterials,
+        designs: designsWithRecipes,
+        customDesignTypes: mergeCustomDesignTypes(typeRows, designCategoryRows),
+        suppliers: mergeSuppliers(supplierRows, materialSupplierRows),
+        forecasts,
+        lowStockMaterials,
+        recentBuilds: mapBuildsWithSnapshots(buildRows, buildSnapshotRows),
+        sales,
+        salesHasMore,
+        salesMonthlyRollups: salesAggregates.monthlyRollups,
+        salesDesignTotals: salesAggregates.designTotals,
+        salesDailyProfitSeries: salesAggregates.dailyProfitSeries,
+        expensesMonthlyRollups: salesAggregates.expensesMonthlyRollups,
+        expensesDailySeries: salesAggregates.expensesDailySeries,
+        materialPurchasesMonthlyRollups:
+          salesAggregates.materialPurchasesMonthlyRollups,
+        commissions: mapCommissionsWithMaterials(
+          commissionRows,
+          commissionMaterialRows
+        ),
+        expenses,
+        expensesHasMore,
+      };
+    }),
+
     getForecastSnapshot: Effect.gen(function* () {
       const [
         activeMaterials,
@@ -3001,13 +3455,16 @@ const makeD1Service = (
         recipeLines,
         designPhotos,
         recentBuilds,
-      ] = yield* Effect.all([
-        loadActiveMaterials,
-        loadActiveDesigns,
-        loadAllRecipeLines,
-        loadAllDesignPhotos,
-        listBuildsEffect(25),
-      ]);
+      ] = yield* Effect.all(
+        [
+          loadActiveMaterials,
+          loadActiveDesigns,
+          loadAllRecipeLines,
+          loadAllDesignPhotos,
+          listBuildsEffect(25),
+        ],
+        { concurrency: "unbounded" }
+      );
       const materials = yield* loadMaterialsForRecipes(
         activeMaterials,
         recipeLines
@@ -3028,12 +3485,15 @@ const makeD1Service = (
     computeBatchPlan: (targets) =>
       Effect.gen(function* () {
         const [activeMaterials, designs, recipeLines, designPhotos] =
-          yield* Effect.all([
-            loadActiveMaterials,
-            loadActiveDesigns,
-            loadAllRecipeLines,
-            loadAllDesignPhotos,
-          ]);
+          yield* Effect.all(
+            [
+              loadActiveMaterials,
+              loadActiveDesigns,
+              loadAllRecipeLines,
+              loadAllDesignPhotos,
+            ],
+            { concurrency: "unbounded" }
+          );
         const materials = yield* loadMaterialsForRecipes(
           activeMaterials,
           recipeLines
@@ -3437,38 +3897,6 @@ const makeD1Service = (
       const serverNowIso = yield* nowIso;
       return yield* withD1Client(getDb, (sql) =>
         Effect.gen(function* () {
-          const [latestSaleRows, latestExpenseRows] = yield* Effect.all([
-            sql<{ readonly latest_at: string | null }>`
-              SELECT MAX(sold_at) AS latest_at
-              FROM design_sales
-              WHERE status = ${"active"}
-            `,
-            sql<{ readonly latest_at: string | null }>`
-              SELECT MAX(incurred_at) AS latest_at
-              FROM shop_expenses
-              WHERE status = ${"active"}
-            `,
-          ]);
-          const latestSaleAt = latestSaleRows[0]?.latest_at ?? null;
-          const latestExpenseAt = latestExpenseRows[0]?.latest_at ?? null;
-          let anchorIso = serverNowIso;
-          if (latestSaleAt && latestExpenseAt) {
-            anchorIso =
-              latestSaleAt >= latestExpenseAt ? latestSaleAt : latestExpenseAt;
-          } else if (latestSaleAt) {
-            anchorIso = latestSaleAt;
-          } else if (latestExpenseAt) {
-            anchorIso = latestExpenseAt;
-          }
-          const anchorMs = Date.parse(anchorIso);
-          const cutoffMs =
-            (Number.isFinite(anchorMs) ? anchorMs : Date.now()) -
-            1094 * 86_400_000 -
-            3 * 60 * 60 * 1000;
-          const sharedCutoffDayKey = new Date(cutoffMs)
-            .toISOString()
-            .slice(0, 10);
-
           const [
             monthlyRows,
             designRows,
@@ -3476,7 +3904,7 @@ const makeD1Service = (
             expenseRows,
             expenseDailyRows,
             purchaseRows,
-          ] = yield* Effect.all([
+          ] = yield* sql.batch([
             sql<SalesMonthlyRollupRow>`
               SELECT substr(datetime(sold_at, '-3 hours'), 1, 7) AS month_key,
                      channel,
@@ -3500,16 +3928,34 @@ const makeD1Service = (
               GROUP BY s.design_id
             `,
             sql<SalesDailyProfitRow>`
-              SELECT substr(datetime(sold_at, '-3 hours'), 1, 10) AS day_key,
-                     substr(datetime(sold_at, '-3 hours'), 1, 7) AS month_key,
-                     COALESCE(SUM(quantity_sold), 0) AS sold_qty,
-                     COALESCE(SUM(CASE WHEN channel = 'direct' THEN total_revenue_micros ELSE 0 END), 0) AS direct_revenue_micros,
-                     COALESCE(SUM(CASE WHEN channel = 'direct' THEN total_cost_micros ELSE 0 END), 0) AS direct_cost_micros,
-                     COALESCE(SUM(CASE WHEN channel = 'wholesale' THEN total_revenue_micros ELSE 0 END), 0) AS wholesale_revenue_micros,
-                     COALESCE(SUM(CASE WHEN channel = 'wholesale' THEN total_cost_micros ELSE 0 END), 0) AS wholesale_cost_micros
-              FROM design_sales
-              WHERE status = ${"active"}
-                AND substr(datetime(sold_at, '-3 hours'), 1, 10) >= ${sharedCutoffDayKey}
+              WITH anchor AS (
+                SELECT CASE
+                  WHEN ls IS NOT NULL AND le IS NOT NULL THEN CASE WHEN ls >= le THEN ls ELSE le END
+                  WHEN ls IS NOT NULL THEN ls
+                  WHEN le IS NOT NULL THEN le
+                  ELSE ${serverNowIso}
+                END AS anchor_iso
+                FROM (
+                  SELECT
+                    (SELECT MAX(sold_at) FROM design_sales WHERE status = ${"active"}) AS ls,
+                    (SELECT MAX(incurred_at) FROM shop_expenses WHERE status = ${"active"}) AS le
+                )
+              ),
+              cutoff AS (
+                SELECT substr(datetime(anchor_iso, '-1094 days', '-3 hours'), 1, 10) AS cutoff_day_key
+                FROM anchor
+              )
+              SELECT substr(datetime(s.sold_at, '-3 hours'), 1, 10) AS day_key,
+                     substr(datetime(s.sold_at, '-3 hours'), 1, 7) AS month_key,
+                     COALESCE(SUM(s.quantity_sold), 0) AS sold_qty,
+                     COALESCE(SUM(CASE WHEN s.channel = 'direct' THEN s.total_revenue_micros ELSE 0 END), 0) AS direct_revenue_micros,
+                     COALESCE(SUM(CASE WHEN s.channel = 'direct' THEN s.total_cost_micros ELSE 0 END), 0) AS direct_cost_micros,
+                     COALESCE(SUM(CASE WHEN s.channel = 'wholesale' THEN s.total_revenue_micros ELSE 0 END), 0) AS wholesale_revenue_micros,
+                     COALESCE(SUM(CASE WHEN s.channel = 'wholesale' THEN s.total_cost_micros ELSE 0 END), 0) AS wholesale_cost_micros
+              FROM design_sales s
+              CROSS JOIN cutoff
+              WHERE s.status = ${"active"}
+                AND substr(datetime(s.sold_at, '-3 hours'), 1, 10) >= cutoff.cutoff_day_key
               GROUP BY day_key, month_key
               ORDER BY day_key DESC
               LIMIT 1096
@@ -3524,12 +3970,30 @@ const makeD1Service = (
               ORDER BY month_key DESC
             `,
             sql<ExpensesDailyRow>`
-              SELECT substr(datetime(incurred_at, '-3 hours'), 1, 10) AS day_key,
-                     substr(datetime(incurred_at, '-3 hours'), 1, 7) AS month_key,
-                     COALESCE(SUM(amount_micros), 0) AS total_amount_micros
-              FROM shop_expenses
-              WHERE status = ${"active"}
-                AND substr(datetime(incurred_at, '-3 hours'), 1, 10) >= ${sharedCutoffDayKey}
+              WITH anchor AS (
+                SELECT CASE
+                  WHEN ls IS NOT NULL AND le IS NOT NULL THEN CASE WHEN ls >= le THEN ls ELSE le END
+                  WHEN ls IS NOT NULL THEN ls
+                  WHEN le IS NOT NULL THEN le
+                  ELSE ${serverNowIso}
+                END AS anchor_iso
+                FROM (
+                  SELECT
+                    (SELECT MAX(sold_at) FROM design_sales WHERE status = ${"active"}) AS ls,
+                    (SELECT MAX(incurred_at) FROM shop_expenses WHERE status = ${"active"}) AS le
+                )
+              ),
+              cutoff AS (
+                SELECT substr(datetime(anchor_iso, '-1094 days', '-3 hours'), 1, 10) AS cutoff_day_key
+                FROM anchor
+              )
+              SELECT substr(datetime(e.incurred_at, '-3 hours'), 1, 10) AS day_key,
+                     substr(datetime(e.incurred_at, '-3 hours'), 1, 7) AS month_key,
+                     COALESCE(SUM(e.amount_micros), 0) AS total_amount_micros
+              FROM shop_expenses e
+              CROSS JOIN cutoff
+              WHERE e.status = ${"active"}
+                AND substr(datetime(e.incurred_at, '-3 hours'), 1, 10) >= cutoff.cutoff_day_key
               GROUP BY day_key, month_key
               ORDER BY day_key DESC
               LIMIT 1096
@@ -3543,69 +4007,15 @@ const makeD1Service = (
               ORDER BY month_key DESC
             `,
           ]);
-
-          const monthlyRollups: Array<SalesMonthlyRollup> = monthlyRows.map(
-            (row) => ({
-              monthKey: row.month_key,
-              channel: decodeSaleChannel(row.channel),
-              saleCount: row.sale_count,
-              unitsSold: row.units_sold,
-              revenueMicros: row.revenue_micros,
-              costMicros: row.cost_micros,
-            })
-          );
-
-          const designTotals: Array<DesignSalesTotal> = designRows.map(
-            (row) => ({
-              designId: row.design_id,
-              soldQty: row.sold_qty,
-              soldRevenueMicros: row.sold_revenue_micros,
-              soldCostMicros: row.sold_cost_micros,
-            })
-          );
-
-          const dailyProfitSeries: Array<SalesDailyProfitPoint> = dailyRows.map(
-            (row) => ({
-              dayKey: row.day_key,
-              monthKey: row.month_key,
-              soldQty: row.sold_qty,
-              directRevenueMicros: row.direct_revenue_micros,
-              directCostMicros: row.direct_cost_micros,
-              wholesaleRevenueMicros: row.wholesale_revenue_micros,
-              wholesaleCostMicros: row.wholesale_cost_micros,
-            })
-          );
-
-          const expensesMonthlyRollups: Array<ExpensesMonthlyRollup> =
-            expenseRows.map((row) => ({
-              monthKey: row.month_key,
-              expenseCount: row.expense_count,
-              totalAmountMicros: row.total_amount_micros,
-            }));
-
-          const expensesDailySeries: Array<ExpensesDailyPoint> =
-            expenseDailyRows.map((row) => ({
-              dayKey: row.day_key,
-              monthKey: row.month_key,
-              totalAmountMicros: row.total_amount_micros,
-            }));
-
-          const materialPurchasesMonthlyRollups: Array<MaterialPurchasesMonthlyRollup> =
-            purchaseRows.map((row) => ({
-              monthKey: row.month_key,
-              purchaseCount: row.purchase_count,
-              totalCostMicros: row.total_cost_micros,
-            }));
-
-          return {
-            monthlyRollups,
-            designTotals,
-            dailyProfitSeries,
-            expensesMonthlyRollups,
-            expensesDailySeries,
-            materialPurchasesMonthlyRollups,
+          return mapSalesAggregatesResult(
             serverNowIso,
-          };
+            monthlyRows,
+            designRows,
+            dailyRows,
+            expenseRows,
+            expenseDailyRows,
+            purchaseRows
+          );
         })
       );
     }),

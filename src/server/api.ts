@@ -288,7 +288,7 @@ const DB_ERRORS = [
   DbUnavailableError.pipe(HttpApiSchema.status(503)),
 ] as const;
 
-export class AppApi extends HttpApi.make("clasp")
+export class AppApi extends HttpApi.make("warehouse")
   .add(
     HttpApiGroup.make("system")
       .add(
