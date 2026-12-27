@@ -530,7 +530,26 @@ const renderSalesHistorySection = (
           })
         )
       ),
-      groupedSales.length === 0
+      model.salesLoadError !== null && !model.salesLoading
+        ? h.div
+            .class(
+              "space-y-3 rounded-2xl border border-danger/35 bg-danger/10 p-4 text-center"
+            )
+            .children(
+              h.p
+                .class("text-sm font-semibold text-danger")
+                .children(model.salesLoadError),
+              Button(h, {
+                props: { disabled: model.salesLoading },
+                onPress: AppMessage.RequestedRetrySales(),
+              })
+                .class(
+                  "inline-flex min-h-10 items-center justify-center rounded-xl border border-danger/40 bg-surface px-4 text-xs font-semibold text-danger hover:bg-danger/5"
+                )
+                .children("Reintentar")
+            )
+        : null,
+      groupedSales.length === 0 && model.salesLoadError === null
         ? h.div
             .class(`${ds.card.empty} space-y-2 p-5 text-center`)
             .children(

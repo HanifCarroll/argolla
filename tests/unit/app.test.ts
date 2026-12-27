@@ -18,7 +18,9 @@ import {
   EMPTY_WORKSPACE,
   LoadSalesCommand,
   RefreshWorkspaceCommand,
+  VoidSaleCommand,
   WorkspaceQuery,
+  type WorkspaceSnapshot,
 } from "../../src/services/ClaspClient.ts";
 import {
   filterDesigns,
@@ -1229,7 +1231,6 @@ describe("Warehouse UI and PWA runtime", () => {
           AppMessage.CompletedMutation({
             ok: true,
             message: "Insumo «Perla» guardado.",
-            reload: false,
           })
         );
         expect(story.model.designForm.open).toBeTruthy();
@@ -1594,7 +1595,6 @@ describe("Warehouse UI and PWA runtime", () => {
             AppMessage.CompletedMutation({
               ok: true,
               message: "Venta registrada",
-              reload: false,
               resetScope: "sell",
             })
           );
@@ -1828,6 +1828,250 @@ describe("Warehouse UI and PWA runtime", () => {
             Layer.mergeAll(
               Router.memory({ routes: AppRoute, url: "/" }),
               emptyCommands
+            )
+          )
+        )
+      )
+    );
+  });
+
+  it("never queries workspace on /login or 404, clears overlays on settle, and handles stale refresh failure and filtered sales recovery", async () => {
+    // 1. /login and 404 routes must perform zero WorkspaceQuery fetches
+    let unexpectedLoads = 0;
+    const countingCommands = Layer.merge(
+      ClaspCommandsLayer.pipe(Layer.provide(ClaspClient.testLayer())),
+      WorkspaceQuery.toLayer(() =>
+        Effect.sync(() => {
+          unexpectedLoads += 1;
+          return EMPTY_WORKSPACE;
+        })
+      )
+    );
+    const noLoadRenders = await Promise.all(
+      ["/login", "/ruta-inexistente"].map(
+        async (url) =>
+          await Effect.runPromise(
+            ssr(App, Router.props(AppRoute), { budget: "300 millis" }).pipe(
+              Effect.scoped,
+              Effect.provide(
+                Layer.mergeAll(
+                  Router.memory({ routes: AppRoute, url }),
+                  TestHost.layer(),
+                  TestClock.layer(),
+                  countingCommands
+                )
+              )
+            )
+          )
+      )
+    );
+    expect(unexpectedLoads).toBe(0);
+    expect(noLoadRenders[0]?.html).toContain("Continuar con Google");
+    expect(noLoadRenders[1]?.html).toContain("Página no encontrada");
+
+    // 2. Real mutation invalidation -> failed workspace refetch shows error banner, disables mutations, and recovers on Reintentar
+    const designStock: WorkspaceSnapshot["designs"][number] = {
+      design: {
+        id: "des-stale-1",
+        name: "Collar Aura",
+        sku: "CA-01",
+        category: "necklace",
+        wholesalePriceMicros: toCostMicros(15_000),
+        retailPriceMicros: toCostMicros(22_000),
+        finishedStockQty: 3,
+        notes: "",
+        createdAt: "2026-12-26T00:00:00.000Z",
+        updatedAt: "2026-12-26T00:00:00.000Z",
+        archivedAt: null,
+      },
+      recipe: [],
+      photos: [],
+      unitCostMicros: toCostMicros(5000),
+      canBuild: 2,
+    };
+    const activeSale: WorkspaceSnapshot["sales"][number] = {
+      id: "sal-stale-1",
+      designId: "des-stale-1",
+      designName: "Collar Aura",
+      quantitySold: 1,
+      channel: "wholesale",
+      unitPriceMicros: toCostMicros(15_000),
+      totalRevenueMicros: toCostMicros(15_000),
+      unitCostMicros: toCostMicros(5000),
+      totalCostMicros: toCostMicros(5000),
+      status: "active",
+      notes: "",
+      soldAt: "2026-12-26T14:00:00.000Z",
+      voidedAt: null,
+    };
+    const voidedSale: WorkspaceSnapshot["sales"][number] = {
+      ...activeSale,
+      status: "voided",
+      voidedAt: "2026-12-26T14:05:00.000Z",
+    };
+
+    const initialWs: WorkspaceSnapshot = {
+      ...EMPTY_WORKSPACE,
+      serverNowIso: "2026-12-26T15:00:00.000Z",
+      designs: [designStock],
+      sales: [activeSale],
+      salesMonthlyRollups: [
+        {
+          monthKey: "2026-12",
+          channel: "wholesale",
+          saleCount: 1,
+          unitsSold: 1,
+          revenueMicros: toCostMicros(15_000),
+          costMicros: toCostMicros(5000),
+        },
+      ],
+    };
+    const refreshedWs: WorkspaceSnapshot = {
+      ...initialWs,
+      designs: [
+        {
+          ...designStock,
+          design: { ...designStock.design, finishedStockQty: 4 },
+        },
+      ],
+      sales: [voidedSale],
+      salesMonthlyRollups: [],
+    };
+
+    let loadAttempt = 0;
+    const staleRefreshCommands = Layer.mergeAll(
+      ClaspCommandsLayer.pipe(Layer.provide(ClaspClient.testLayer())),
+      WorkspaceQuery.toLayer(() =>
+        Effect.suspend(() => {
+          loadAttempt += 1;
+          if (loadAttempt === 1) return Effect.succeed(initialWs);
+          if (loadAttempt === 2) return Effect.fail("HTTP 503 temporal");
+          return Effect.succeed(refreshedWs);
+        })
+      ),
+      VoidSaleCommand.toLayer(() =>
+        Effect.succeed({ ok: true as const, message: "Venta anulada." })
+      )
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play.click(HtmlLocator.role("tab", { name: "Vendidas (1)" }));
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Anular" }))
+          .toExist();
+
+        // Void sale succeeds -> invalidates WorkspaceQuery -> attempt 2 fails (503)
+        yield* play.click(HtmlLocator.role("button", { name: "Anular" }));
+        yield* play
+          .expect(
+            Locator.text(
+              "No pudimos actualizar los datos de tu taller. Reintentá antes de registrar cambios."
+            )
+          )
+          .toExist();
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Reintentar" }))
+          .toExist();
+        // Mutation actions are disabled while stale refresh is failed
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Anular" }))
+          .toBeDisabled();
+
+        // Clicking Reintentar runs attempt 3 -> succeeds, clears alert, updates UI
+        yield* play.click(HtmlLocator.role("button", { name: "Reintentar" }));
+        yield* play.expect(HtmlLocator.role("alert")).toBeAbsent();
+        yield* play.expect(Locator.text("Anulada")).toExist();
+        expect(loadAttempt).toBe(3);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/stock" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            staleRefreshCommands
+          )
+        )
+      )
+    );
+
+    // 3. Filtered sales: workspace reconciliation clears stale salesPageOverride immediately,
+    //    failed filtered LoadSales shows error + Reintentar, and clearing filters resets override without LoadSalesCommand
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const story = (yield* Story.make(App, {
+            route: AppRoute.Stock(),
+          })).loaded("workspace", initialWs);
+
+          // Optimistic overlays clear when WorkspaceQuery settles
+          story.send(
+            AppMessage.CompletedAddDesignType({
+              ok: true,
+              name: "Tobillera",
+              customDesignTypes: ["Tobillera"],
+              message: "Tipo guardado",
+            })
+          );
+          expect(story.model.optimisticDesignTypes).toEqual(["Tobillera"]);
+
+          // Filter to wholesale -> load active sale into salesPageOverride
+          story.send(
+            AppMessage.SelectedSalesChannelFilter({ channel: "wholesale" })
+          );
+          story.resolve(LoadSalesCommand, {
+            ok: true,
+            requestSeq: story.model.salesRequestSeq,
+            sales: [activeSale],
+            hasMore: false,
+            append: false,
+          });
+          expect(story.model.salesPageOverride?.sales[0]?.status).toBe(
+            "active"
+          );
+
+          // WorkspaceQuery refreshes after void -> immediately clears stale override and overlays, then requests fresh filtered sales
+          story.loaded("workspace", refreshedWs);
+          expect(story.model.optimisticDesignTypes).toBeNull();
+          expect(story.model.salesPageOverride).toBeNull();
+          expect(story.model.salesLoading).toBeTruthy();
+
+          // Filtered sales request fails -> records salesLoadError and keeps stale override cleared
+          story.resolve(LoadSalesCommand, {
+            ok: false,
+            requestSeq: story.model.salesRequestSeq,
+            message: "Error cargando ventas filtradas",
+          });
+          expect(story.model.salesLoadError).toBe(
+            "Error cargando ventas filtradas"
+          );
+          expect(story.model.salesPageOverride).toBeNull();
+
+          // RequestedRetrySales retries filtered fetch and recovers
+          story.send(AppMessage.RequestedRetrySales());
+          expect(story.model.salesLoadError).toBeNull();
+          story.resolve(LoadSalesCommand, {
+            ok: true,
+            requestSeq: story.model.salesRequestSeq,
+            sales: [voidedSale],
+            hasMore: false,
+            append: false,
+          });
+          expect(story.model.salesPageOverride?.sales[0]?.status).toBe(
+            "voided"
+          );
+
+          // Clearing back to "all" with no month resets salesPageOverride immediately without issuing LoadSalesCommand
+          story.send(AppMessage.SelectedSalesChannelFilter({ channel: "all" }));
+          expect(story.model.salesPageOverride).toBeNull();
+          expect(story.pending).toHaveLength(0);
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Router.memory({ routes: AppRoute, url: "/stock" }),
+              ClaspCommandsLayer.pipe(Layer.provide(ClaspClient.testLayer()))
             )
           )
         )

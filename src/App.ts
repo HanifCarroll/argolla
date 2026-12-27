@@ -158,13 +158,11 @@ const mapBatchPlan = (res: BatchPlanCommandResult): AppMessage =>
 
 const mapMutation = (
   res: SimpleMutationResult,
-  reload = true,
   resetScope: "all" | "sell" | "finishedStockAdjust" = "all"
 ): AppMessage =>
   AppMessage.CompletedMutation({
     ok: res.ok,
     message: res.message,
-    reload: res.ok && reload,
     resetScope,
   });
 
@@ -560,7 +558,11 @@ const renderWorkspaceLoadingSkeleton = (
     );
 };
 
-const renderWorkspaceErrorView = (h: Html.H<AppMessage>, message: string) =>
+const renderWorkspaceErrorView = (
+  h: Html.H<AppMessage>,
+  message: string,
+  waiting: boolean
+) =>
   h.section
     .class(
       "mx-auto max-w-md space-y-3 rounded-2xl border border-danger/35 bg-surface p-6 text-center shadow-xs"
@@ -571,13 +573,42 @@ const renderWorkspaceErrorView = (h: Html.H<AppMessage>, message: string) =>
         .children("No pudimos cargar los datos de tu taller"),
       h.p.class("text-xs text-muted-foreground").children(message),
       Button(h, {
-        props: {},
+        props: { disabled: waiting },
         onPress: AppMessage.RequestedLoadWorkspace(),
       })
         .class(
-          "inline-flex min-h-11 items-center justify-center rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground hover:opacity-95"
+          "inline-flex min-h-11 items-center justify-center rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground hover:opacity-95 disabled:opacity-60"
         )
-        .children("Reintentar")
+        .children(waiting ? "Reintentando..." : "Reintentar")
+    );
+
+const renderStaleRefreshBanner = (
+  h: Html.H<AppMessage>,
+  message: string,
+  waiting: boolean
+) =>
+  h.div
+    .attr("role", "alert")
+    .class(
+      "flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-danger/40 bg-danger/10 px-4 py-3.5 text-sm font-medium text-danger"
+    )
+    .children(
+      h.div
+        .class("min-w-0 space-y-0.5")
+        .children(
+          h.p.children(
+            "No pudimos actualizar los datos de tu taller. Reintentá antes de registrar cambios."
+          ),
+          h.p.class("text-xs font-normal opacity-90").children(message)
+        ),
+      Button(h, {
+        props: { disabled: waiting },
+        onPress: AppMessage.RequestedLoadWorkspace(),
+      })
+        .class(
+          "min-h-9 shrink-0 rounded-xl border border-danger/40 bg-surface px-3.5 py-1.5 text-xs font-semibold text-danger hover:bg-danger/5 disabled:opacity-60"
+        )
+        .children(waiting ? "Reintentando..." : "Reintentar")
     );
 
 export const App = Html.component({
@@ -591,13 +622,32 @@ export const App = Html.component({
       args: ({ model }) =>
         shouldLoadWorkspaceForRoute(model.route) ? {} : undefined,
       onChange: (result) =>
-        AsyncResult.isSuccess(result) && !result.waiting
-          ? AppMessage.SyncedWorkspaceQuery({
-              availableSaleMonths: listAvailableSaleMonthsFromRollups(
-                result.value.salesMonthlyRollups
-              ),
-            })
-          : undefined,
+        Option.getOrUndefined(
+          result.waiting
+            ? Option.none()
+            : AsyncResult.match(result, {
+                onInitial: () => Option.none(),
+                onSuccess: ({ value }) =>
+                  Option.some(
+                    AppMessage.SyncedWorkspaceQuery({
+                      availableSaleMonths: listAvailableSaleMonthsFromRollups(
+                        value.salesMonthlyRollups
+                      ),
+                    })
+                  ),
+                onFailure: () =>
+                  Option.isSome(AsyncResult.value(result))
+                    ? Option.some(
+                        AppMessage.FailedWorkspaceRefresh({
+                          message: Option.getOrElse(
+                            AsyncResult.error(result),
+                            () => "Revisá tu conexión e intentá nuevamente."
+                          ),
+                        })
+                      )
+                    : Option.none(),
+              })
+        ),
     },
   },
 }).make({
@@ -638,6 +688,7 @@ export const App = Html.component({
       salesChannelFilter: "all",
       salesMonthFilter: "",
       salesLoading: false,
+      salesLoadError: null,
       salesRequestSeq: 0,
       sellForm: EMPTY_SELL_FORM,
       finishedStockAdjustForm: EMPTY_FINISHED_STOCK_ADJUST_FORM,
@@ -680,7 +731,9 @@ export const App = Html.component({
         const nextSeq = $.model.salesRequestSeq + 1;
         return $.evolve({
           salesMonthFilter: reconciledMonth,
+          salesPageOverride: null,
           salesLoading: true,
+          salesLoadError: null,
           salesRequestSeq: nextSeq,
           optimisticSuppliers: null,
           optimisticDesignTypes: null,
@@ -702,12 +755,14 @@ export const App = Html.component({
         $.model.salesMonthFilter !== "" ||
         $.model.salesPageOverride !== null ||
         $.model.salesLoading ||
+        $.model.salesLoadError !== null ||
         hasOptimistic
       ) {
         return $.evolve({
           salesMonthFilter: "",
           salesPageOverride: null,
           salesLoading: false,
+          salesLoadError: null,
           salesRequestSeq: $.model.salesRequestSeq + 1,
           optimisticSuppliers: null,
           optimisticDesignTypes: null,
@@ -717,6 +772,12 @@ export const App = Html.component({
 
       return $.model;
     },
+
+    FailedWorkspaceRefresh: ($) =>
+      $.evolve({
+        statusBanner: Option.none(),
+        salesLoading: false,
+      }),
 
     UpdatedBuildQty: ($, { designId, value }) =>
       $.evolve({
@@ -2273,12 +2334,15 @@ export const App = Html.component({
           salesChannelFilter: channel,
           salesPageOverride: null,
           salesLoading: false,
+          salesLoadError: null,
           salesRequestSeq: nextSeq,
         });
       }
       return $.evolve({
         salesChannelFilter: channel,
+        salesPageOverride: null,
         salesLoading: true,
+        salesLoadError: null,
         salesRequestSeq: nextSeq,
       }).run(
         LoadSalesCommand.make({
@@ -2305,12 +2369,15 @@ export const App = Html.component({
           salesMonthFilter: monthKey,
           salesPageOverride: null,
           salesLoading: false,
+          salesLoadError: null,
           salesRequestSeq: nextSeq,
         });
       }
       return $.evolve({
         salesMonthFilter: monthKey,
+        salesPageOverride: null,
         salesLoading: true,
+        salesLoadError: null,
         salesRequestSeq: nextSeq,
       }).run(
         LoadSalesCommand.make({
@@ -2335,6 +2402,7 @@ export const App = Html.component({
       const nextSeq = $.model.salesRequestSeq + 1;
       return $.evolve({
         salesLoading: true,
+        salesLoadError: null,
         salesRequestSeq: nextSeq,
       }).run(
         LoadSalesCommand.make({
@@ -2352,6 +2420,31 @@ export const App = Html.component({
       );
     },
 
+    RequestedRetrySales: ($) => {
+      if ($.model.salesLoading) return $.model;
+      const nextSeq = $.model.salesRequestSeq + 1;
+      const activeMonth = $.model.salesMonthFilter || null;
+      const activeChannel =
+        $.model.salesChannelFilter === "all"
+          ? null
+          : $.model.salesChannelFilter;
+      return $.evolve({
+        salesLoading: true,
+        salesLoadError: null,
+        salesRequestSeq: nextSeq,
+      }).run(
+        LoadSalesCommand.make({
+          requestSeq: nextSeq,
+          monthKey: activeMonth,
+          channel: activeChannel,
+          limit: 50,
+          cursorSoldAt: null,
+          cursorId: null,
+          append: false,
+        }).pipe(Command.map(mapSalesPage))
+      );
+    },
+
     CompletedLoadSales: (
       $,
       { ok, requestSeq, sales, hasMore, append, error }
@@ -2360,14 +2453,14 @@ export const App = Html.component({
         return $.model;
       }
       if (!ok) {
+        const message = Option.getOrElse(
+          error,
+          () => "No se pudieron cargar las ventas filtradas."
+        );
         return $.evolve({
           salesLoading: false,
-          statusBanner: failBanner(
-            Option.getOrElse(
-              error,
-              () => "No se pudieron cargar las ventas filtradas."
-            )
-          ),
+          salesLoadError: message,
+          statusBanner: failBanner(message),
         });
       }
       const existingSales = currentWorkspace(
@@ -2384,6 +2477,7 @@ export const App = Html.component({
         : [...sales];
       return $.evolve({
         salesLoading: false,
+        salesLoadError: null,
         salesPageOverride: {
           sales: nextSales,
           hasMore,
@@ -2496,7 +2590,7 @@ export const App = Html.component({
           channel: form.channel,
           unitPriceMicros: priceOpt.value,
           notes: form.notes.trim(),
-        }).pipe(Command.map((res) => mapMutation(res, true, "sell")))
+        }).pipe(Command.map((res) => mapMutation(res, "sell")))
       );
     },
 
@@ -2505,7 +2599,7 @@ export const App = Html.component({
         ? $.model
         : $.evolve({ busy: true, statusBanner: Option.none() }).run(
             VoidSaleCommand.make({ saleId }).pipe(
-              Command.map((res) => mapMutation(res, true, "sell"))
+              Command.map((res) => mapMutation(res, "sell"))
             )
           ),
 
@@ -2581,9 +2675,7 @@ export const App = Html.component({
           designId,
           deltaQty,
           notes: form.notes.trim(),
-        }).pipe(
-          Command.map((res) => mapMutation(res, true, "finishedStockAdjust"))
-        )
+        }).pipe(Command.map((res) => mapMutation(res, "finishedStockAdjust")))
       );
     },
 
@@ -2642,6 +2734,23 @@ export const App = Html.component({
       Login: () => true,
       NotFound: () => false,
     });
+    const workspace = resolveWorkspace(h.queries.workspace, model);
+    const workspaceWaiting = AsyncResult.isWaiting(h.queries.workspace);
+    const workspaceFailure = AsyncResult.isFailure(h.queries.workspace);
+    const workspaceErrorMessage = Option.getOrElse(
+      AsyncResult.error(h.queries.workspace),
+      () => "Revisá tu conexión e intentá nuevamente."
+    );
+    const isStaleRefreshFailure =
+      !isLogin && workspace !== null && workspaceFailure;
+    const loadedViewModel: ViewModel | null =
+      workspace === null
+        ? null
+        : {
+            ...model,
+            busy: model.busy || isStaleRefreshFailure,
+            workspace,
+          };
 
     return h.div
       .class("min-h-screen bg-background pb-28 text-foreground sm:pb-12")
@@ -2756,64 +2865,67 @@ export const App = Html.component({
             "mx-auto max-w-4xl space-y-6 px-4 pt-[calc(1.25rem+env(safe-area-inset-top))] pb-5 sm:px-6 sm:py-7"
           )
           .children(
-            Option.match(model.statusBanner, {
-              onNone: () => null,
-              onSome: (banner) =>
-                h.div
-                  .class(
-                    `flex items-center justify-between gap-3 rounded-2xl border px-4 py-3.5 text-sm font-medium ${
-                      banner.tone === "error"
-                        ? "border-danger/40 bg-danger/10 text-danger"
-                        : "border-success/40 bg-success/10 text-success"
-                    }`
-                  )
-                  .children(
-                    h.span.children(banner.message),
-                    Button(h, {
-                      props: {},
-                      onPress: AppMessage.DismissedBanner(),
-                    })
+            isStaleRefreshFailure
+              ? renderStaleRefreshBanner(
+                  h,
+                  workspaceErrorMessage,
+                  workspaceWaiting
+                )
+              : Option.match(model.statusBanner, {
+                  onNone: () => null,
+                  onSome: (banner) =>
+                    h.div
                       .class(
-                        "min-h-8 shrink-0 rounded-lg px-2.5 py-1 text-xs font-semibold hover:bg-black/5"
+                        `flex items-center justify-between gap-3 rounded-2xl border px-4 py-3.5 text-sm font-medium ${
+                          banner.tone === "error"
+                            ? "border-danger/40 bg-danger/10 text-danger"
+                            : "border-success/40 bg-success/10 text-success"
+                        }`
                       )
-                      .children("Cerrar")
-                  ),
-            }),
+                      .children(
+                        h.span.children(banner.message),
+                        Button(h, {
+                          props: {},
+                          onPress: AppMessage.DismissedBanner(),
+                        })
+                          .class(
+                            "min-h-8 shrink-0 rounded-lg px-2.5 py-1 text-xs font-semibold hover:bg-black/5"
+                          )
+                          .children("Cerrar")
+                      ),
+                }),
 
             Separator(h, { props: { orientation: "horizontal" } }).class(
               "sr-only"
             ),
 
             (() => {
-              const workspace = resolveWorkspace(h.queries.workspace, model);
-              const renderUnloaded = () => {
-                if (AsyncResult.isFailure(h.queries.workspace)) {
-                  const message = Option.getOrElse(
-                    AsyncResult.error(h.queries.workspace),
-                    () => "Revisá tu conexión e intentá nuevamente."
-                  );
-                  return renderWorkspaceErrorView(h, message);
-                }
-                return renderWorkspaceLoadingSkeleton(h, model.route);
-              };
+              const renderUnloaded = () =>
+                workspaceFailure
+                  ? renderWorkspaceErrorView(
+                      h,
+                      workspaceErrorMessage,
+                      workspaceWaiting
+                    )
+                  : renderWorkspaceLoadingSkeleton(h, model.route);
 
               return AppRoute.match(model.route, {
                 Home: () =>
-                  workspace === null
+                  loadedViewModel === null
                     ? renderUnloaded()
-                    : renderDashboardView(h, { ...model, workspace }),
+                    : renderDashboardView(h, loadedViewModel),
                 Materials: () =>
-                  workspace === null
+                  loadedViewModel === null
                     ? renderUnloaded()
-                    : renderMaterialsView(h, { ...model, workspace }),
+                    : renderMaterialsView(h, loadedViewModel),
                 Designs: () =>
-                  workspace === null
+                  loadedViewModel === null
                     ? renderUnloaded()
-                    : renderDesignsView(h, { ...model, workspace }),
+                    : renderDesignsView(h, loadedViewModel),
                 Stock: () =>
-                  workspace === null
+                  loadedViewModel === null
                     ? renderUnloaded()
-                    : renderStockView(h, { ...model, workspace }),
+                    : renderStockView(h, loadedViewModel),
                 Login: () =>
                   renderLoginView(h, { ...model, workspace: EMPTY_WORKSPACE }),
                 NotFound: () =>
@@ -2836,18 +2948,12 @@ export const App = Html.component({
               });
             })(),
 
-            (() => {
-              const workspace = resolveWorkspace(h.queries.workspace, model);
-              if (workspace === null) return null;
-              const vm: ViewModel = { ...model, workspace };
-              return renderSellModal(h, vm);
-            })(),
-            (() => {
-              const workspace = resolveWorkspace(h.queries.workspace, model);
-              if (workspace === null) return null;
-              const vm: ViewModel = { ...model, workspace };
-              return renderFinishedStockAdjustModal(h, vm);
-            })()
+            loadedViewModel === null
+              ? null
+              : renderSellModal(h, loadedViewModel),
+            loadedViewModel === null
+              ? null
+              : renderFinishedStockAdjustModal(h, loadedViewModel)
           ),
 
         isLogin

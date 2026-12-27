@@ -710,11 +710,15 @@ const SecurityAndAuthMiddlewareLive = HttpRouter.middleware(
         const enrichedHtml = injectRuntimeIntoHtml(rawHtml, {
           siteOrigin: cfg.siteOrigin,
         });
-        response = HttpServerResponse.text(enrichedHtml, {
-          status: response.status,
-          headers: response.headers,
-          contentType: "text/html",
-        });
+        response = HttpServerResponse.setHeader(
+          HttpServerResponse.text(enrichedHtml, {
+            status: response.status,
+            headers: response.headers,
+            contentType: "text/html",
+          }),
+          "cache-control",
+          "private, no-store"
+        );
       }
 
       if (Option.isSome(refreshCookieHeader)) {

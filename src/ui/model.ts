@@ -228,6 +228,7 @@ export const AppModel = Schema.Struct({
   salesChannelFilter: SalesChannelFilterSchema,
   salesMonthFilter: Schema.String,
   salesLoading: Schema.Boolean,
+  salesLoadError: Schema.NullOr(Schema.String),
   salesRequestSeq: Schema.Finite,
   sellForm: SellFormStateSchema,
   finishedStockAdjustForm: FinishedStockAdjustFormStateSchema,
@@ -243,6 +244,9 @@ export const AppMessage = UiSchema.TaggedEnum({
   RequestedLoadWorkspace: {},
   SyncedWorkspaceQuery: {
     availableSaleMonths: Schema.Array(Schema.String),
+  },
+  FailedWorkspaceRefresh: {
+    message: Schema.String,
   },
 
   UpdatedBuildQty: { designId: Schema.String, value: Schema.String },
@@ -415,6 +419,7 @@ export const AppMessage = UiSchema.TaggedEnum({
   SelectedSalesChannelFilter: { channel: SalesChannelFilterSchema },
   SelectedSalesMonthFilter: { monthKey: Schema.String },
   RequestedLoadMoreSales: {},
+  RequestedRetrySales: {},
   CompletedLoadSales: {
     ok: Schema.Boolean,
     requestSeq: Schema.Finite,
@@ -449,7 +454,6 @@ export const AppMessage = UiSchema.TaggedEnum({
   CompletedMutation: {
     ok: Schema.Boolean,
     message: Schema.String,
-    reload: Schema.Boolean,
     resetScope: Schema.optional(
       Schema.Literals(["all", "sell", "finishedStockAdjust"])
     ),
