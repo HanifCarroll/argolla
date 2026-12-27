@@ -51,7 +51,6 @@ import {
 } from "./services/ClaspClient.ts";
 import { renderDashboardView } from "./ui/DashboardView.ts";
 import { renderDesignsView } from "./ui/DesignsView.ts";
-import { ds } from "./ui/designSystem.ts";
 import {
   makeStockIcon,
   makeDesignsIcon,
@@ -60,7 +59,6 @@ import {
 } from "./ui/icons.ts";
 import { renderLoginView } from "./ui/LoginView.ts";
 import { renderMaterialsView } from "./ui/MaterialsView.ts";
-import { createMobileHeaderScrollStream } from "./ui/mobileHeaderScroll.ts";
 import {
   AppMessage,
   AppModel,
@@ -487,9 +485,6 @@ export const App = Html.component({
     const baseModel: AppModel = {
       route: $.props.route,
       darkMode: false,
-      mobileHeaderHidden: false,
-      mobileHeaderScrolled: false,
-      mobileHeaderScrollEpoch: 0,
       loading: shouldLoadWorkspaceForRoute($.props.route),
       busy: false,
       workspace: EMPTY_WORKSPACE,
@@ -530,41 +525,14 @@ export const App = Html.component({
   },
 
   update: {
-    ChangedRoute: ($, { route }) => {
-      const nextEpoch = $.model.mobileHeaderScrollEpoch + 1;
-      return shouldLoadWorkspaceForRoute(route)
-        ? $.evolve({
-            route,
-            loading: true,
-            mobileHeaderHidden: false,
-            mobileHeaderScrolled: false,
-            mobileHeaderScrollEpoch: nextEpoch,
-          }).run(LoadWorkspaceCommand.make({}).pipe(Command.map(mapWorkspace)))
-        : $.evolve({
-            route,
-            mobileHeaderHidden: false,
-            mobileHeaderScrolled: false,
-            mobileHeaderScrollEpoch: nextEpoch,
-          });
-    },
+    ChangedRoute: ($, { route }) =>
+      shouldLoadWorkspaceForRoute(route)
+        ? $.evolve({ route, loading: true }).run(
+            LoadWorkspaceCommand.make({}).pipe(Command.map(mapWorkspace))
+          )
+        : $.evolve({ route }),
 
     ToggledTheme: ($, { darkMode }) => $.evolve({ darkMode }),
-
-    UpdatedMobileHeaderScroll: ($, { hidden, scrolled }) => {
-      if ($.model.sellForm.open || $.model.finishedStockAdjustForm.open) {
-        return $.model;
-      }
-      if (
-        $.model.mobileHeaderHidden === hidden &&
-        $.model.mobileHeaderScrolled === scrolled
-      ) {
-        return $.model;
-      }
-      return $.evolve({
-        mobileHeaderHidden: hidden,
-        mobileHeaderScrolled: scrolled,
-      });
-    },
 
     DismissedBanner: ($) => $.evolve({ statusBanner: Option.none() }),
 
@@ -2524,22 +2492,6 @@ export const App = Html.component({
           Stream.succeed(AppMessage.RequestedLoadWorkspace())
         )
       : false,
-    model.route._tag === "Login" ||
-    model.sellForm.open ||
-    model.finishedStockAdjustForm.open
-      ? false
-      : Subscription.make(
-          "mobile-header-scroll",
-          `${model.route._tag}:${model.mobileHeaderScrollEpoch}`,
-          () =>
-            createMobileHeaderScrollStream({
-              initialHidden: model.mobileHeaderHidden,
-            }).pipe(
-              Stream.map((change) =>
-                AppMessage.UpdatedMobileHeaderScroll(change)
-              )
-            )
-        ),
   ],
 
   head: ({ model }) => [
@@ -2563,112 +2515,114 @@ export const App = Html.component({
       .class("min-h-screen bg-background pb-28 text-foreground sm:pb-12")
       .children(
         h.header
-          .attr(
-            "data-mobile-hidden",
-            model.mobileHeaderHidden && !isLogin ? "true" : "false"
+          .class(
+            "sticky top-0 z-20 hidden border-b border-border bg-surface/95 px-6 py-3 backdrop-blur-sm sm:block"
           )
-          .attr(
-            "data-scrolled",
-            model.mobileHeaderScrolled && !isLogin ? "true" : "false"
-          )
-          .class(ds.header.bar)
           .children(
-            h.div.class(ds.header.inner).children(
-              h.div.class("flex items-center gap-3").children(
-                h.a
-                  .attr("href", AppRoute.Home.href())
-                  .class(
-                    "flex items-center gap-2.5 font-semibold tracking-tight"
-                  )
-                  .children(
-                    h.img
-                      .attr("src", "/icons/icon-192.png")
-                      .attr("alt", "Warehouse")
-                      .class(
-                        "h-8 w-8 rounded-xl border border-border object-cover"
-                      ),
-                    h.span.class("text-base").children("Warehouse")
-                  ),
+            h.div
+              .class(
+                "mx-auto flex max-w-4xl items-center justify-between gap-3"
+              )
+              .children(
+                h.div.class("flex items-center gap-3").children(
+                  h.a
+                    .attr("href", AppRoute.Home.href())
+                    .class(
+                      "flex items-center gap-2.5 font-semibold tracking-tight"
+                    )
+                    .children(
+                      h.img
+                        .attr("src", "/icons/icon-192.png")
+                        .attr("alt", "Warehouse")
+                        .class(
+                          "h-8 w-8 rounded-xl border border-border object-cover"
+                        ),
+                      h.span.class("text-base").children("Warehouse")
+                    ),
 
-                isLogin
-                  ? null
-                  : NavigationLinks(h, {
-                      view: (navigationLinks) =>
-                        navigationLinks
-                          .root(
-                            h.nav
-                              .attr("aria-label", "Navegación principal")
-                              .class("ml-3 hidden sm:block")
-                          )
-                          .children(
-                            navigationLinks
-                              .list(
-                                h.ul.class("flex list-none items-center gap-1")
-                              )
-                              .children(
-                                items.map(({ active, href, label }) =>
-                                  navigationLinks
-                                    .item(h.li.key(label))
-                                    .children(
-                                      navigationLinks
-                                        .link({
-                                          element: h.a
-                                            .attr("href", href)
-                                            .class(
-                                              `rounded-xl px-3.5 py-2 text-sm font-medium transition ${
-                                                active
-                                                  ? "bg-accent font-semibold text-primary-text"
-                                                  : "text-muted-foreground hover:bg-muted hover:text-foreground"
-                                              }`
-                                            ),
-                                          active,
-                                        })
-                                        .children(label)
-                                    )
+                  isLogin
+                    ? null
+                    : NavigationLinks(h, {
+                        view: (navigationLinks) =>
+                          navigationLinks
+                            .root(
+                              h.nav
+                                .attr("aria-label", "Navegación principal")
+                                .class("ml-3 hidden sm:block")
+                            )
+                            .children(
+                              navigationLinks
+                                .list(
+                                  h.ul.class(
+                                    "flex list-none items-center gap-1"
+                                  )
+                                )
+                                .children(
+                                  items.map(({ active, href, label }) =>
+                                    navigationLinks
+                                      .item(h.li.key(label))
+                                      .children(
+                                        navigationLinks
+                                          .link({
+                                            element: h.a
+                                              .attr("href", href)
+                                              .class(
+                                                `rounded-xl px-3.5 py-2 text-sm font-medium transition ${
+                                                  active
+                                                    ? "bg-accent font-semibold text-primary-text"
+                                                    : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                                                }`
+                                              ),
+                                            active,
+                                          })
+                                          .children(label)
+                                      )
+                                  )
+                                )
+                            ),
+                      })
+                ),
+
+                h.div.class("flex items-center gap-2.5").children(
+                  Switch(h, {
+                    props: {
+                      checked: model.darkMode,
+                      name: "theme",
+                    },
+                    onToggle: ({ checked }) =>
+                      AppMessage.ToggledTheme({ darkMode: checked }),
+                    view: (parts) =>
+                      h.label
+                        .class("flex cursor-pointer items-center gap-2 text-xs")
+                        .children(
+                          parts
+                            .root(
+                              h.button
+                                .attr("aria-label", "Cambiar tema oscuro")
+                                .class(
+                                  "inline-flex h-6 w-10 items-center rounded-full border border-border bg-muted p-0.5 transition-colors data-[checked]:bg-primary"
+                                )
+                            )
+                            .children(
+                              parts.thumb(
+                                h.span.class(
+                                  "block h-4 w-4 rounded-full bg-surface shadow transition-transform data-[checked]:translate-x-4"
                                 )
                               )
-                          ),
-                    })
-              ),
-
-              h.div.class("flex items-center gap-2.5").children(
-                Switch(h, {
-                  props: {
-                    checked: model.darkMode,
-                    name: "theme",
-                  },
-                  onToggle: ({ checked }) =>
-                    AppMessage.ToggledTheme({ darkMode: checked }),
-                  view: (parts) =>
-                    h.label
-                      .class("flex cursor-pointer items-center gap-2 text-xs")
-                      .children(
-                        parts
-                          .root(
-                            h.button
-                              .attr("aria-label", "Cambiar tema oscuro")
-                              .class(
-                                "inline-flex h-6 w-10 items-center rounded-full border border-border bg-muted p-0.5 transition-colors data-[checked]:bg-primary"
-                              )
-                          )
-                          .children(
-                            parts.thumb(
-                              h.span.class(
-                                "block h-4 w-4 rounded-full bg-surface shadow transition-transform data-[checked]:translate-x-4"
-                              )
-                            )
-                          ),
-                        h.span
-                          .class("hidden text-muted-foreground sm:inline")
-                          .children(model.darkMode ? "Oscuro" : "Claro")
-                      ),
-                })
+                            ),
+                          h.span
+                            .class("hidden text-muted-foreground sm:inline")
+                            .children(model.darkMode ? "Oscuro" : "Claro")
+                        ),
+                  })
+                )
               )
-            )
           ),
 
         h.main
-          .class("mx-auto max-w-4xl space-y-6 px-4 py-5 sm:px-6 sm:py-7")
+          .class(
+            "mx-auto max-w-4xl space-y-6 px-4 pt-[calc(1.25rem+env(safe-area-inset-top))] pb-5 sm:px-6 sm:py-7"
+          )
           .children(
             Option.match(model.statusBanner, {
               onNone: () => null,

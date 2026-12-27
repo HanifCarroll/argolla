@@ -33,9 +33,13 @@ Warehouse uses a single-source-of-truth token and component system so palette, t
 
 Defined in `src/client/design-system.css` and exposed via `ds` in `src/ui/designSystem.ts`:
 
-- **Header:** `ds.header.bar` (`.ds-header`) + `ds.header.inner` (`.ds-header-inner`) (sticky frosted header that auto-hides on mobile `< 40rem` scroll-down and glides back on scroll-up using asymmetric GPU-composited easing, with `:not(:has(:focus-visible))` keyboard safety and `prefers-reduced-motion` support)
 - **Cards:** `ds.card.base` (`.ds-card`), `ds.card.padded`, `ds.card.inset`, `ds.card.empty`
 - **Buttons:** `ds.btn.primaryPill`, `ds.btn.primaryBlock`, `ds.btn.soft`, `ds.btn.secondary`, `ds.btn.danger`, `ds.btn.link`, `ds.btn.reveal`
 - **Inputs:** `ds.input.base`, `ds.input.compact`, `renderSearchField(...)`
 - **Segmented control:** `ds.segmented.track`, `ds.segmented.item(active)`
 - **Badges:** `ds.badge.count`, `ds.badge.low`
+
+## Navigation Shell
+
+- **Mobile (`< 40rem`):** Omits the top header bar completely, applies safe-area top padding (`calc(1.25rem + env(safe-area-inset-top))`) to `<main>`, and navigates via the fixed bottom 4-tab bar (`Hacer`, `Stock`, `Insumos`, `Modelos`).
+- **Desktop (`>= 40rem`):** Keeps the sticky top bar (`hidden sm:block`) with the Warehouse mark, top navigation tabs, and theme switch.

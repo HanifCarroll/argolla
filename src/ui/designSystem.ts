@@ -9,11 +9,6 @@ import { makeSearchIcon } from "./icons.ts";
  * spacing, radii, and button styles across the whole application.
  */
 export const ds = {
-  header: {
-    bar: "ds-header sticky top-0 z-20 border-b border-border bg-surface/92 px-4 py-3 backdrop-blur-md sm:px-6",
-    inner:
-      "ds-header-inner mx-auto flex max-w-4xl items-center justify-between gap-3",
-  },
   card: {
     base: "ds-card",
     padded: "ds-card p-4",
