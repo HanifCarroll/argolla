@@ -442,6 +442,10 @@ export interface ClaspClientService {
       readonly desiredQty: number;
     }>
   ) => Effect.Effect<BatchPlanResult, ClaspActionError>;
+  readonly olderBuilds: (
+    builtAt: string,
+    id: string
+  ) => Effect.Effect<ReadonlyArray<BuildRecord>, ClaspActionError>;
   readonly logBuild: (payload: {
     readonly designId: string;
     readonly quantityBuilt: number;
@@ -910,6 +914,19 @@ export class ClaspClient extends Context.Service<
             }),
         }),
 
+      olderBuilds: (builtAt, id) =>
+        Effect.tryPromise({
+          try: async () => {
+            const page = await fetchJson<{ builds: BuildRecord[] }>(
+              `/api/builds?${new URLSearchParams({ cursorBuiltAt: builtAt, cursorId: id })}`
+            );
+            return page.builds;
+          },
+          catch: () =>
+            new ClaspActionError({
+              message: "No pudimos cargar el historial.",
+            }),
+        }),
       logBuild: (payload) =>
         Effect.tryPromise({
           try: async () =>
@@ -1475,6 +1492,7 @@ export class ClaspClient extends Context.Service<
           totalEstimatedRestockCostMicros: 0,
           shortfalls: [],
         }),
+      olderBuilds: () => Effect.succeed([]),
       logBuild: (payload) =>
         Effect.succeed({
           id: "bld-test-1",
@@ -2285,6 +2303,21 @@ export class AddDesignTypeCommand extends Command.Service<AddDesignTypeCommand>(
   );
 }
 
+export class OlderBuildsCommand extends Command.Service<OlderBuildsCommand>()(
+  "warehouse/OlderBuilds",
+  {
+    args: { builtAt: Schema.String, id: Schema.String },
+    success: Schema.NullOr(Schema.Array(BuildRecordSchema)),
+  }
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const client = yield* ClaspClient;
+      return ({ builtAt, id }) =>
+        client.olderBuilds(builtAt, id).pipe(Effect.orElseSucceed(() => null));
+    })
+  );
+}
 export class LoadSalesCommand extends Command.Service<LoadSalesCommand>()(
   "warehouse/LoadSales",
   {
@@ -2723,6 +2756,7 @@ export const ClaspCommandsLayer = Layer.mergeAll(
   VoidBuildCommand.layer,
   PreparePhotoFileCommand.layer,
   PreparePhotoFilesCommand.layer,
+  OlderBuildsCommand.layer,
   LoadSalesCommand.layer,
   LoadExpensesCommand.layer,
   RecordSaleCommand.layer,

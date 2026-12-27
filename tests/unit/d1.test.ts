@@ -469,6 +469,19 @@ describe("Clasp D1 persistence and end-to-end HTTP workflows via Miniflare", () 
       );
       expect(buildForStockRes.status).toBe(201);
 
+      const page = await handler.handler(new Request(`${ORIGIN}/api/builds`));
+      const { builds } = (await page.json()) as {
+        builds: Array<{ id: string; builtAt: string }>;
+      };
+      const [first] = builds;
+      if (!first) throw new Error("Expected build");
+      const older = await handler.handler(
+        new Request(
+          `${ORIGIN}/api/builds?${new URLSearchParams({ cursorBuiltAt: first.builtAt, cursorId: first.id })}`
+        )
+      );
+      expect(builds.length).toBeGreaterThan(1);
+      expect(await older.json()).toEqual({ builds: builds.slice(1) });
       // Manual adjustment adds 3 more finished pieces without changing raw materials
       const adjStockRes = await handler.handler(
         new Request(

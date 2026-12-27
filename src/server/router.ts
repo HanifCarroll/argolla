@@ -326,10 +326,15 @@ const ProductionHandlers = HttpApiBuilder.group(
           return yield* db.computeBatchPlan(payload.targets);
         })
       )
-      .handle("listBuilds", () =>
+      .handle("listBuilds", ({ query }) =>
         Effect.gen(function* () {
           const db = yield* Db;
-          const builds = yield* db.listBuilds(30);
+          const builds = yield* db.listBuilds(
+            30,
+            query.cursorBuiltAt && query.cursorId
+              ? { builtAt: query.cursorBuiltAt, id: query.cursorId }
+              : undefined
+          );
           return { builds: [...builds] };
         })
       )

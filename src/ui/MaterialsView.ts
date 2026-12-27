@@ -36,6 +36,7 @@ import {
   type MaterialGroupMode,
 } from "./model.ts";
 import { renderSelectOptions } from "./shared.ts";
+import { renderShoppingList } from "./ShoppingList.ts";
 
 const CATEGORY_LABELS: Record<MaterialCategory, string> = {
   chain: "Cadena",
@@ -978,7 +979,7 @@ const renderMaterialActionsDrawer = (
               supplierName: m.supplierName,
             }),
       })
-        .class(ds.btn.soft)
+        .class(ds.btn.primaryPill)
         .children(isPurchasing ? "Cancelar" : "+ Compré más"),
 
       Button(h, {
@@ -1085,86 +1086,71 @@ const renderMaterialRow = (
     hasOpenMaterialSubpanel(m, model);
 
   const unitLabel = formatUnitShort(m.unit);
-  const metaLine = formatMaterialMeta(m, model.materialGroupMode);
+  const metaLine = formatMaterialMeta(
+    m,
+    model.linkedMaterial ? "category" : model.materialGroupMode
+  );
   const stockText = formatQtyWithUnit(m.stockQtyMillis, m.unit);
   const priceText = `${formatMoneyMicros(m.currentUnitCostMicros)}/${unitLabel}`;
 
+  const usedBy = isActionsOpen
+    ? model.workspace.designs.filter((entry) =>
+        entry.recipe.some((line) => line.materialId === m.id)
+      )
+    : [];
   return h.article
     .key(m.id)
-    .class("space-y-2 px-3.5 py-3")
+    .class("space-y-2 px-3.5 py-2")
     .children(
-      h.div
-        .class("flex items-center justify-between gap-2.5")
+      Button(h, {
+        props: { disabled: model.busy },
+        onPress: AppMessage.ToggledMaterialActions({ materialId: m.id }),
+      })
+        .attr("aria-expanded", isActionsOpen ? "true" : "false")
+        .attr("aria-label", `${m.name} · ${stockText}`)
+        .class("flex min-h-12 w-full items-center gap-3 text-left")
         .children(
-          h.div
-            .class("flex min-w-0 flex-1 items-center gap-3")
+          m.photoUrl
+            ? h.img
+                .attr("src", m.photoUrl)
+                .attr("alt", "")
+                .class("size-10 shrink-0 rounded-xl object-cover")
+            : makeMaterialsIcon(h, "size-5 shrink-0 text-muted-foreground"),
+          h.span
+            .class("min-w-0 flex-1")
             .children(
-              m.photoUrl
-                ? h.img
-                    .attr("src", m.photoUrl)
-                    .attr("alt", m.name)
-                    .class(
-                      "h-10 w-10 shrink-0 rounded-xl border border-border object-cover"
-                    )
-                : h.div
-                    .class(
-                      "flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-border bg-muted/70 text-muted-foreground"
-                    )
-                    .children(makeMaterialsIcon(h, "h-4 w-4")),
-              h.div
-                .class("min-w-0 flex-1")
-                .children(
-                  h.h3
-                    .class("truncate text-sm font-semibold text-foreground")
-                    .children(m.name),
-                  h.p
-                    .class("truncate text-xs text-muted-foreground")
-                    .children(metaLine)
-                )
+              h.span
+                .class("block text-sm font-semibold break-words")
+                .children(m.name),
+              h.span
+                .class("block truncate text-xs text-muted-foreground")
+                .children(metaLine)
             ),
-          h.div
-            .class(
-              "flex shrink-0 items-center gap-1.5 text-right text-xs tabular-nums"
-            )
-            .children(
-              isLow
-                ? h.span.class(ds.badge.low).children(stockText)
-                : h.span
-                    .class("font-medium text-foreground")
-                    .children(stockText),
-              isLow
-                ? null
-                : h.span.class("text-muted-foreground").children("·"),
-              h.span.class("text-muted-foreground").children(priceText)
-            )
+          h.span
+            .class(isLow ? ds.badge.low : "text-xs font-semibold")
+            .children(stockText),
+          makeChevronDownIcon(h, isActionsOpen ? "size-4 rotate-180" : "size-4")
         ),
-
-      m.notes.trim().length > 0
+      isActionsOpen
         ? h.p
-            .class(
-              "pl-[3.25rem] text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground"
-            )
-            .children(m.notes)
+            .class("text-xs whitespace-pre-wrap text-muted-foreground")
+            .children(priceText + (m.notes.trim() ? ` · ${m.notes}` : ""))
         : null,
-
-      h.div.class("flex items-center pl-[3.25rem]").children(
-        Button(h, {
-          props: { disabled: model.busy },
-          onPress: AppMessage.ToggledMaterialActions({ materialId: m.id }),
-        })
-          .attr("aria-expanded", isActionsOpen ? "true" : "false")
-          .class(ds.btn.reveal)
-          .children(
-            h.span.children(isActionsOpen ? "Ocultar" : "Acciones"),
-            makeChevronDownIcon(
-              h,
-              `h-3.5 w-3.5 ${isActionsOpen ? "rotate-180" : ""}`
-            )
-          )
-      ),
-
       isActionsOpen
         ? renderMaterialActionsDrawer(h, m, model, unitLabel, stockText)
+        : null,
+      usedBy.length
+        ? h.div.class("space-y-1").children(
+            h.h3.class("text-xs font-semibold").children("Se usa en"),
+            ...usedBy.map(({ design }) =>
+              Button(h, {
+                props: { disabled: model.busy },
+                onPress: AppMessage.LinkedDesign({ designId: design.id }),
+              })
+                .class(`${ds.btn.link} min-h-11 w-full`)
+                .children(`${design.name} ›`)
+            )
+          )
         : null
     );
 };
@@ -1179,6 +1165,7 @@ const renderMaterialGroupCard = (
     mode: model.materialGroupMode,
     groupKey: group.key,
     index,
+    lowOnly: model.lowOnly,
     searchQuery: model.materialSearch,
     openOverrides: model.materialGroupOpen,
     expandedMaterialId: model.expandedMaterialActionsId,
@@ -1187,8 +1174,7 @@ const renderMaterialGroupCard = (
   const stateKey = materialGroupStateKey(model.materialGroupMode, group.key);
   const lowBadgeLabel =
     group.lowStockCount === 1 ? "1 bajo" : `${group.lowStockCount} bajos`;
-  const showLowBadge =
-    group.lowStockCount > 0 && model.materialGroupMode !== "low_stock";
+  const showLowBadge = group.lowStockCount > 0 && !model.lowOnly;
 
   return h.section
     .key(stateKey)
@@ -1235,11 +1221,28 @@ const renderMaterialGroupCard = (
 };
 
 export function renderMaterialsView(h: Html.H<AppMessage>, model: ViewModel) {
+  if (model.batchPlanOpen) return renderShoppingList(h, model);
+  if (model.linkedMaterial && Option.isSome(model.expandedMaterialActionsId)) {
+    const id = model.expandedMaterialActionsId.value;
+    const material = model.workspace.materials.find((m) => m.id === id);
+    if (material)
+      return h.section.class("space-y-3").children(
+        Button(h, {
+          props: { disabled: model.busy },
+          onPress: AppMessage.ToggledMaterialActions({ materialId: id }),
+        })
+          .class(`${ds.btn.link} min-h-11`)
+          .children("‹ Todos los insumos"),
+        h.div
+          .class(ds.card.base)
+          .children(renderMaterialRow(h, material, model))
+      );
+  }
   const totalLowStock = countLowStockMaterials(model.workspace.materials);
   const filtered = filterMaterials(
     model.workspace.materials,
     model.materialSearch,
-    model.materialGroupMode
+    model.lowOnly
   );
   const groups = groupMaterials(
     filtered,
@@ -1259,17 +1262,13 @@ export function renderMaterialsView(h: Html.H<AppMessage>, model: ViewModel) {
   }> = [
     { mode: "category", label: "Por tipo" },
     { mode: "supplier", label: "Por local" },
-    { mode: "low_stock", label: lowStockTabLabel },
   ];
 
   const emptyMessage = (() => {
     if (model.workspace.materials.length === 0) {
       return "Todavía no cargaste insumos. Agregá tu primera cadena, perla o broche para empezar.";
     }
-    if (
-      model.materialGroupMode === "low_stock" &&
-      model.materialSearch.trim().length === 0
-    ) {
+    if (model.lowOnly && model.materialSearch.trim().length === 0) {
       return "No tenés insumos con stock bajo en este momento.";
     }
     return "No encontramos insumos con esa búsqueda.";
@@ -1280,12 +1279,20 @@ export function renderMaterialsView(h: Html.H<AppMessage>, model: ViewModel) {
       h.h1
         .class("text-xl font-semibold tracking-tight text-foreground")
         .children("Insumos"),
-      Button(h, {
-        props: { disabled: model.busy },
-        onPress: AppMessage.ToggledNewMaterialForm(),
-      })
-        .class(ds.btn.primaryPill)
-        .children(isTopNewFormOpen ? "Cerrar" : "+ Agregar")
+      h.div.class("flex items-center gap-3").children(
+        Button(h, {
+          props: { disabled: model.busy },
+          onPress: AppMessage.ToggledBatchPlanner(),
+        })
+          .class(`${ds.btn.link} min-h-11`)
+          .children("Compras"),
+        Button(h, {
+          props: { disabled: model.busy },
+          onPress: AppMessage.ToggledNewMaterialForm(),
+        })
+          .class(ds.btn.primaryPill)
+          .children(isTopNewFormOpen ? "Cerrar" : "+ Agregar")
+      )
     ),
 
     isTopNewFormOpen ? renderMaterialCreateForm(h, model, false) : null,
@@ -1297,11 +1304,23 @@ export function renderMaterialsView(h: Html.H<AppMessage>, model: ViewModel) {
       onUpdate: (value) => AppMessage.UpdatedMaterialSearch({ value }),
     }),
 
+    h.div.class(ds.segmented.track2).children(
+      ...[false, true].map((low) =>
+        Button(h, {
+          props: { disabled: false },
+          onPress: AppMessage.SetLowOnly({ low }),
+        })
+          .attr("aria-pressed", low === model.lowOnly ? "true" : "false")
+          .class(ds.segmented.item(low === model.lowOnly))
+          .children(low ? lowStockTabLabel : "Todos")
+      )
+    ),
     h.div
       .attr("role", "tablist")
       .attr("aria-label", "Agrupar insumos")
-      .class(ds.segmented.track)
+      .class("flex items-center gap-2 text-xs text-muted-foreground")
       .children(
+        h.span.children("Agrupar"),
         ...segmentTabs.map((tab) => {
           const active = model.materialGroupMode === tab.mode;
           return Button(h, {
@@ -1310,7 +1329,11 @@ export function renderMaterialsView(h: Html.H<AppMessage>, model: ViewModel) {
           })
             .attr("role", "tab")
             .attr("aria-selected", active ? "true" : "false")
-            .class(ds.segmented.item(active))
+            .class(
+              active
+                ? "min-h-10 rounded-full bg-accent px-3 font-semibold text-primary-text"
+                : "min-h-10 px-3"
+            )
             .children(tab.label);
         })
       ),

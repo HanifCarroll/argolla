@@ -18,6 +18,10 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
       const db = yield* Db;
 
       return {
+        olderBuilds: (builtAt, id) =>
+          db
+            .listBuilds(30, { builtAt, id })
+            .pipe(Effect.mapError(toActionError)),
         loadWorkspace: Effect.gen(function* () {
           const userOpt = yield* RequestSessionUser;
           const data = yield* db.getWorkspaceSnapshot.pipe(

@@ -497,6 +497,10 @@ export class AppApi extends HttpApi.make("warehouse")
       )
       .add(
         HttpApiEndpoint.get("listBuilds", "/api/builds", {
+          query: {
+            cursorBuiltAt: Schema.optional(Schema.String),
+            cursorId: Schema.optional(Schema.String),
+          },
           success: BuildsListResponseSchema,
           error: [...DB_ERRORS],
         })

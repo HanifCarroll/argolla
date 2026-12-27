@@ -196,6 +196,193 @@ describe("Warehouse UI and PWA runtime", () => {
     );
   });
 
+  it("opens a supply from a model and returns through its dependent designs", async () => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play.click(
+          HtmlLocator.role("button", { name: /Collar Perla Clásico/u })
+        );
+        yield* play.click(
+          HtmlLocator.role("button", { name: /Perla de río 6 mm/u })
+        );
+        yield* play.expect(Locator.text("Se usa en")).toExist();
+        yield* play.click(
+          HtmlLocator.role("button", { name: /Collar Perla Clásico/u })
+        );
+        yield* play.expect(Locator.text("Editar modelo")).toExist();
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/designs" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            makeTestCommands()
+          )
+        )
+      )
+    );
+  });
+
+  it.each([AppRoute.Designs(), AppRoute.Home(), AppRoute.Stock()])(
+    "returns to the catalog after leaving a linked supply via %s",
+    async (route) => {
+      await Effect.runPromise(
+        Effect.sync(() => {
+          const story = Story.start(App, { route: AppRoute.Designs() }).loaded(
+            "workspace",
+            EMPTY_WORKSPACE
+          );
+          story.send(
+            AppMessage.OpenedSupplies({
+              view: "material",
+              materialId: pearl.id,
+            })
+          );
+          story.resolve(Router.Push, "navigated");
+          expect(story.model.linkedMaterial).toBeTruthy();
+          story.send(AppMessage.ChangedRoute({ route }));
+          story.send(AppMessage.ChangedRoute({ route: AppRoute.Materials() }));
+          expect(story.model.linkedMaterial).toBeFalsy();
+          expect(
+            Option.isNone(story.model.expandedMaterialActionsId)
+          ).toBeTruthy();
+        }).pipe(
+          Effect.provide(Router.memory({ routes: AppRoute, url: "/designs" }))
+        )
+      );
+    }
+  );
+
+  it("limits history to three rows and loads earlier entries on demand", async () => {
+    const recentBuilds = Array.from({ length: 25 }, (_, index) => ({
+      id: String(index),
+      designId: "design",
+      designName: `Modelo ${index}`,
+      quantityBuilt: 1,
+      finishedStockAdded: 1,
+      totalCostMicros: 0,
+      status: "active" as const,
+      notes: "",
+      builtAt: "2026-12-28T01:00:00Z",
+      voidedAt: null,
+      snapshots: [],
+    }));
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play.expect(Locator.text("1 × Modelo 2")).toExist();
+        yield* play.expect(Locator.text("1 × Modelo 3")).toBeAbsent();
+        yield* play.click(HtmlLocator.role("button", { name: "Ver todo" }));
+        yield* play.expect(Locator.text("1 × Modelo 24")).toExist();
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Ver anteriores" })
+        );
+        yield* play.expect(Locator.text("Ver anteriores")).toBeAbsent();
+        yield* play.click(HtmlLocator.role("button", { name: "Ver menos" }));
+        yield* play.expect(Locator.text("1 × Modelo 24")).toBeAbsent();
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            ClaspCommandsLayer.pipe(
+              Layer.provide(ClaspClient.testLayer({ recentBuilds }))
+            )
+          )
+        )
+      )
+    );
+  });
+
+  it("drops stale build pages on workspace refresh and ignores delayed pages", async () => {
+    await Effect.runPromise(
+      Effect.sync(() => {
+        const build = {
+          id: "current",
+          designId: "1",
+          designName: "Collar",
+          quantityBuilt: 1,
+          finishedStockAdded: 1,
+          totalCostMicros: 0,
+          status: "active" as const,
+          notes: "",
+          builtAt: "2026-12-28T01:00:00Z",
+          voidedAt: null,
+          snapshots: [],
+        };
+        const story = Story.start(App, { route: AppRoute.Home() }).loaded(
+          "workspace",
+          { ...EMPTY_WORKSPACE, recentBuilds: [build] }
+        );
+        story.send(
+          AppMessage.ReceivedOlderBuilds({
+            cursorId: "current",
+            rows: [{ ...build, id: "older" }],
+          })
+        );
+        expect(story.model.olderBuilds).toHaveLength(1);
+        story.send(
+          AppMessage.SyncedWorkspaceQuery({ availableSaleMonths: [] })
+        );
+        expect(story.model.historyEnd).toBeFalsy();
+        story.send(
+          AppMessage.ReceivedOlderBuilds({
+            cursorId: "older",
+            rows: [{ ...build, id: "stale" }],
+          })
+        );
+        expect(story.model.olderBuilds).toHaveLength(0);
+      }).pipe(Effect.provide(Router.memory({ routes: AppRoute, url: "/" })))
+    );
+  });
+
+  it.each([true, false])(
+    "shows available designs first with fallback to shortages (ready=%s)",
+    async (ready) => {
+      const missing = {
+        ...sampleForecast,
+        designId: "missing",
+        designName: "Cadena agotada",
+        canBuild: 0,
+      };
+
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+          if (ready) {
+            yield* play.expect(Locator.text("Cadena agotada")).toBeAbsent();
+            yield* play.click(
+              HtmlLocator.role("button", { name: "Faltantes (1)" })
+            );
+          }
+          yield* play.expect(Locator.text("Cadena agotada")).toExist();
+          yield* play.expect(Locator.text("Hice 1")).toBeAbsent();
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(
+            Layer.mergeAll(
+              Router.memory({ routes: AppRoute, url: "/" }),
+              TestHost.layer(),
+              TestClock.layer(),
+              ClaspCommandsLayer.pipe(
+                Layer.provide(
+                  ClaspClient.testLayer({
+                    materials: [pearl],
+                    forecasts: ready ? [missing, sampleForecast] : [missing],
+                  })
+                )
+              )
+            )
+          )
+        )
+      );
+    }
+  );
+
   it("renders Hacer, Stock, Insumos, Modelos, and Ingresar via HtmlPlay and SSR", async () => {
     await Effect.runPromise(
       Effect.gen(function* () {
@@ -641,11 +828,13 @@ describe("Warehouse UI and PWA runtime", () => {
         const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
         yield* play
           .expect(Locator.text("Tira de aprox. 45 perlas blanco mate."))
-          .toExist();
+          .toBeAbsent();
         yield* play
           .expect(HtmlLocator.role("button", { name: "Editar" }))
           .toBeAbsent();
-        yield* play.click(HtmlLocator.role("button", { name: "Acciones" }));
+        yield* play.click(
+          HtmlLocator.role("button", { name: /Perla de río 6 mm/u })
+        );
 
         yield* play.click(HtmlLocator.role("button", { name: "Editar" }));
         yield* play
@@ -748,7 +937,9 @@ describe("Warehouse UI and PWA runtime", () => {
         yield* play
           .expect(HtmlLocator.role("button", { name: "Eliminar" }))
           .toBeAbsent();
-        yield* play.click(HtmlLocator.role("button", { name: "Acciones" }));
+        yield* play.click(
+          HtmlLocator.role("button", { name: /Perla de río 6 mm/u })
+        );
         yield* play.click(HtmlLocator.role("button", { name: "Eliminar" }));
         yield* play
           .expect(HtmlLocator.role("button", { name: "Sí, eliminar" }))
@@ -1330,7 +1521,7 @@ describe("Warehouse UI and PWA runtime", () => {
     expect(bySupplier.map((g) => g.label)).toEqual(["Once", "Casa Perla"]);
     expect(bySupplier[0]?.items).toHaveLength(2);
 
-    const lowOnly = filterMaterials([chain, lowPearl, clasp], "", "low_stock");
+    const lowOnly = filterMaterials([chain, lowPearl, clasp], "", true);
     expect(lowOnly.map((m) => m.id)).toEqual(["mat-pearl-low"]);
 
     const groupedCommands = ClaspCommandsLayer.pipe(
@@ -1348,13 +1539,11 @@ describe("Warehouse UI and PWA runtime", () => {
       Effect.gen(function* () {
         const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
         // First 2 groups open by default; 3rd group collapsed
-        yield* play.expect(Locator.text("Baño dorado brillante.")).toExist();
-        yield* play
-          .expect(Locator.text("Tira de 40 cm con brillo natural."))
-          .toExist();
+        yield* play.expect(Locator.text("Cadena Rolo Dorada")).toExist();
+        yield* play.expect(Locator.text("Baño dorado brillante.")).toBeAbsent();
         yield* play.expect(Locator.text("Broche Langosta 12mm")).toBeAbsent();
 
-        // Action buttons stay hidden until Acciones is pressed
+        // Action buttons stay hidden until the supply is opened
         yield* play
           .expect(HtmlLocator.role("button", { name: "+ Compré más" }))
           .toBeAbsent();
@@ -1362,25 +1551,35 @@ describe("Warehouse UI and PWA runtime", () => {
           HtmlLocator.role("button", { name: /Broches y argollas/u })
         );
         yield* play.expect(Locator.text("Broche Langosta 12mm")).toExist();
-        yield* play.expect(Locator.text("Acero quirúrgico.")).toExist();
+        yield* play.expect(Locator.text("Acero quirúrgico.")).toBeAbsent();
 
         // Switch to Stock bajo segment
-        yield* play.click(HtmlLocator.role("tab", { name: "Stock bajo (1)" }));
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Stock bajo (1)" })
+        );
         yield* play.expect(Locator.text("Perla Barroca 8mm")).toExist();
         yield* play.expect(Locator.text("Cadena Rolo Dorada")).toBeAbsent();
 
         // Reveal actions on the low-stock item, then hide again
-        yield* play.click(HtmlLocator.role("button", { name: "Acciones" }));
+        yield* play.click(
+          HtmlLocator.role("button", { name: /Perla Barroca 8mm/u })
+        );
         yield* play
           .expect(HtmlLocator.role("button", { name: "+ Compré más" }))
           .toExist();
-        yield* play.click(HtmlLocator.role("button", { name: "Ocultar" }));
+        yield* play.click(
+          HtmlLocator.role("button", { name: /Perla Barroca 8mm/u })
+        );
         yield* play
           .expect(HtmlLocator.role("button", { name: "+ Compré más" }))
           .toBeAbsent();
 
-        // Switch to Por local segment
+        // Supplier groups keep the stock filter
         yield* play.click(HtmlLocator.role("tab", { name: "Por local" }));
+        yield* play
+          .expect(HtmlLocator.role("button", { name: /Once/u }))
+          .toBeAbsent();
+        yield* play.click(HtmlLocator.role("button", { name: "Todos" }));
         yield* play
           .expect(HtmlLocator.role("button", { name: /Once/u }))
           .toExist();
