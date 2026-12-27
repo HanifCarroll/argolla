@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 
 import type { D1Database } from "@cloudflare/workers-types";
-import { Effect, Layer } from "effect";
+import { Deferred, Effect, Layer } from "effect";
 import { HttpRouter } from "effect/http";
 import { Miniflare } from "miniflare";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -1586,12 +1586,44 @@ describe("Clasp D1 persistence and end-to-end HTTP workflows via Miniflare", () 
   });
 
   it("prevents concurrent commission build, deliver, and cancel races and handles month-end 3m sales filter", async () => {
+    let pendingBatchGate: {
+      readonly hit: Deferred.Deferred<boolean>;
+      readonly release: Deferred.Deferred<boolean>;
+    } | null = null;
+    const interceptableD1 = new Proxy(d1, {
+      get(target, prop, receiver) {
+        if (prop === "batch") {
+          return async <T = unknown>(
+            statements: ReadonlyArray<D1PreparedStatement>
+          ) => {
+            if (pendingBatchGate !== null) {
+              const gate = pendingBatchGate;
+              pendingBatchGate = null;
+              Effect.runSync(Deferred.succeed(gate.hit, true));
+              await Effect.runPromise(Deferred.await(gate.release));
+            }
+            return await target.batch<T>([...statements]);
+          };
+        }
+        const value: unknown = Reflect.get(target, prop, receiver);
+        if (typeof value === "function") {
+          const bound: unknown = value.bind(target);
+          return bound;
+        }
+        return value;
+      },
+    });
+
     const layer = makeServerRouterLayer({
       document: (rendered) =>
         `<!doctype html><html><head>${rendered.head}</head><body><div id="app">${rendered.html}</div></body></html>`,
     }).pipe(
       Layer.provideMerge(
-        Layer.mergeAll(AppConfig.testLayer(), Db.fromD1(d1), Auth.testLayer())
+        Layer.mergeAll(
+          AppConfig.testLayer(),
+          Db.fromD1(interceptableD1),
+          Auth.testLayer()
+        )
       )
     );
     const handler = HttpRouter.toWebHandler(layer, { disableLogger: true });
@@ -1979,24 +2011,42 @@ describe("Clasp D1 persistence and end-to-end HTTP workflows via Miniflare", () 
       );
       expect(delTempMatRes.status).toBe(200);
 
-      // Interleaving A: overlapping archive + voidSale cannot re-hide a reopened ready commission's material
-      const [voidReopenRes, overlapArchiveRes] = await Promise.all([
-        handler.handler(
-          new Request(`${ORIGIN}/api/sales/${delivReopen.sale.id}/void`, {
-            method: "POST",
-            headers: { origin: ORIGIN },
-          })
-        ),
-        handler.handler(
-          new Request(`${ORIGIN}/api/materials/${matTemp.id}`, {
-            method: "PATCH",
-            headers: { "content-type": "application/json", origin: ORIGIN },
-            body: JSON.stringify({ archived: true }),
-          })
-        ),
-      ]);
+      const pauseNextBatch = () => {
+        const hit = Deferred.makeUnsafe<boolean>();
+        const release = Deferred.makeUnsafe<boolean>();
+        pendingBatchGate = { hit, release };
+        return {
+          waitUntilPaused: async () => {
+            await Effect.runPromise(Deferred.await(hit));
+          },
+          release: () => {
+            Effect.runSync(Deferred.succeed(release, true));
+          },
+        };
+      };
+
+      // Interleaving A: delayed explicit archive PATCH (read while archived) completes after voidSale reopens commission -> must fail 400
+      const gateA = pauseNextBatch();
+      const delayedArchivePromise = handler.handler(
+        new Request(`${ORIGIN}/api/materials/${matTemp.id}`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({ archived: true }),
+        })
+      );
+      await gateA.waitUntilPaused();
+
+      const voidReopenRes = await handler.handler(
+        new Request(`${ORIGIN}/api/sales/${delivReopen.sale.id}/void`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
       expect(voidReopenRes.status).toBe(200);
-      expect([200, 400]).toContain(overlapArchiveRes.status);
+
+      gateA.release();
+      const delayedArchiveRes = await delayedArchivePromise;
+      expect(delayedArchiveRes.status).toBe(400);
 
       const matAfterOverlap = await d1
         .prepare("SELECT archived_at FROM materials WHERE id = ?")
@@ -2004,36 +2054,78 @@ describe("Clasp D1 persistence and end-to-end HTTP workflows via Miniflare", () 
         .first<{ readonly archived_at: string | null }>();
       expect(matAfterOverlap?.archived_at).toBeNull();
 
-      // Interleaving B: notes-only PATCH overlapping cancel preserves restored unarchived state
-      const [cancelReopenRes, notesPatchRes] = await Promise.all([
-        handler.handler(
-          new Request(`${ORIGIN}/api/commissions/${cReopen.id}/cancel`, {
-            method: "POST",
-            headers: { origin: ORIGIN },
-          })
-        ),
-        handler.handler(
-          new Request(`${ORIGIN}/api/materials/${matTemp.id}`, {
-            method: "PATCH",
-            headers: { "content-type": "application/json", origin: ORIGIN },
-            body: JSON.stringify({ notes: "Nota concurrente" }),
-          })
-        ),
-      ]);
+      // Re-deliver and delete material so Interleaving B deterministically reads a non-null archived_at
+      const redeliverRes = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions/${cReopen.id}/deliver`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({}),
+        })
+      );
+      expect(redeliverRes.status).toBe(200);
+      const redeliver = (await redeliverRes.json()) as {
+        readonly sale: { readonly id: string };
+      };
+      const delTempMatAgainRes = await handler.handler(
+        new Request(`${ORIGIN}/api/materials/${matTemp.id}`, {
+          method: "DELETE",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(delTempMatAgainRes.status).toBe(200);
+
+      // Interleaving B: delayed notes-only PATCH (read while archived) completes after voidSale + cancelCommission -> preserves unarchived + 20 stock
+      const gateB = pauseNextBatch();
+      const delayedNotesPromise = handler.handler(
+        new Request(`${ORIGIN}/api/materials/${matTemp.id}`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({ notes: "Nota concurrente" }),
+        })
+      );
+      await gateB.waitUntilPaused();
+
+      const voidReopenRes2 = await handler.handler(
+        new Request(`${ORIGIN}/api/sales/${redeliver.sale.id}/void`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(voidReopenRes2.status).toBe(200);
+
+      const cancelReopenRes = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions/${cReopen.id}/cancel`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
       expect(cancelReopenRes.status).toBe(200);
-      expect(notesPatchRes.status).toBe(200);
+
+      gateB.release();
+      const delayedNotesRes = await delayedNotesPromise;
+      expect(delayedNotesRes.status).toBe(200);
+      const delayedNotesMat = (await delayedNotesRes.json()) as {
+        readonly archivedAt: string | null;
+        readonly stockQtyMillis: number;
+        readonly notes: string;
+      };
+      expect(delayedNotesMat.archivedAt).toBeNull();
+      expect(delayedNotesMat.stockQtyMillis).toBe(toQtyMillis(20));
+      expect(delayedNotesMat.notes).toBe("Nota concurrente");
 
       const matRestored = await d1
         .prepare(
-          "SELECT stock_qty_millis, archived_at FROM materials WHERE id = ?"
+          "SELECT stock_qty_millis, archived_at, notes FROM materials WHERE id = ?"
         )
         .bind(matTemp.id)
         .first<{
           readonly stock_qty_millis: number;
           readonly archived_at: string | null;
+          readonly notes: string;
         }>();
       expect(matRestored?.archived_at).toBeNull();
       expect(matRestored?.stock_qty_millis).toBe(toQtyMillis(20));
+      expect(matRestored?.notes).toBe("Nota concurrente");
 
       // 10. buildCommission rejects recalculated cost exceeding MAX_MONEY_MICROS before deducting stock
       const cCostRes = await handler.handler(

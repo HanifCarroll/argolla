@@ -2244,39 +2244,7 @@ const makeD1Service = (
           )
         );
 
-        let { photoUrl } = existing;
-        if (photoAction.kind === "remove") {
-          photoUrl = null;
-        } else if (photoAction.kind === "replace") {
-          photoUrl = `/api/material-photos/${photoAction.photoId}`;
-        }
-
-        const persistedArchRows = yield* withD1Client(
-          getDb,
-          (sql) =>
-            sql<{ readonly archived_at: string | null }>`
-            SELECT archived_at FROM materials WHERE id = ${id} LIMIT 1
-          `
-        );
-        const archivedAt =
-          persistedArchRows[0] === undefined
-            ? existing.archivedAt
-            : persistedArchRows[0].archived_at;
-
-        return {
-          ...existing,
-          name,
-          category,
-          supplierName,
-          supplierCode,
-          unit,
-          lowStockThresholdMillis,
-          currentUnitCostMicros,
-          notes,
-          photoUrl,
-          updatedAt,
-          archivedAt,
-        };
+        return yield* getMaterialEffect(id);
       }),
 
     getMaterialPhotoBinary: (photoId) =>
