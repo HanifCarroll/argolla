@@ -463,6 +463,13 @@ const failBanner = (message: string) =>
 const okBanner = (message: string) =>
   Option.some({ tone: "success" as const, message });
 
+const clearSalesErrorBanner = (model: AppModel) =>
+  model.salesLoadError === null
+    ? model.statusBanner
+    : model.statusBanner.pipe(
+        Option.filter((banner) => banner.message !== model.salesLoadError)
+      );
+
 const resolveWorkspace = (
   queryResult: AsyncResult.AsyncResult<WorkspaceSnapshot, string>,
   model: AppModel
@@ -470,7 +477,10 @@ const resolveWorkspace = (
   const base = Option.getOrNull(AsyncResult.value(queryResult));
   if (!base) return null;
 
+  const hasActiveSalesFilter =
+    model.salesChannelFilter !== "all" || model.salesMonthFilter !== "";
   const hasOverlay =
+    hasActiveSalesFilter ||
     model.salesPageOverride !== null ||
     model.optimisticSuppliers !== null ||
     model.optimisticDesignTypes !== null ||
@@ -492,8 +502,12 @@ const resolveWorkspace = (
     suppliers: model.optimisticSuppliers ?? base.suppliers,
     customDesignTypes: model.optimisticDesignTypes ?? base.customDesignTypes,
     designs,
-    sales: model.salesPageOverride?.sales ?? base.sales,
-    salesHasMore: model.salesPageOverride?.hasMore ?? base.salesHasMore,
+    sales:
+      model.salesPageOverride?.sales ??
+      (hasActiveSalesFilter ? [] : base.sales),
+    salesHasMore:
+      model.salesPageOverride?.hasMore ??
+      (hasActiveSalesFilter ? false : base.salesHasMore),
   };
 };
 
@@ -637,14 +651,7 @@ export const App = Html.component({
                   ),
                 onFailure: () =>
                   Option.isSome(AsyncResult.value(result))
-                    ? Option.some(
-                        AppMessage.FailedWorkspaceRefresh({
-                          message: Option.getOrElse(
-                            AsyncResult.error(result),
-                            () => "Revisá tu conexión e intentá nuevamente."
-                          ),
-                        })
-                      )
+                    ? Option.some(AppMessage.FailedWorkspaceRefresh())
                     : Option.none(),
               })
         ),
@@ -689,6 +696,7 @@ export const App = Html.component({
       salesMonthFilter: "",
       salesLoading: false,
       salesLoadError: null,
+      salesRetryAppend: false,
       salesRequestSeq: 0,
       sellForm: EMPTY_SELL_FORM,
       finishedStockAdjustForm: EMPTY_FINISHED_STOCK_ADJUST_FORM,
@@ -734,6 +742,8 @@ export const App = Html.component({
           salesPageOverride: null,
           salesLoading: true,
           salesLoadError: null,
+          statusBanner: clearSalesErrorBanner($.model),
+          salesRetryAppend: false,
           salesRequestSeq: nextSeq,
           optimisticSuppliers: null,
           optimisticDesignTypes: null,
@@ -756,6 +766,7 @@ export const App = Html.component({
         $.model.salesPageOverride !== null ||
         $.model.salesLoading ||
         $.model.salesLoadError !== null ||
+        $.model.salesRetryAppend ||
         hasOptimistic
       ) {
         return $.evolve({
@@ -763,6 +774,8 @@ export const App = Html.component({
           salesPageOverride: null,
           salesLoading: false,
           salesLoadError: null,
+          statusBanner: clearSalesErrorBanner($.model),
+          salesRetryAppend: false,
           salesRequestSeq: $.model.salesRequestSeq + 1,
           optimisticSuppliers: null,
           optimisticDesignTypes: null,
@@ -775,8 +788,11 @@ export const App = Html.component({
 
     FailedWorkspaceRefresh: ($) =>
       $.evolve({
-        statusBanner: Option.none(),
+        statusBanner: $.model.statusBanner.pipe(
+          Option.filter((banner) => banner.tone === "error")
+        ),
         salesLoading: false,
+        salesRequestSeq: $.model.salesRequestSeq + 1,
       }),
 
     UpdatedBuildQty: ($, { designId, value }) =>
@@ -2335,6 +2351,8 @@ export const App = Html.component({
           salesPageOverride: null,
           salesLoading: false,
           salesLoadError: null,
+          statusBanner: clearSalesErrorBanner($.model),
+          salesRetryAppend: false,
           salesRequestSeq: nextSeq,
         });
       }
@@ -2343,6 +2361,8 @@ export const App = Html.component({
         salesPageOverride: null,
         salesLoading: true,
         salesLoadError: null,
+        statusBanner: clearSalesErrorBanner($.model),
+        salesRetryAppend: false,
         salesRequestSeq: nextSeq,
       }).run(
         LoadSalesCommand.make({
@@ -2370,6 +2390,8 @@ export const App = Html.component({
           salesPageOverride: null,
           salesLoading: false,
           salesLoadError: null,
+          statusBanner: clearSalesErrorBanner($.model),
+          salesRetryAppend: false,
           salesRequestSeq: nextSeq,
         });
       }
@@ -2378,6 +2400,8 @@ export const App = Html.component({
         salesPageOverride: null,
         salesLoading: true,
         salesLoadError: null,
+        statusBanner: clearSalesErrorBanner($.model),
+        salesRetryAppend: false,
         salesRequestSeq: nextSeq,
       }).run(
         LoadSalesCommand.make({
@@ -2403,6 +2427,8 @@ export const App = Html.component({
       return $.evolve({
         salesLoading: true,
         salesLoadError: null,
+        salesRetryAppend: true,
+        statusBanner: clearSalesErrorBanner($.model),
         salesRequestSeq: nextSeq,
       }).run(
         LoadSalesCommand.make({
@@ -2428,19 +2454,24 @@ export const App = Html.component({
         $.model.salesChannelFilter === "all"
           ? null
           : $.model.salesChannelFilter;
+      const last = $.model.salesRetryAppend
+        ? currentWorkspace($.queries.workspace, $.model).sales.at(-1)
+        : undefined;
+      const append = last !== undefined;
       return $.evolve({
         salesLoading: true,
         salesLoadError: null,
         salesRequestSeq: nextSeq,
+        statusBanner: clearSalesErrorBanner($.model),
       }).run(
         LoadSalesCommand.make({
           requestSeq: nextSeq,
           monthKey: activeMonth,
           channel: activeChannel,
           limit: 50,
-          cursorSoldAt: null,
-          cursorId: null,
-          append: false,
+          cursorSoldAt: last ? last.soldAt : null,
+          cursorId: last ? last.id : null,
+          append,
         }).pipe(Command.map(mapSalesPage))
       );
     },
@@ -2475,9 +2506,12 @@ export const App = Html.component({
             ),
           ]
         : [...sales];
+      const nextBanner = clearSalesErrorBanner($.model);
       return $.evolve({
         salesLoading: false,
         salesLoadError: null,
+        salesRetryAppend: false,
+        statusBanner: nextBanner,
         salesPageOverride: {
           sales: nextSales,
           hasMore,
@@ -2750,6 +2784,21 @@ export const App = Html.component({
             ...model,
             busy: model.busy || isStaleRefreshFailure,
             workspace,
+            staleRefreshError: isStaleRefreshFailure
+              ? workspaceErrorMessage
+              : null,
+            staleRefreshWaiting: workspaceWaiting,
+          };
+    const modalViewModel: ViewModel | null =
+      workspace === null
+        ? null
+        : {
+            ...model,
+            workspace,
+            staleRefreshError: isStaleRefreshFailure
+              ? workspaceErrorMessage
+              : null,
+            staleRefreshWaiting: workspaceWaiting,
           };
 
     return h.div
@@ -2871,10 +2920,14 @@ export const App = Html.component({
                   workspaceErrorMessage,
                   workspaceWaiting
                 )
-              : Option.match(model.statusBanner, {
-                  onNone: () => null,
-                  onSome: (banner) =>
-                    h.div
+              : null,
+
+            Option.match(model.statusBanner, {
+              onNone: () => null,
+              onSome: (banner) =>
+                isStaleRefreshFailure && banner.tone !== "error"
+                  ? null
+                  : h.div
                       .class(
                         `flex items-center justify-between gap-3 rounded-2xl border px-4 py-3.5 text-sm font-medium ${
                           banner.tone === "error"
@@ -2893,7 +2946,7 @@ export const App = Html.component({
                           )
                           .children("Cerrar")
                       ),
-                }),
+            }),
 
             Separator(h, { props: { orientation: "horizontal" } }).class(
               "sr-only"
@@ -2948,12 +3001,10 @@ export const App = Html.component({
               });
             })(),
 
-            loadedViewModel === null
+            modalViewModel === null ? null : renderSellModal(h, modalViewModel),
+            modalViewModel === null
               ? null
-              : renderSellModal(h, loadedViewModel),
-            loadedViewModel === null
-              ? null
-              : renderFinishedStockAdjustModal(h, loadedViewModel)
+              : renderFinishedStockAdjustModal(h, modalViewModel)
           ),
 
         isLogin

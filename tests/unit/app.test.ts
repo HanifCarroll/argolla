@@ -17,6 +17,8 @@ import {
   ClaspCommandsLayer,
   EMPTY_WORKSPACE,
   LoadSalesCommand,
+  AdjustFinishedStockCommand,
+  RecordSaleCommand,
   RefreshWorkspaceCommand,
   VoidSaleCommand,
   WorkspaceQuery,
@@ -107,6 +109,26 @@ const makeTestCommands = () =>
       })
     )
   );
+
+const makeTestSaleRecord = (
+  id: string,
+  channel: "direct" | "wholesale",
+  soldAt: string
+): WorkspaceSnapshot["sales"][number] => ({
+  id,
+  designId: "des-pg-1",
+  designName: "Pulsera Alba",
+  quantitySold: 1,
+  channel,
+  unitPriceMicros: toCostMicros(12_000),
+  totalRevenueMicros: toCostMicros(12_000),
+  unitCostMicros: toCostMicros(4000),
+  totalCostMicros: toCostMicros(4000),
+  status: "active",
+  notes: "",
+  soldAt,
+  voidedAt: null,
+});
 
 describe("Warehouse UI and PWA runtime", () => {
   it("tracks theme, stepper, total-cost mode with Argentine comma, adjust direction, and routes in Story", async () => {
@@ -2067,6 +2089,371 @@ describe("Warehouse UI and PWA runtime", () => {
           story.send(AppMessage.SelectedSalesChannelFilter({ channel: "all" }));
           expect(story.model.salesPageOverride).toBeNull();
           expect(story.pending).toHaveLength(0);
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Router.memory({ routes: AppRoute, url: "/stock" }),
+              ClaspCommandsLayer.pipe(Layer.provide(ClaspClient.testLayer()))
+            )
+          )
+        )
+      )
+    );
+  });
+
+  it("keeps sell and stock-adjust modals closable with error and inline Retry when save and refresh both fail", async () => {
+    const designEntry: WorkspaceSnapshot["designs"][number] = {
+      design: {
+        id: "des-modal-1",
+        name: "Anillo Sol",
+        sku: "AS-01",
+        category: "ring",
+        wholesalePriceMicros: toCostMicros(10_000),
+        retailPriceMicros: toCostMicros(18_000),
+        finishedStockQty: 3,
+        notes: "",
+        createdAt: "2026-12-26T00:00:00.000Z",
+        updatedAt: "2026-12-26T00:00:00.000Z",
+        archivedAt: null,
+      },
+      recipe: [],
+      photos: [],
+      unitCostMicros: toCostMicros(4000),
+      canBuild: 2,
+    };
+    const ws: WorkspaceSnapshot = {
+      ...EMPTY_WORKSPACE,
+      serverNowIso: "2026-12-26T15:00:00.000Z",
+      designs: [designEntry],
+    };
+
+    let attempt = 0;
+    const offlineCommands = Layer.mergeAll(
+      ClaspCommandsLayer.pipe(Layer.provide(ClaspClient.testLayer())),
+      WorkspaceQuery.toLayer(() =>
+        Effect.suspend(() => {
+          attempt += 1;
+          if (attempt === 1) return Effect.succeed(ws);
+          if (attempt === 2) return Effect.fail("Sin conexión al servidor");
+          return Effect.succeed(ws);
+        })
+      ),
+      RecordSaleCommand.toLayer(() =>
+        Effect.succeed({
+          ok: false as const,
+          message: "No se pudo guardar la venta sin conexión.",
+        })
+      ),
+      AdjustFinishedStockCommand.toLayer(() =>
+        Effect.succeed({
+          ok: false as const,
+          message: "No se pudo ajustar el stock sin conexión.",
+        })
+      )
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play.click(HtmlLocator.role("button", { name: "Vender" }));
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Confirmar venta" })
+        );
+
+        // Save error stays visible inside modal alongside the stale-refresh alert
+        yield* play
+          .expect(Locator.text("No se pudo guardar la venta sin conexión."))
+          .toExist();
+        yield* play
+          .expect(
+            Locator.text(
+              "No pudimos actualizar los datos de tu taller. Reintentá antes de guardar."
+            )
+          )
+          .toExist();
+        // Submit is disabled while stale, but Cerrar stays enabled so user is never trapped
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Confirmar venta" }))
+          .toBeDisabled();
+        const dialog = HtmlLocator.role("dialog", {
+          name: "Vender Anillo Sol",
+        });
+        yield* play
+          .expect(
+            Locator.inside(
+              dialog,
+              HtmlLocator.role("button", { name: "Cerrar" })
+            )
+          )
+          .toExist();
+
+        // Retry from inside the open modal recovers and re-enables submission
+        yield* play.click(
+          Locator.inside(
+            dialog,
+            HtmlLocator.role("button", { name: "Reintentar" })
+          )
+        );
+        yield* play
+          .expect(
+            Locator.text(
+              "No pudimos actualizar los datos de tu taller. Reintentá antes de guardar."
+            )
+          )
+          .toBeAbsent();
+        expect(attempt).toBe(3);
+
+        // Closing the sell modal works cleanly
+        yield* play.click(
+          Locator.inside(dialog, HtmlLocator.role("button", { name: "Cerrar" }))
+        );
+        yield* play.expect(dialog).toBeAbsent();
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/stock" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            offlineCommands
+          )
+        )
+      )
+    );
+
+    // Also verify stock-adjust modal can be dismissed immediately during a failed refresh
+    let adjustAttempt = 0;
+    const adjustOfflineCommands = Layer.mergeAll(
+      ClaspCommandsLayer.pipe(Layer.provide(ClaspClient.testLayer())),
+      WorkspaceQuery.toLayer(() =>
+        Effect.suspend(() => {
+          adjustAttempt += 1;
+          if (adjustAttempt === 1) return Effect.succeed(ws);
+          return Effect.fail("HTTP 503");
+        })
+      ),
+      AdjustFinishedStockCommand.toLayer(() =>
+        Effect.succeed({
+          ok: false as const,
+          message: "No se pudo ajustar el stock.",
+        })
+      )
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play.click(
+          HtmlLocator.role("button", { name: "+ Ajustar stock" })
+        );
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Guardar ajuste" })
+        );
+        const dialog = HtmlLocator.role("dialog", {
+          name: "Ajustar stock terminado",
+        });
+        yield* play
+          .expect(Locator.text("No se pudo ajustar el stock."))
+          .toExist();
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Guardar ajuste" }))
+          .toBeDisabled();
+        yield* play.click(
+          Locator.inside(dialog, HtmlLocator.role("button", { name: "Cerrar" }))
+        );
+        yield* play.expect(dialog).toBeAbsent();
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/stock" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            adjustOfflineCommands
+          )
+        )
+      )
+    );
+  });
+
+  it("hides unfiltered fallback rows on failed filtered sales, retries pagination from last cursor, and drops late sales responses after refresh failure", async () => {
+    const page1Direct = makeTestSaleRecord(
+      "sal-d1",
+      "direct",
+      "2026-12-26T15:00:00.000Z"
+    );
+    const page1Wholesale = makeTestSaleRecord(
+      "sal-w1",
+      "wholesale",
+      "2026-12-26T14:00:00.000Z"
+    );
+    const page2Wholesale = makeTestSaleRecord(
+      "sal-w2",
+      "wholesale",
+      "2026-12-25T14:00:00.000Z"
+    );
+    const page3Wholesale = makeTestSaleRecord(
+      "sal-w3",
+      "wholesale",
+      "2026-12-24T14:00:00.000Z"
+    );
+
+    const wsWithMore: WorkspaceSnapshot = {
+      ...EMPTY_WORKSPACE,
+      serverNowIso: "2026-12-26T16:00:00.000Z",
+      sales: [page1Direct, page1Wholesale],
+      salesHasMore: true,
+      salesMonthlyRollups: [
+        {
+          monthKey: "2026-12",
+          channel: "direct",
+          saleCount: 1,
+          unitsSold: 1,
+          revenueMicros: toCostMicros(12_000),
+          costMicros: toCostMicros(4000),
+        },
+        {
+          monthKey: "2026-12",
+          channel: "wholesale",
+          saleCount: 3,
+          unitsSold: 3,
+          revenueMicros: toCostMicros(36_000),
+          costMicros: toCostMicros(12_000),
+        },
+      ],
+    };
+
+    // 1. Failed filtered sales load with base.salesHasMore: true must NOT render Cargar más ventas or unfiltered rows
+    const failedFilterCommands = Layer.mergeAll(
+      ClaspCommandsLayer.pipe(Layer.provide(ClaspClient.testLayer())),
+      WorkspaceQuery.toLayer(() => Effect.succeed(wsWithMore)),
+      LoadSalesCommand.toLayer(({ requestSeq }) =>
+        Effect.succeed({
+          ok: false as const,
+          requestSeq,
+          message: "Error de red al filtrar ventas",
+        })
+      )
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play.click(HtmlLocator.role("tab", { name: "Vendidas (4)" }));
+        yield* play.click(HtmlLocator.role("button", { name: "A local" }));
+        yield* play
+          .expect(Locator.text("Error de red al filtrar ventas"))
+          .toExist();
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Reintentar" }))
+          .toExist();
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Cargar más ventas" }))
+          .toBeAbsent();
+        yield* play.expect(Locator.text("Pulsera Alba")).toBeAbsent();
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/stock" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            failedFilterCommands
+          )
+        )
+      )
+    );
+
+    // 2. Retrying failed pagination preserves pages 1 & 2, passes page 2's cursor with append: true,
+    //    clears the global error banner on recovery, and FailedWorkspaceRefresh invalidates late sales responses
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const story = (yield* Story.make(App, {
+            route: AppRoute.Stock(),
+          })).loaded("workspace", wsWithMore);
+
+          // Load filtered page 1
+          story.send(
+            AppMessage.SelectedSalesChannelFilter({ channel: "wholesale" })
+          );
+          story.resolve(LoadSalesCommand, {
+            ok: true,
+            requestSeq: story.model.salesRequestSeq,
+            sales: [page1Wholesale],
+            hasMore: true,
+            append: false,
+          });
+
+          // Load page 2 -> succeeds
+          story.send(AppMessage.RequestedLoadMoreSales());
+          story.resolve(LoadSalesCommand, {
+            ok: true,
+            requestSeq: story.model.salesRequestSeq,
+            sales: [page2Wholesale],
+            hasMore: true,
+            append: true,
+          });
+          expect(story.model.salesPageOverride?.sales.map((s) => s.id)).toEqual(
+            ["sal-w1", "sal-w2"]
+          );
+
+          // Load page 3 -> fails
+          story.send(AppMessage.RequestedLoadMoreSales());
+          story.resolve(LoadSalesCommand, {
+            ok: false,
+            requestSeq: story.model.salesRequestSeq,
+            message: "Falló la página 3",
+          });
+          expect(story.model.salesRetryAppend).toBeTruthy();
+          expect(Option.isSome(story.model.statusBanner)).toBeTruthy();
+
+          // Retry must request page 3 using sal-w2 cursor with append: true
+          story.send(AppMessage.RequestedRetrySales());
+          const retryCmd = story.pending[0]?.command;
+          expect(retryCmd?.args).toMatchObject({
+            cursorId: "sal-w2",
+            cursorSoldAt: page2Wholesale.soldAt,
+            append: true,
+          });
+          story.resolve(LoadSalesCommand, {
+            ok: true,
+            requestSeq: story.model.salesRequestSeq,
+            sales: [page3Wholesale],
+            hasMore: false,
+            append: true,
+          });
+          expect(story.model.salesPageOverride?.sales.map((s) => s.id)).toEqual(
+            ["sal-w1", "sal-w2", "sal-w3"]
+          );
+          expect(Option.isNone(story.model.statusBanner)).toBeTruthy();
+
+          // Delayed sales request started before FailedWorkspaceRefresh is ignored after refresh failure
+          story.send(
+            AppMessage.SelectedSalesChannelFilter({ channel: "direct" })
+          );
+          const staleSeq = story.model.salesRequestSeq;
+          story.resolve(LoadSalesCommand, {
+            ok: false,
+            requestSeq: staleSeq,
+            message: "Error previo",
+          });
+          story.send(AppMessage.FailedWorkspaceRefresh());
+          expect(story.model.salesRequestSeq).toBeGreaterThan(staleSeq);
+          // Error banner was preserved by FailedWorkspaceRefresh
+          expect(Option.isSome(story.model.statusBanner)).toBeTruthy();
+          // Late response carrying staleSeq is ignored
+          story.send(
+            AppMessage.CompletedLoadSales({
+              ok: true,
+              requestSeq: staleSeq,
+              sales: [page1Direct],
+              hasMore: false,
+              append: false,
+              error: Option.none(),
+            })
+          );
+          expect(story.model.salesPageOverride).toBeNull();
         }).pipe(
           Effect.provide(
             Layer.mergeAll(

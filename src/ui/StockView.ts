@@ -55,8 +55,8 @@ const formatMonthKeyLabel = (monthKey: string): string => {
   return `${monthName} ${year}`.trim();
 };
 
-const renderModalErrorBanner = (h: Html.H<AppMessage>, model: ViewModel) =>
-  Option.match(model.statusBanner, {
+const renderModalErrorBanner = (h: Html.H<AppMessage>, model: ViewModel) => {
+  const saveError = Option.match(model.statusBanner, {
     onNone: () => null,
     onSome: (banner) =>
       banner.tone === "error"
@@ -68,6 +68,40 @@ const renderModalErrorBanner = (h: Html.H<AppMessage>, model: ViewModel) =>
             .children(banner.message)
         : null,
   });
+
+  const staleError = model.staleRefreshError
+    ? h.div
+        .attr("role", "alert")
+        .class(
+          "flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-danger/40 bg-danger/10 px-3.5 py-2.5 text-xs text-danger"
+        )
+        .children(
+          h.div
+            .class("min-w-0 space-y-0.5")
+            .children(
+              h.p
+                .class("font-semibold")
+                .children(
+                  "No pudimos actualizar los datos de tu taller. Reintentá antes de guardar."
+                ),
+              h.p.class("opacity-90").children(model.staleRefreshError)
+            ),
+          Button(h, {
+            props: { disabled: Boolean(model.staleRefreshWaiting) },
+            onPress: AppMessage.RequestedLoadWorkspace(),
+          })
+            .class(
+              "min-h-8 shrink-0 rounded-lg border border-danger/40 bg-surface px-3 py-1 text-xs font-semibold text-danger hover:bg-danger/5 disabled:opacity-60"
+            )
+            .children(
+              model.staleRefreshWaiting ? "Reintentando..." : "Reintentar"
+            )
+        )
+    : null;
+
+  if (saveError === null && staleError === null) return null;
+  return h.div.class("space-y-2").children(saveError, staleError);
+};
 
 const renderStockBadge = (h: Html.H<AppMessage>, qty: number) => {
   if (qty <= 0) {
@@ -540,7 +574,7 @@ const renderSalesHistorySection = (
                 .class("text-sm font-semibold text-danger")
                 .children(model.salesLoadError),
               Button(h, {
-                props: { disabled: model.salesLoading },
+                props: { disabled: model.busy || model.salesLoading },
                 onPress: AppMessage.RequestedRetrySales(),
               })
                 .class(
@@ -566,7 +600,9 @@ const renderSalesHistorySection = (
                   "Cuando vendas una pieza, tocá «Vender» en tu stock para sumar facturación y ganancia."
                 )
             )
-        : h.div.class("space-y-4").children(
+        : null,
+      groupedSales.length > 0
+        ? h.div.class("space-y-4").children(
             ...groupedSales.map((group) =>
               h.div
                 .key(`sales-group-${group.dayKey}`)
@@ -591,7 +627,7 @@ const renderSalesHistorySection = (
                     )
                 )
             ),
-            model.workspace.salesHasMore
+            model.workspace.salesHasMore && model.salesLoadError === null
               ? Button(h, {
                   props: { disabled: model.busy || model.salesLoading },
                   onPress: AppMessage.RequestedLoadMoreSales(),
@@ -604,6 +640,7 @@ const renderSalesHistorySection = (
                   )
               : null
           )
+        : null
     );
 };
 
@@ -1052,6 +1089,7 @@ export function renderSellModal(h: Html.H<AppMessage>, model: ViewModel) {
             props: {
               disabled:
                 model.busy ||
+                Boolean(model.staleRefreshError) ||
                 availableQty <= 0 ||
                 isQtyInvalid ||
                 isQtyOverStock ||
@@ -1282,6 +1320,7 @@ export function renderFinishedStockAdjustModal(
             props: {
               disabled:
                 model.busy ||
+                Boolean(model.staleRefreshError) ||
                 !selectedDesign ||
                 isAmountInvalid ||
                 projectedQty < 0,

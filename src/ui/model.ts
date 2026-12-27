@@ -229,12 +229,17 @@ export const AppModel = Schema.Struct({
   salesMonthFilter: Schema.String,
   salesLoading: Schema.Boolean,
   salesLoadError: Schema.NullOr(Schema.String),
+  salesRetryAppend: Schema.Boolean,
   salesRequestSeq: Schema.Finite,
   sellForm: SellFormStateSchema,
   finishedStockAdjustForm: FinishedStockAdjustFormStateSchema,
 });
 export type AppModel = typeof AppModel.Type;
-export type ViewModel = AppModel & { readonly workspace: WorkspaceSnapshot };
+export type ViewModel = AppModel & {
+  readonly workspace: WorkspaceSnapshot;
+  readonly staleRefreshError?: string | null;
+  readonly staleRefreshWaiting?: boolean;
+};
 
 export const AppMessage = UiSchema.TaggedEnum({
   ChangedRoute: { route: AppRoute },
@@ -245,9 +250,7 @@ export const AppMessage = UiSchema.TaggedEnum({
   SyncedWorkspaceQuery: {
     availableSaleMonths: Schema.Array(Schema.String),
   },
-  FailedWorkspaceRefresh: {
-    message: Schema.String,
-  },
+  FailedWorkspaceRefresh: {},
 
   UpdatedBuildQty: { designId: Schema.String, value: Schema.String },
   SteppedBuildQty: { designId: Schema.String, delta: Schema.Finite },
