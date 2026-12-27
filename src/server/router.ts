@@ -337,8 +337,9 @@ const SalesHandlers = HttpApiBuilder.group(AppApi, "sales", (handlers) =>
     .handle("listSales", ({ query }) =>
       Effect.gen(function* () {
         const db = yield* Db;
+        const trimmedLimit = query.limit?.trim() ?? "";
         const parsedLimit =
-          query.limit === undefined ? undefined : Number(query.limit);
+          trimmedLimit.length === 0 ? undefined : Number(trimmedLimit);
         const limit =
           parsedLimit !== undefined && Number.isFinite(parsedLimit)
             ? parsedLimit

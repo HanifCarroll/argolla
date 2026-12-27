@@ -267,12 +267,14 @@ export interface SaveRecipePayload {
 export const SalesPageCommandResultSchema = Schema.Union([
   Schema.Struct({
     ok: Schema.Literal(true),
+    requestSeq: Schema.Finite,
     sales: Schema.Array(SaleRecordSchema),
     hasMore: Schema.Boolean,
     append: Schema.Boolean,
   }),
   Schema.Struct({
     ok: Schema.Literal(false),
+    requestSeq: Schema.Finite,
     message: Schema.String,
   }),
 ]);
@@ -1854,6 +1856,7 @@ export class LoadSalesCommand extends Command.Service<LoadSalesCommand>()(
   "argolla/LoadSales",
   {
     args: {
+      requestSeq: Schema.Finite,
       monthKey: Schema.NullOr(Schema.String),
       channel: Schema.NullOr(SaleChannelSchema),
       limit: Schema.Finite,
@@ -1879,11 +1882,16 @@ export class LoadSalesCommand extends Command.Service<LoadSalesCommand>()(
           {
             onSuccess: (res) => ({
               ok: true as const,
+              requestSeq: payload.requestSeq,
               sales: [...res.sales],
               hasMore: res.hasMore,
               append: payload.append,
             }),
-            onFailure: (err) => ({ ok: false as const, message: err.message }),
+            onFailure: (err) => ({
+              ok: false as const,
+              requestSeq: payload.requestSeq,
+              message: err.message,
+            }),
           }
         );
     })

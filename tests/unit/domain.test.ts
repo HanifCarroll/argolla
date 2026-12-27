@@ -278,6 +278,9 @@ describe("domain forecasting, costing, and sales summaries", () => {
     const newYearsEveLate = "2027-01-01T01:30:00.000Z";
     expect(toArgentinaDayKey(newYearsEveLate)).toBe("2026-12-31");
     expect(toArgentinaMonthKey(newYearsEveLate)).toBe("2026-12");
+    expect(
+      formatSaleDateGroupLabel(eveningDec26, "2027-02-10T15:00:00.000Z")
+    ).toBe("26 dic 2026");
 
     // Rollup summaries and Argentine percentage formatting
     const rollups = [

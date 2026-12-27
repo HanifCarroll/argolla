@@ -3,6 +3,7 @@ import { Button, NavigationLinks, Separator, Switch } from "@effect/ui-kit";
 import { Html, HtmlHead } from "@effect/ui/html";
 import { Option, Schema, Stream } from "effect";
 
+import { listAvailableSaleMonthsFromRollups } from "./domain/sales.ts";
 import {
   CUSTOM_DESIGN_CATEGORY_VALUE,
   CUSTOM_SUPPLIER_VALUE,
@@ -104,6 +105,7 @@ const mapSalesPage = (res: SalesPageCommandResult): AppMessage =>
   res.ok
     ? AppMessage.CompletedLoadSales({
         ok: true,
+        requestSeq: res.requestSeq,
         sales: [...res.sales],
         hasMore: res.hasMore,
         append: res.append,
@@ -111,6 +113,7 @@ const mapSalesPage = (res: SalesPageCommandResult): AppMessage =>
       })
     : AppMessage.CompletedLoadSales({
         ok: false,
+        requestSeq: res.requestSeq,
         sales: [],
         hasMore: false,
         append: false,
@@ -513,6 +516,7 @@ export const App = Html.component({
       salesChannelFilter: "all",
       salesMonthFilter: "",
       salesLoading: false,
+      salesRequestSeq: 0,
       sellForm: EMPTY_SELL_FORM,
       finishedStockAdjustForm: EMPTY_FINISHED_STOCK_ADJUST_FORM,
     };
@@ -548,18 +552,30 @@ export const App = Html.component({
           }),
         });
       }
-      const activeMonth = $.model.salesMonthFilter || null;
+      const availableMonths = listAvailableSaleMonthsFromRollups(
+        snapshot.salesMonthlyRollups
+      );
+      const reconciledMonth =
+        $.model.salesMonthFilter &&
+        availableMonths.includes($.model.salesMonthFilter)
+          ? $.model.salesMonthFilter
+          : "";
+      const activeMonth = reconciledMonth || null;
       const activeChannel =
         $.model.salesChannelFilter === "all"
           ? null
           : $.model.salesChannelFilter;
+      const nextSeq = $.model.salesRequestSeq + 1;
       if (activeMonth !== null || activeChannel !== null) {
         return $.evolve({
           loading: false,
+          salesMonthFilter: reconciledMonth,
           salesLoading: true,
+          salesRequestSeq: nextSeq,
           workspace: snapshot,
         }).run(
           LoadSalesCommand.make({
+            requestSeq: nextSeq,
             monthKey: activeMonth,
             channel: activeChannel,
             limit: 50,
@@ -571,6 +587,9 @@ export const App = Html.component({
       }
       return $.evolve({
         loading: false,
+        salesMonthFilter: reconciledMonth,
+        salesLoading: false,
+        salesRequestSeq: nextSeq,
         workspace: snapshot,
       });
     },
@@ -2128,9 +2147,15 @@ export const App = Html.component({
     ToggledStockShowZero: ($) =>
       $.evolve({ stockShowZero: !$.model.stockShowZero }),
 
-    SelectedSalesChannelFilter: ($, { channel }) =>
-      $.evolve({ salesChannelFilter: channel, salesLoading: true }).run(
+    SelectedSalesChannelFilter: ($, { channel }) => {
+      const nextSeq = $.model.salesRequestSeq + 1;
+      return $.evolve({
+        salesChannelFilter: channel,
+        salesLoading: true,
+        salesRequestSeq: nextSeq,
+      }).run(
         LoadSalesCommand.make({
+          requestSeq: nextSeq,
           monthKey: $.model.salesMonthFilter || null,
           channel: channel === "all" ? null : channel,
           limit: 50,
@@ -2138,11 +2163,18 @@ export const App = Html.component({
           cursorId: null,
           append: false,
         }).pipe(Command.map(mapSalesPage))
-      ),
+      );
+    },
 
-    SelectedSalesMonthFilter: ($, { monthKey }) =>
-      $.evolve({ salesMonthFilter: monthKey, salesLoading: true }).run(
+    SelectedSalesMonthFilter: ($, { monthKey }) => {
+      const nextSeq = $.model.salesRequestSeq + 1;
+      return $.evolve({
+        salesMonthFilter: monthKey,
+        salesLoading: true,
+        salesRequestSeq: nextSeq,
+      }).run(
         LoadSalesCommand.make({
+          requestSeq: nextSeq,
           monthKey: monthKey || null,
           channel:
             $.model.salesChannelFilter === "all"
@@ -2153,7 +2185,8 @@ export const App = Html.component({
           cursorId: null,
           append: false,
         }).pipe(Command.map(mapSalesPage))
-      ),
+      );
+    },
 
     RequestedLoadMoreSales: ($) => {
       if ($.model.salesLoading || !$.model.workspace.salesHasMore) {
@@ -2161,8 +2194,13 @@ export const App = Html.component({
       }
       const last = $.model.workspace.sales.at(-1);
       if (!last) return $.model;
-      return $.evolve({ salesLoading: true }).run(
+      const nextSeq = $.model.salesRequestSeq + 1;
+      return $.evolve({
+        salesLoading: true,
+        salesRequestSeq: nextSeq,
+      }).run(
         LoadSalesCommand.make({
+          requestSeq: nextSeq,
           monthKey: $.model.salesMonthFilter || null,
           channel:
             $.model.salesChannelFilter === "all"
@@ -2176,7 +2214,13 @@ export const App = Html.component({
       );
     },
 
-    CompletedLoadSales: ($, { ok, sales, hasMore, append, error }) => {
+    CompletedLoadSales: (
+      $,
+      { ok, requestSeq, sales, hasMore, append, error }
+    ) => {
+      if (requestSeq !== $.model.salesRequestSeq) {
+        return $.model;
+      }
       if (!ok) {
         return $.evolve({
           salesLoading: false,

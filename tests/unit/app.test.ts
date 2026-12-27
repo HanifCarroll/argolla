@@ -1623,13 +1623,111 @@ describe("Warehouse UI and PWA runtime", () => {
             AppMessage.SelectedSalesChannelFilter({ channel: "wholesale" })
           );
           expect(story.model.salesChannelFilter).toBe("wholesale");
+          const expectedSeq = story.model.salesRequestSeq;
           story.resolve(LoadSalesCommand, {
             ok: true,
+            requestSeq: expectedSeq,
+            sales: [
+              {
+                id: "sal-wh-1",
+                designId: "des-stock-1",
+                designName: "Collar Perla Barroca",
+                quantitySold: 1,
+                channel: "wholesale",
+                unitPriceMicros: toCostMicros(16_000),
+                totalRevenueMicros: toCostMicros(16_000),
+                unitCostMicros: toCostMicros(8400),
+                totalCostMicros: toCostMicros(8400),
+                status: "active",
+                notes: "",
+                soldAt: "2026-12-26T14:00:00.000Z",
+                voidedAt: null,
+              },
+            ],
+            hasMore: true,
+            append: false,
+          });
+          expect(story.model.salesLoading).toBeFalsy();
+          expect(story.model.workspace.sales.map((s) => s.id)).toEqual([
+            "sal-wh-1",
+          ]);
+
+          // Stale out-of-order response with older requestSeq is ignored
+          story.send(
+            AppMessage.CompletedLoadSales({
+              ok: true,
+              requestSeq: expectedSeq - 1,
+              sales: [],
+              hasMore: false,
+              append: false,
+              error: Option.none(),
+            })
+          );
+          expect(story.model.workspace.sales.map((s) => s.id)).toEqual([
+            "sal-wh-1",
+          ]);
+          expect(story.model.workspace.salesHasMore).toBeTruthy();
+
+          // Load more appends next page
+          story.send(AppMessage.RequestedLoadMoreSales());
+          story.resolve(LoadSalesCommand, {
+            ok: true,
+            requestSeq: story.model.salesRequestSeq,
+            sales: [
+              {
+                id: "sal-wh-2",
+                designId: "des-stock-1",
+                designName: "Collar Perla Barroca",
+                quantitySold: 2,
+                channel: "wholesale",
+                unitPriceMicros: toCostMicros(16_000),
+                totalRevenueMicros: toCostMicros(32_000),
+                unitCostMicros: toCostMicros(8400),
+                totalCostMicros: toCostMicros(16_800),
+                status: "active",
+                notes: "",
+                soldAt: "2026-12-25T14:00:00.000Z",
+                voidedAt: null,
+              },
+            ],
+            hasMore: false,
+            append: true,
+          });
+          expect(story.model.workspace.sales.map((s) => s.id)).toEqual([
+            "sal-wh-1",
+            "sal-wh-2",
+          ]);
+          expect(story.model.workspace.salesHasMore).toBeFalsy();
+
+          // Stale selected month filter is cleared when reload rollups no longer contain it
+          story.send(
+            AppMessage.SelectedSalesMonthFilter({ monthKey: "2026-10" })
+          );
+          story.resolve(LoadSalesCommand, {
+            ok: true,
+            requestSeq: story.model.salesRequestSeq,
             sales: [],
             hasMore: false,
             append: false,
           });
-          expect(story.model.salesLoading).toBeFalsy();
+          story.send(
+            AppMessage.CompletedLoadWorkspace({
+              ok: true,
+              snapshot: {
+                ...story.model.workspace,
+                salesMonthlyRollups: [],
+              },
+              error: Option.none(),
+            })
+          );
+          expect(story.model.salesMonthFilter).toBe("");
+          story.resolve(LoadSalesCommand, {
+            ok: true,
+            requestSeq: story.model.salesRequestSeq,
+            sales: [],
+            hasMore: false,
+            append: false,
+          });
 
           story.send(
             AppMessage.OpenedFinishedStockAdjustModal({

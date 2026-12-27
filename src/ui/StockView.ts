@@ -536,7 +536,11 @@ const renderSalesHistorySection = (
             .children(
               h.p
                 .class("text-sm font-medium text-foreground")
-                .children("Todavía no registraste ventas en este período."),
+                .children(
+                  model.salesLoading
+                    ? "Cargando ventas..."
+                    : "Todavía no registraste ventas en este período."
+                ),
               h.p
                 .class("text-xs text-muted-foreground")
                 .children(

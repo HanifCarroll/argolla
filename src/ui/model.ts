@@ -220,6 +220,7 @@ export const AppModel = Schema.Struct({
   salesChannelFilter: SalesChannelFilterSchema,
   salesMonthFilter: Schema.String,
   salesLoading: Schema.Boolean,
+  salesRequestSeq: Schema.Finite,
   sellForm: SellFormStateSchema,
   finishedStockAdjustForm: FinishedStockAdjustFormStateSchema,
 });
@@ -409,6 +410,7 @@ export const AppMessage = UiSchema.TaggedEnum({
   RequestedLoadMoreSales: {},
   CompletedLoadSales: {
     ok: Schema.Boolean,
+    requestSeq: Schema.Finite,
     sales: Schema.Array(SaleRecordSchema),
     hasMore: Schema.Boolean,
     append: Schema.Boolean,

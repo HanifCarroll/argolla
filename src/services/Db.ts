@@ -1111,7 +1111,10 @@ const makeD1Service = (
       }
       if (missingIds.length === 0) return activeMaterials;
       const extra = yield* loadMaterialsByIds(missingIds);
-      return [...activeMaterials, ...extra];
+      return [
+        ...activeMaterials,
+        ...extra.filter((m) => m.archivedAt === null),
+      ];
     });
 
   const loadActiveDesigns = withD1Client(getDb, (sql) =>
