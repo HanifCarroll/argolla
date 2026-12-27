@@ -589,8 +589,8 @@ const renderSalesHistorySection = (
       groupedSales.length === 0 &&
         model.salesLoadError === null &&
         !(
-          model.staleRefreshError !== null &&
-          model.staleRefreshError !== undefined &&
+          !model.salesLoading &&
+          hasStaleRefresh(model) &&
           model.salesPageOverride === null &&
           (model.salesChannelFilter !== "all" || model.salesMonthFilter !== "")
         )

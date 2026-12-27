@@ -2503,6 +2503,39 @@ describe("Warehouse UI and PWA runtime", () => {
           expect(story.model.salesLoadError).toBe(
             "Falló la recarga de ventas en segundo plano"
           );
+
+          // Identical error message ("Failed to fetch") on both sales load and dialog save
+          // still keeps the dialog save error intact when workspace refreshes
+          story.send(AppMessage.RequestedRetrySales());
+          story.resolve(LoadSalesCommand, {
+            ok: false,
+            requestSeq: story.model.salesRequestSeq,
+            message: "Failed to fetch",
+          });
+          story.send(
+            AppMessage.CompletedMutation({
+              ok: false,
+              message: "Failed to fetch",
+              resetScope: "finishedStockAdjust",
+            })
+          );
+          story.loaded("workspace", {
+            ...wsWithMore,
+            serverNowIso: "2026-12-26T16:05:00.000Z",
+          });
+          story.resolve(LoadSalesCommand, {
+            ok: true,
+            requestSeq: story.model.salesRequestSeq,
+            sales: [page1Direct],
+            hasMore: false,
+            append: false,
+          });
+          expect(
+            Option.match(story.model.statusBanner, {
+              onNone: () => "",
+              onSome: (b) => b.message,
+            })
+          ).toBe("Failed to fetch");
         }).pipe(
           Effect.provide(
             Layer.mergeAll(

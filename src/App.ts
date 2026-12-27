@@ -464,7 +464,9 @@ const okBanner = (message: string) =>
   Option.some({ tone: "success" as const, message });
 
 const clearSalesErrorBanner = (model: AppModel) =>
-  model.salesLoadError === null
+  model.salesLoadError === null ||
+  model.sellForm.open ||
+  model.finishedStockAdjustForm.open
     ? model.statusBanner
     : model.statusBanner.pipe(
         Option.filter(
