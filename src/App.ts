@@ -877,6 +877,11 @@ export const App = Html.component({
     ChangedRoute: ($, { route }) =>
       $.evolve({
         route,
+        linkedMaterial: route._tag === "Materials" && $.model.linkedMaterial,
+        expandedMaterialActionsId:
+          $.model.linkedMaterial && route._tag !== "Materials"
+            ? Option.none()
+            : $.model.expandedMaterialActionsId,
         batchPlanOpen: route._tag === "Materials" && $.model.batchPlanOpen,
       }),
 

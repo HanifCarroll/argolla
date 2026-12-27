@@ -1086,7 +1086,10 @@ const renderMaterialRow = (
     hasOpenMaterialSubpanel(m, model);
 
   const unitLabel = formatUnitShort(m.unit);
-  const metaLine = formatMaterialMeta(m, model.materialGroupMode);
+  const metaLine = formatMaterialMeta(
+    m,
+    model.linkedMaterial ? "category" : model.materialGroupMode
+  );
   const stockText = formatQtyWithUnit(m.stockQtyMillis, m.unit);
   const priceText = `${formatMoneyMicros(m.currentUnitCostMicros)}/${unitLabel}`;
 

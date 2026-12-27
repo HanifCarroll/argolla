@@ -196,6 +196,108 @@ describe("Warehouse UI and PWA runtime", () => {
     );
   });
 
+  it("opens a supply from a model and returns through its dependent designs", async () => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play.click(
+          HtmlLocator.role("button", { name: /Collar Perla Clásico/u })
+        );
+        yield* play.click(
+          HtmlLocator.role("button", { name: /Perla de río 6 mm/u })
+        );
+        yield* play.expect(Locator.text("Se usa en")).toExist();
+        yield* play.click(
+          HtmlLocator.role("button", { name: /Collar Perla Clásico/u })
+        );
+        yield* play.expect(Locator.text("Editar modelo")).toExist();
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/designs" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            makeTestCommands()
+          )
+        )
+      )
+    );
+  });
+
+  it.each([AppRoute.Designs(), AppRoute.Home(), AppRoute.Stock()])(
+    "returns to the catalog after leaving a linked supply via %s",
+    async (route) => {
+      await Effect.runPromise(
+        Effect.sync(() => {
+          const story = Story.start(App, { route: AppRoute.Designs() }).loaded(
+            "workspace",
+            EMPTY_WORKSPACE
+          );
+          story.send(
+            AppMessage.OpenedSupplies({
+              view: "material",
+              materialId: pearl.id,
+            })
+          );
+          story.resolve(Router.Push, "navigated");
+          expect(story.model.linkedMaterial).toBeTruthy();
+          story.send(AppMessage.ChangedRoute({ route }));
+          story.send(AppMessage.ChangedRoute({ route: AppRoute.Materials() }));
+          expect(story.model.linkedMaterial).toBeFalsy();
+          expect(
+            Option.isNone(story.model.expandedMaterialActionsId)
+          ).toBeTruthy();
+        }).pipe(
+          Effect.provide(Router.memory({ routes: AppRoute, url: "/designs" }))
+        )
+      );
+    }
+  );
+
+  it("limits history to three rows and loads earlier entries on demand", async () => {
+    const recentBuilds = Array.from({ length: 25 }, (_, index) => ({
+      id: String(index),
+      designId: "design",
+      designName: `Modelo ${index}`,
+      quantityBuilt: 1,
+      finishedStockAdded: 1,
+      totalCostMicros: 0,
+      status: "active" as const,
+      notes: "",
+      builtAt: "2026-12-28T01:00:00Z",
+      voidedAt: null,
+      snapshots: [],
+    }));
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play.expect(Locator.text("1 × Modelo 2")).toExist();
+        yield* play.expect(Locator.text("1 × Modelo 3")).toBeAbsent();
+        yield* play.click(HtmlLocator.role("button", { name: "Ver todo" }));
+        yield* play.expect(Locator.text("1 × Modelo 24")).toExist();
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Ver anteriores" })
+        );
+        yield* play.expect(Locator.text("Ver anteriores")).toBeAbsent();
+        yield* play.click(HtmlLocator.role("button", { name: "Ver menos" }));
+        yield* play.expect(Locator.text("1 × Modelo 24")).toBeAbsent();
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            ClaspCommandsLayer.pipe(
+              Layer.provide(ClaspClient.testLayer({ recentBuilds }))
+            )
+          )
+        )
+      )
+    );
+  });
+
   it("drops stale build pages on workspace refresh and ignores delayed pages", async () => {
     await Effect.runPromise(
       Effect.sync(() => {
