@@ -2516,7 +2516,7 @@ export const App = Html.component({
       .children(
         h.header
           .class(
-            "sticky top-0 z-20 border-b border-border bg-surface/95 px-4 py-3 backdrop-blur-sm sm:px-6"
+            "sticky top-0 z-20 hidden border-b border-border bg-surface/95 px-6 py-3 backdrop-blur-sm sm:block"
           )
           .children(
             h.div
@@ -2620,7 +2620,9 @@ export const App = Html.component({
           ),
 
         h.main
-          .class("mx-auto max-w-4xl space-y-6 px-4 py-5 sm:px-6 sm:py-7")
+          .class(
+            "mx-auto max-w-4xl space-y-6 px-4 pt-[calc(1.25rem+env(safe-area-inset-top))] pb-5 sm:px-6 sm:py-7"
+          )
           .children(
             Option.match(model.statusBanner, {
               onNone: () => null,

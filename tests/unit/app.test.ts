@@ -254,6 +254,9 @@ describe("Warehouse UI and PWA runtime", () => {
     );
     for (const item of ssrChecks) {
       expect(item.rendered.html).toContain(item.serverText);
+      expect(item.rendered.html).toContain("hidden border-b border-border");
+      expect(item.rendered.html).toContain("sm:block");
+      expect(item.rendered.html).toContain("env(safe-area-inset-top)");
       expect(item.rendered.adopted.length).toBeGreaterThan(0);
     }
   });
