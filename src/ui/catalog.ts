@@ -79,7 +79,7 @@ export const formatMaterialDrawerLabel = (category: MaterialCategory): string =>
 export const filterMaterials = (
   materials: ReadonlyArray<Material>,
   query: string,
-  mode: MaterialGroupMode
+  lowOnly: boolean
 ): ReadonlyArray<Material> => {
   const normalized = normalizeSearchText(query);
   const tokens =
@@ -88,7 +88,7 @@ export const filterMaterials = (
       : normalized.split(/\s+/u).filter((token) => token.length > 0);
 
   return materials.filter((material) => {
-    if (mode === "low_stock" && !isMaterialLowStock(material)) {
+    if (lowOnly && !isMaterialLowStock(material)) {
       return false;
     }
     if (tokens.length === 0) return true;
@@ -199,20 +199,6 @@ const groupMaterialsBySupplier = (
   return groups;
 };
 
-const groupMaterialsForLowStock = (
-  materials: ReadonlyArray<Material>
-): ReadonlyArray<MaterialGroup> =>
-  materials.length === 0
-    ? []
-    : [
-        {
-          key: "low_stock",
-          label: "Stock bajo",
-          items: materials,
-          lowStockCount: materials.length,
-        },
-      ];
-
 const MATERIAL_GROUPERS: Readonly<
   Record<
     MaterialGroupMode,
@@ -225,7 +211,6 @@ const MATERIAL_GROUPERS: Readonly<
   category: (materials) => groupMaterialsByCategory(materials),
   supplier: (materials, suppliers) =>
     groupMaterialsBySupplier(materials, suppliers),
-  low_stock: (materials) => groupMaterialsForLowStock(materials),
 };
 
 export const groupMaterials = (
@@ -243,13 +228,14 @@ export const materialGroupStateKey = (
 export const isMaterialGroupExpanded = (params: {
   readonly mode: MaterialGroupMode;
   readonly groupKey: string;
+  readonly lowOnly?: boolean;
   readonly index: number;
   readonly searchQuery: string;
   readonly openOverrides: Readonly<Record<string, boolean>>;
   readonly expandedMaterialId: Option.Option<string>;
   readonly items: ReadonlyArray<Material>;
 }): boolean => {
-  if (params.mode === "low_stock" || params.searchQuery.trim().length > 0) {
+  if (params.searchQuery.trim().length > 0) {
     return true;
   }
   if (Option.isSome(params.expandedMaterialId)) {
@@ -263,7 +249,7 @@ export const isMaterialGroupExpanded = (params: {
   if (override !== undefined) {
     return override;
   }
-  return params.index < 2;
+  return params.lowOnly === true || params.index < 2;
 };
 
 const DESIGN_SHELF_LABELS: Readonly<Record<string, string>> = {

@@ -33,6 +33,7 @@ import {
   EMPTY_WORKSPACE,
   LoadMaterialHistoryCommand,
   LoadExpensesCommand,
+  OlderBuildsCommand,
   LoadSalesCommand,
   RefreshWorkspaceCommand,
   WorkspaceQuery,
@@ -823,6 +824,12 @@ export const App = Html.component({
       optimisticDesign: null,
       statusBanner: Option.none(),
       buildQuantities: {},
+      showMissing: false,
+      showHistory: false,
+      olderBuilds: [],
+      historyEnd: false,
+      linkedMaterial: false,
+      lowOnly: false,
       batchPlanOpen: false,
       batchTargets: {},
       batchPlanResult: null,
@@ -867,7 +874,11 @@ export const App = Html.component({
   },
 
   update: {
-    ChangedRoute: ($, { route }) => $.evolve({ route }),
+    ChangedRoute: ($, { route }) =>
+      $.evolve({
+        route,
+        batchPlanOpen: route._tag === "Materials" && $.model.batchPlanOpen,
+      }),
 
     ToggledTheme: ($, { darkMode }) => $.evolve({ darkMode }),
 
@@ -1055,11 +1066,63 @@ export const App = Html.component({
             )
           ),
 
+    SelectedForecasts: ($, { missing }) => $.evolve({ showMissing: missing }),
+    RequestedOlderBuilds: ($, { builtAt, id }) =>
+      $.model.busy
+        ? $.model
+        : $.evolve({ busy: true }).run(
+            OlderBuildsCommand.make({ builtAt, id }).pipe(
+              Command.map((rows) => AppMessage.ReceivedOlderBuilds({ rows }))
+            )
+          ),
+    ReceivedOlderBuilds: ($, { rows }) =>
+      rows === null
+        ? $.evolve({
+            busy: false,
+            statusBanner: failBanner("No pudimos cargar el historial."),
+          })
+        : $.evolve({
+            busy: false,
+            olderBuilds: [...$.model.olderBuilds, ...rows],
+            historyEnd: rows.length < 30,
+          }),
+    ToggledBuildHistory: ($) => $.evolve({ showHistory: !$.model.showHistory }),
+    SetLowOnly: ($, { low }) =>
+      $.evolve({ lowOnly: low, materialGroupOpen: {} }),
+    OpenedSupplies: ($, { view, materialId }) => {
+      const route = AppRoute.Materials();
+      return $.evolve({
+        linkedMaterial: view === "material",
+        batchPlanOpen: view === "planner",
+        lowOnly: view === "low",
+        materialSearch: "",
+        materialGroupOpen: {},
+        expandedMaterialActionsId: Option.fromNullishOr(materialId),
+      }).run(
+        Router.push(AppRoute, route).pipe(
+          Command.map(() => AppMessage.ChangedRoute({ route }))
+        )
+      );
+    },
+    LinkedDesign: ($, { designId }) => {
+      const route = AppRoute.Designs();
+      return $.evolve({
+        designBrowseState: DesignBrowseState.Detail({
+          designId,
+          returnToCategory: Option.none(),
+        }),
+      }).run(
+        Router.push(AppRoute, route).pipe(
+          Command.map(() => AppMessage.ChangedRoute({ route }))
+        )
+      );
+    },
     ToggledBatchPlanner: ($) =>
       $.evolve({ batchPlanOpen: !$.model.batchPlanOpen }),
 
     UpdatedBatchTarget: ($, { designId, value }) =>
       $.evolve({
+        batchPlanResult: null,
         batchTargets: { ...$.model.batchTargets, [designId]: value },
       }),
 
@@ -1116,6 +1179,7 @@ export const App = Html.component({
         $.model.expandedMaterialActionsId.value === materialId;
       if (isClosing) {
         return $.evolve({
+          linkedMaterial: false,
           expandedMaterialActionsId: Option.none(),
           confirmDeleteMaterialId:
             $.model.confirmDeleteMaterialId === materialId
@@ -1379,6 +1443,7 @@ export const App = Html.component({
       $.evolve({
         busy: true,
         confirmDeleteMaterialId: null,
+        linkedMaterial: false,
         expandedMaterialActionsId: Option.none(),
         statusBanner: Option.none(),
       }).run(
@@ -3574,6 +3639,9 @@ export const App = Html.component({
       }
       if (scope === "commission") {
         return $.evolve({
+          batchPlanResult: null,
+          olderBuilds: [],
+          historyEnd: false,
           busy: false,
           commissionForm: EMPTY_COMMISSION_FORM,
           statusBanner,
@@ -3588,6 +3656,9 @@ export const App = Html.component({
       }
       return $.evolve({
         busy: false,
+        olderBuilds: [],
+        historyEnd: false,
+        batchPlanResult: null,
         materialForm: EMPTY_MATERIAL_FORM,
         materialEditForm: EMPTY_MATERIAL_EDIT_FORM,
         confirmDeleteMaterialId: null,

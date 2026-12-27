@@ -516,7 +516,8 @@ export interface DbService {
     targets: ReadonlyArray<BatchTarget>
   ) => Effect.Effect<BatchPlanResult, DbError>;
   readonly listBuilds: (
-    limit?: number
+    limit?: number,
+    cursor?: Pick<BuildRecord, "builtAt" | "id">
   ) => Effect.Effect<ReadonlyArray<BuildRecord>, DbError>;
   readonly logBuild: (
     input: LogBuildInput
@@ -1850,15 +1851,21 @@ const makeD1Service = (
       return normalized;
     });
 
-  const listBuildsEffect = (limit = 30) =>
+  const listBuildsEffect = (
+    limit = 30,
+    cursor?: Pick<BuildRecord, "builtAt" | "id">
+  ) =>
     withD1Client(getDb, (sql) =>
       Effect.gen(function* () {
         const safeLimit = Math.max(1, Math.min(limit, 100));
+        const before = cursor
+          ? sql`WHERE (built_at,id)<(${cursor.builtAt},${cursor.id})`
+          : sql``;
         const [buildRows, snapshotRows] = yield* sql.batch([
           sql<BuildRow>`
             SELECT id, design_id, design_name, quantity_built, finished_stock_added, total_cost_micros,
                    status, notes, built_at, voided_at
-            FROM builds
+            FROM builds ${before}
             ORDER BY built_at DESC, id DESC
             LIMIT ${safeLimit}
           `,
@@ -1868,7 +1875,7 @@ const makeD1Service = (
             FROM build_material_snapshots bms
             INNER JOIN (
               SELECT id, built_at
-              FROM builds
+              FROM builds ${before}
               ORDER BY built_at DESC, id DESC
               LIMIT ${safeLimit}
             ) b ON b.id = bms.build_id

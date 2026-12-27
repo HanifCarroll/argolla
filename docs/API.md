@@ -44,7 +44,7 @@ Quantities on the wire use integer `qtyMillis` (`1000 = 1.000` unit) and costs u
 - `GET /api/forecast` → `200 { forecasts, lowStockMaterials, recentBuilds }`
 - `POST /api/forecast/plan` → `200 BatchPlanResult`
   - Payload: `{ targets: Array<{ designId, desiredQty }> }`
-- `GET /api/builds` → `200 { builds }`
+- `GET /api/builds` → `200 { builds }` (30 latest by default. Pass both `cursorBuiltAt` and `cursorId` for the next older page, ordered by descending timestamp and ID.)
 - `POST /api/builds` → `201 BuildRecord` (deducts materials and increments `designs.finished_stock_qty`, or `409 InsufficientStockError` with `{ shortages }`)
   - Payload: `{ designId, quantityBuilt, notes? }`
 - `POST /api/builds/:id/void` → `200 BuildRecord` (restores materials and decrements `designs.finished_stock_qty` by `finished_stock_added`, or `409 BuildAlreadyVoidedError` / `409 InsufficientFinishedStockError`)

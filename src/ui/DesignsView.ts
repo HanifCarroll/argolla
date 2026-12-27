@@ -24,6 +24,7 @@ import {
   groupDesignsByCategory,
   type DesignShelf,
 } from "./catalog.ts";
+import { renderForecastPriceCell } from "./DashboardView.ts";
 import { ds, renderSearchField } from "./designSystem.ts";
 import {
   makeChevronDownIcon,
@@ -806,6 +807,9 @@ const renderDesignCard = (
     model.designForm.open &&
     model.designForm.anchorDesignId === entry.design.id;
 
+  const forecast = model.workspace.forecasts.find(
+    (row) => row.designId === entry.design.id
+  );
   const catLabel = formatDesignCategoryLabel(entry.design.category);
   const canAddCardPhotos = entry.photos.length < MAX_DESIGN_PHOTOS;
   const editTypeOptions = buildTypeOptions(model.workspace.customDesignTypes);
@@ -849,32 +853,19 @@ const renderDesignCard = (
               .class("text-sm font-semibold")
               .children(formatMoneyMicros(entry.unitCostMicros))
           ),
-          h.div.children(
-            h.span
-              .class("block text-muted-foreground")
-              .children("Venta a local"),
-            h.span
-              .class("text-sm font-semibold")
-              .children(
-                entry.design.wholesalePriceMicros === null
-                  ? "—"
-                  : formatMoneyMicros(entry.design.wholesalePriceMicros)
-              )
+          renderForecastPriceCell(
+            h,
+            "Venta a local",
+            entry.design.wholesalePriceMicros,
+            forecast?.wholesaleMarginPct ?? null
           ),
-          h.div.children(
-            h.span
-              .class("block text-muted-foreground")
-              .children("Venta directa"),
-            h.span
-              .class("text-sm font-semibold")
-              .children(
-                entry.design.retailPriceMicros === null
-                  ? "—"
-                  : formatMoneyMicros(entry.design.retailPriceMicros)
-              )
+          renderForecastPriceCell(
+            h,
+            "Venta directa",
+            entry.design.retailPriceMicros,
+            forecast?.grossMarginPct ?? null
           )
         ),
-
       (() => {
         const soldTotals = toDesignSalesMap(
           model.workspace.salesDesignTotals
@@ -995,11 +986,33 @@ const renderDesignCard = (
                 return h.li
                   .class("flex items-center justify-between gap-2 tabular-nums")
                   .children(
-                    h.span.children(
-                      mat
-                        ? `${formatQtyWithUnit(line.qtyPerUnitMillis, mat.unit)} · ${mat.name}`
-                        : `Insumo borrado (${line.materialId})`
-                    ),
+                    mat
+                      ? Button(h, {
+                          props: { disabled: model.busy },
+                          onPress: AppMessage.OpenedSupplies({
+                            view: "material",
+                            materialId: mat.id,
+                          }),
+                        })
+                          .class(`${ds.btn.link} min-h-11 flex-wrap text-left`)
+                          .children(
+                            `${formatQtyWithUnit(
+                              line.qtyPerUnitMillis,
+                              mat.unit
+                            )} · ${mat.name} ›`,
+                            mat.stockQtyMillis < line.qtyPerUnitMillis
+                              ? h.span
+                                  .class(ds.badge.low)
+                                  .children(
+                                    `Falta ${formatQtyWithUnit(
+                                      line.qtyPerUnitMillis -
+                                        mat.stockQtyMillis,
+                                      mat.unit
+                                    )}`
+                                  )
+                              : null
+                          )
+                      : h.span.children("Insumo borrado"),
                     h.span
                       .class("font-medium text-muted-foreground")
                       .children(formatMoneyMicros(lineCost))
@@ -1302,6 +1315,8 @@ const renderDesignBuildBadge = (
   if (entry.recipe.length === 0) {
     return h.span.class("truncate").children("Sin materiales");
   }
+  if (entry.canBuild === 0)
+    return h.span.class(ds.badge.low).children("Sin insumos");
   if (entry.canBuild <= 1) {
     return h.span.class(ds.badge.low).children(`Armás ${entry.canBuild}`);
   }
@@ -1497,6 +1512,20 @@ export function renderDesignsView(h: Html.H<AppMessage>, model: ViewModel) {
           onUpdate: (value) => AppMessage.UpdatedDesignSearch({ value }),
         }),
 
+        shelves.length > 1
+          ? h.div.class("flex gap-2 overflow-x-auto").children(
+              ...shelves.map((shelf) =>
+                Button(h, {
+                  props: { disabled: false },
+                  onPress: AppMessage.OpenedDesignCategory({
+                    category: shelf.category,
+                  }),
+                })
+                  .class(`${ds.btn.soft} shrink-0`)
+                  .children(shelf.label)
+              )
+            )
+          : null,
         renderShelvesBody(h, model, shelves, isTopNewFormOpen)
       );
   };

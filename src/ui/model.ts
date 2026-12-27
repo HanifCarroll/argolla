@@ -2,6 +2,7 @@ import { UiSchema } from "@effect/ui";
 import { Option, Schema } from "effect";
 
 import {
+  BuildRecordSchema,
   BatchPlanResultSchema,
   DesignCategorySchema,
   DesignWithRecipeSchema,
@@ -29,7 +30,6 @@ import {
 export const MaterialGroupModeSchema = Schema.Literals([
   "category",
   "supplier",
-  "low_stock",
 ]);
 export type MaterialGroupMode = typeof MaterialGroupModeSchema.Type;
 
@@ -251,6 +251,12 @@ export const AppModel = Schema.Struct({
   ),
 
   buildQuantities: Schema.Record(Schema.String, Schema.String),
+  showMissing: Schema.Boolean,
+  showHistory: Schema.Boolean,
+  olderBuilds: Schema.Array(BuildRecordSchema),
+  historyEnd: Schema.Boolean,
+  linkedMaterial: Schema.Boolean,
+  lowOnly: Schema.Boolean,
   batchPlanOpen: Schema.Boolean,
   batchTargets: Schema.Record(Schema.String, Schema.String),
   batchPlanResult: Schema.NullOr(BatchPlanResultSchema),
@@ -315,6 +321,16 @@ export const AppMessage = UiSchema.TaggedEnum({
   SteppedBuildQty: { designId: Schema.String, delta: Schema.Finite },
   RequestedLogBuild: { designId: Schema.String, quantityBuilt: Schema.Finite },
   RequestedVoidBuild: { buildId: Schema.String },
+  SelectedForecasts: { missing: Schema.Boolean },
+  ToggledBuildHistory: {},
+  RequestedOlderBuilds: { builtAt: Schema.String, id: Schema.String },
+  ReceivedOlderBuilds: { rows: Schema.NullOr(Schema.Array(BuildRecordSchema)) },
+  SetLowOnly: { low: Schema.Boolean },
+  OpenedSupplies: {
+    view: Schema.Literals(["planner", "low", "material"]),
+    materialId: Schema.optional(Schema.String),
+  },
+  LinkedDesign: { designId: Schema.String },
   ToggledBatchPlanner: {},
   UpdatedBatchTarget: { designId: Schema.String, value: Schema.String },
   RequestedComputeBatchPlan: {},

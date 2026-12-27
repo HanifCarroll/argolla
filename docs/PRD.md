@@ -102,3 +102,6 @@ See [GLOSSARY.md](./GLOSSARY.md): **Material**, **Design**, **Recipe**, **Build*
 
 - Public storefront / checkout / customer orders.
 - Accounting tax exports or multi-currency live FX feeds (single shop currency, default `USD`, stored per Material).
+
+### Mobile navigation
+Hacer opens with buildable Designs, falls back to shortages when none are available, and shows three recent Builds with access to all older Builds in pages. A row logs one Build directly or opens details for quantity, costs, margins, and required Materials. Insumos owns the shared batch planner. Low stock filters either category or supplier groups. Material details prioritize purchases and link to dependent Designs. Modelos keeps photo shelves and category grids, with links from each Recipe to the corresponding Material and explicit shortages. Older Builds load on demand. The initial workspace and mutation contracts stay unchanged.
