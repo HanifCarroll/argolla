@@ -51,6 +51,7 @@ export const WorkspaceSnapshotSchema = Schema.Struct({
   lowStockMaterials: Schema.Array(MaterialSchema),
   recentBuilds: Schema.Array(BuildRecordSchema),
   sales: Schema.Array(SaleRecordSchema),
+  salesHasMore: Schema.Boolean,
   salesMonthlyRollups: Schema.Array(SalesMonthlyRollupSchema),
   salesDesignTotals: Schema.Array(DesignSalesTotalSchema),
 });
@@ -263,6 +264,28 @@ export interface SaveRecipePayload {
   }>;
 }
 
+export const SalesPageCommandResultSchema = Schema.Union([
+  Schema.Struct({
+    ok: Schema.Literal(true),
+    sales: Schema.Array(SaleRecordSchema),
+    hasMore: Schema.Boolean,
+    append: Schema.Boolean,
+  }),
+  Schema.Struct({
+    ok: Schema.Literal(false),
+    message: Schema.String,
+  }),
+]);
+export type SalesPageCommandResult = typeof SalesPageCommandResultSchema.Type;
+
+export interface ListSalesPayload {
+  readonly monthKey: string | null;
+  readonly channel: SaleChannel | null;
+  readonly limit: number;
+  readonly cursorSoldAt: string | null;
+  readonly cursorId: string | null;
+}
+
 export interface RecordSalePayload {
   readonly designId: string;
   readonly quantitySold: number;
@@ -359,6 +382,13 @@ export interface ClaspClientService {
   readonly preparePhotoFiles: (
     files: ReadonlyArray<File>
   ) => Effect.Effect<PreparedPhotoBatchResult, ClaspActionError>;
+  readonly listSales: (payload: ListSalesPayload) => Effect.Effect<
+    {
+      readonly sales: ReadonlyArray<SaleRecord>;
+      readonly hasMore: boolean;
+    },
+    ClaspActionError
+  >;
   readonly recordSale: (
     payload: RecordSalePayload
   ) => Effect.Effect<SaleRecord, ClaspActionError>;
@@ -490,6 +520,7 @@ export const EMPTY_WORKSPACE: WorkspaceSnapshot = {
   lowStockMaterials: [],
   recentBuilds: [],
   sales: [],
+  salesHasMore: false,
   salesMonthlyRollups: [],
   salesDesignTotals: [],
 };
@@ -830,6 +861,27 @@ export class ClaspClient extends Context.Service<
             return { photos, failedCount };
           })
         ),
+
+      listSales: (payload) =>
+        Effect.tryPromise({
+          try: async () => {
+            const params = new URLSearchParams();
+            params.set("limit", String(payload.limit));
+            if (payload.monthKey) params.set("month", payload.monthKey);
+            if (payload.channel) params.set("channel", payload.channel);
+            if (payload.cursorSoldAt)
+              params.set("cursorSoldAt", payload.cursorSoldAt);
+            if (payload.cursorId) params.set("cursorId", payload.cursorId);
+            return await fetchJson<{
+              readonly sales: ReadonlyArray<SaleRecord>;
+              readonly hasMore: boolean;
+            }>(`/api/sales?${params.toString()}`);
+          },
+          catch: (cause) =>
+            new ClaspActionError({
+              message: cause instanceof Error ? cause.message : String(cause),
+            }),
+        }),
 
       recordSale: (payload) =>
         Effect.tryPromise({
@@ -1216,6 +1268,7 @@ export class ClaspClient extends Context.Service<
           })),
           failedCount: 0,
         }),
+      listSales: () => Effect.succeed({ sales: [], hasMore: false }),
       recordSale: (payload) =>
         Effect.succeed({
           id: "sal-test-1",
@@ -1797,6 +1850,46 @@ export class AddDesignTypeCommand extends Command.Service<AddDesignTypeCommand>(
   );
 }
 
+export class LoadSalesCommand extends Command.Service<LoadSalesCommand>()(
+  "argolla/LoadSales",
+  {
+    args: {
+      monthKey: Schema.NullOr(Schema.String),
+      channel: Schema.NullOr(SaleChannelSchema),
+      limit: Schema.Finite,
+      cursorSoldAt: Schema.NullOr(Schema.String),
+      cursorId: Schema.NullOr(Schema.String),
+      append: Schema.Boolean,
+    },
+    success: SalesPageCommandResultSchema,
+  }
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const client = yield* ClaspClient;
+      return (payload) =>
+        Effect.match(
+          client.listSales({
+            monthKey: payload.monthKey,
+            channel: payload.channel,
+            limit: payload.limit,
+            cursorSoldAt: payload.cursorSoldAt,
+            cursorId: payload.cursorId,
+          }),
+          {
+            onSuccess: (res) => ({
+              ok: true as const,
+              sales: [...res.sales],
+              hasMore: res.hasMore,
+              append: payload.append,
+            }),
+            onFailure: (err) => ({ ok: false as const, message: err.message }),
+          }
+        );
+    })
+  );
+}
+
 export class RecordSaleCommand extends Command.Service<RecordSaleCommand>()(
   "argolla/RecordSale",
   {
@@ -1914,6 +2007,7 @@ export const ClaspCommandsLayer = Layer.mergeAll(
   VoidBuildCommand.layer,
   PreparePhotoFileCommand.layer,
   PreparePhotoFilesCommand.layer,
+  LoadSalesCommand.layer,
   RecordSaleCommand.layer,
   VoidSaleCommand.layer,
   AdjustFinishedStockCommand.layer,

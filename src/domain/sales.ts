@@ -83,6 +83,13 @@ export const formatSaleDateGroupLabel = (
       ? (SPANISH_MONTHS_SHORT[monthIdx] ?? "")
       : "";
   if (dayNum > 0 && shortMonth) {
+    const saleYear = parts[0] ?? "";
+    const nowYear = Number.isFinite(nowMs)
+      ? new Date(nowMs + ARGENTINA_OFFSET_MS).toISOString().slice(0, 4)
+      : "";
+    if (nowYear && saleYear && saleYear !== nowYear) {
+      return `${dayNum} ${shortMonth} ${saleYear}`;
+    }
     return `${dayNum} ${shortMonth}`;
   }
   return dayKey;

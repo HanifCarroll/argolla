@@ -264,6 +264,19 @@ export interface AdjustFinishedStockResult {
   readonly adjustment: FinishedStockAdjustment;
 }
 
+export interface ListSalesOptions {
+  readonly limit?: number | undefined;
+  readonly monthKey?: string | undefined;
+  readonly channel?: SaleChannel | undefined;
+  readonly cursorSoldAt?: string | undefined;
+  readonly cursorId?: string | undefined;
+}
+
+export interface ListSalesResult {
+  readonly sales: ReadonlyArray<SaleRecord>;
+  readonly hasMore: boolean;
+}
+
 export interface SalesAggregatesResult {
   readonly monthlyRollups: ReadonlyArray<SalesMonthlyRollup>;
   readonly designTotals: ReadonlyArray<DesignSalesTotal>;
@@ -419,8 +432,8 @@ export interface DbService {
   >;
 
   readonly listSales: (
-    limit?: number
-  ) => Effect.Effect<ReadonlyArray<SaleRecord>, DbError>;
+    options?: ListSalesOptions
+  ) => Effect.Effect<ListSalesResult, DbError>;
   readonly getSalesAggregates: Effect.Effect<SalesAggregatesResult, DbError>;
   readonly recordSale: (
     input: RecordSaleInput
@@ -1082,6 +1095,24 @@ const makeD1Service = (
       })
     );
   };
+
+  const loadMaterialsForRecipes = (
+    activeMaterials: ReadonlyArray<Material>,
+    recipeLines: ReadonlyArray<RecipeLine>
+  ) =>
+    Effect.gen(function* () {
+      const seen = new Set(activeMaterials.map((m) => m.id));
+      const missingIds: Array<string> = [];
+      for (const line of recipeLines) {
+        if (!seen.has(line.materialId)) {
+          seen.add(line.materialId);
+          missingIds.push(line.materialId);
+        }
+      }
+      if (missingIds.length === 0) return activeMaterials;
+      const extra = yield* loadMaterialsByIds(missingIds);
+      return [...activeMaterials, ...extra];
+    });
 
   const loadActiveDesigns = withD1Client(getDb, (sql) =>
     Effect.gen(function* () {
@@ -2090,13 +2121,16 @@ const makeD1Service = (
       }),
 
     listDesigns: Effect.gen(function* () {
-      const [materials, designs, recipeLines, designPhotos] = yield* Effect.all(
-        [
+      const [activeMaterials, designs, recipeLines, designPhotos] =
+        yield* Effect.all([
           loadActiveMaterials,
           loadActiveDesigns,
           loadAllRecipeLines,
           loadAllDesignPhotos,
-        ]
+        ]);
+      const materials = yield* loadMaterialsForRecipes(
+        activeMaterials,
+        recipeLines
       );
       const { designsWithRecipes } = buildDesignForecastsAndLists(
         materials,
@@ -2479,21 +2513,30 @@ const makeD1Service = (
       }),
 
     getForecastSnapshot: Effect.gen(function* () {
-      const [materials, designs, recipeLines, designPhotos, recentBuilds] =
-        yield* Effect.all([
-          loadActiveMaterials,
-          loadActiveDesigns,
-          loadAllRecipeLines,
-          loadAllDesignPhotos,
-          listBuildsEffect(25),
-        ]);
+      const [
+        activeMaterials,
+        designs,
+        recipeLines,
+        designPhotos,
+        recentBuilds,
+      ] = yield* Effect.all([
+        loadActiveMaterials,
+        loadActiveDesigns,
+        loadAllRecipeLines,
+        loadAllDesignPhotos,
+        listBuildsEffect(25),
+      ]);
+      const materials = yield* loadMaterialsForRecipes(
+        activeMaterials,
+        recipeLines
+      );
       const { forecasts } = buildDesignForecastsAndLists(
         materials,
         designs,
         recipeLines,
         designPhotos
       );
-      const lowStockMaterials = materials.filter(
+      const lowStockMaterials = activeMaterials.filter(
         (m) => m.stockQtyMillis <= m.lowStockThresholdMillis
       );
 
@@ -2502,13 +2545,17 @@ const makeD1Service = (
 
     computeBatchPlan: (targets) =>
       Effect.gen(function* () {
-        const [materials, designs, recipeLines, designPhotos] =
+        const [activeMaterials, designs, recipeLines, designPhotos] =
           yield* Effect.all([
             loadActiveMaterials,
             loadActiveDesigns,
             loadAllRecipeLines,
             loadAllDesignPhotos,
           ]);
+        const materials = yield* loadMaterialsForRecipes(
+          activeMaterials,
+          recipeLines
+        );
         const { materialsById, recipesByDesign } = buildDesignForecastsAndLists(
           materials,
           designs,
@@ -2732,7 +2779,7 @@ const makeD1Service = (
         if (build.finishedStockAdded > 0) {
           const designWrap = yield* getDesignWithRecipeEffect(
             build.designId
-          ).pipe(Effect.orElseSucceed(() => null));
+          ).pipe(Effect.catchTag("NotFoundError", () => Effect.succeed(null)));
           const availableQty = designWrap
             ? designWrap.design.finishedStockQty
             : 0;
@@ -2764,16 +2811,6 @@ const makeD1Service = (
               WHERE id = ${buildId} AND status = ${"active"}
             `,
           ];
-          if (build.finishedStockAdded > 0) {
-            stmts.push(
-              sql`
-                UPDATE designs
-                SET finished_stock_qty = finished_stock_qty - ${build.finishedStockAdded},
-                    updated_at = ${voidedAt}
-                WHERE id = ${build.designId}
-              `
-            );
-          }
           for (const { snap, movId } of movPairs) {
             stmts.push(
               sql`
@@ -2794,6 +2831,16 @@ const makeD1Service = (
               `
             );
           }
+          if (build.finishedStockAdded > 0) {
+            stmts.push(
+              sql`
+                UPDATE designs
+                SET finished_stock_qty = finished_stock_qty - ${build.finishedStockAdded},
+                    updated_at = ${voidedAt}
+                WHERE id = ${build.designId}
+              `
+            );
+          }
           return sql.batch(stmts);
         }).pipe(
           Effect.catchTag(
@@ -2802,9 +2849,7 @@ const makeD1Service = (
               err
             ): Effect.Effect<
               never,
-              | BuildAlreadyVoidedError
-              | InsufficientFinishedStockError
-              | DbQueryError
+              BuildAlreadyVoidedError | InsufficientFinishedStockError | DbError
             > => {
               if (
                 err.message.includes("UniqueViolation") ||
@@ -2821,7 +2866,9 @@ const makeD1Service = (
                 return Effect.gen(function* () {
                   const fresh = yield* getDesignWithRecipeEffect(
                     build.designId
-                  ).pipe(Effect.orElseSucceed(() => null));
+                  ).pipe(
+                    Effect.catchTag("NotFoundError", () => Effect.succeed(null))
+                  );
                   const availableQty = fresh
                     ? fresh.design.finishedStockQty
                     : 0;
@@ -2845,19 +2892,50 @@ const makeD1Service = (
         return updatedOpt.value;
       }),
 
-    listSales: (limit = 200) => {
-      const capped = Math.max(1, Math.min(500, Math.floor(limit)));
+    listSales: (options = {}) => {
+      const capped = Math.max(
+        1,
+        Math.min(200, Math.floor(options.limit ?? 50))
+      );
+      const fetchLimit = capped + 1;
+      const monthKey = options.monthKey?.trim() ?? "";
+      const channel = options.channel ?? null;
+      const cursorSoldAt = options.cursorSoldAt?.trim() ?? "";
+      const cursorId = options.cursorId?.trim() ?? "";
+      const hasCursor = cursorSoldAt.length > 0 && cursorId.length > 0;
+
       return withD1Client(getDb, (sql) =>
         Effect.gen(function* () {
+          const conditions = [sql`1 = 1`];
+          if (monthKey.length === 7) {
+            conditions.push(
+              sql`substr(datetime(sold_at, '-3 hours'), 1, 7) = ${monthKey}`
+            );
+          }
+          if (channel !== null) {
+            conditions.push(sql`channel = ${channel}`);
+          }
+          if (hasCursor) {
+            conditions.push(
+              sql`(sold_at < ${cursorSoldAt} OR (sold_at = ${cursorSoldAt} AND id < ${cursorId}))`
+            );
+          }
+
           const rows = yield* sql<SaleRow>`
             SELECT id, design_id, design_name, quantity_sold, channel,
                    unit_price_micros, total_revenue_micros, unit_cost_micros, total_cost_micros,
                    status, notes, sold_at, voided_at
             FROM design_sales
+            WHERE ${sql.and(conditions)}
             ORDER BY sold_at DESC, id DESC
-            LIMIT ${capped}
+            LIMIT ${fetchLimit}
           `;
-          return rows.map(mapSaleRow);
+          const hasMore = rows.length > capped;
+          const sliced = hasMore ? rows.slice(0, capped) : rows;
+          return {
+            sales: sliced.map(mapSaleRow),
+            hasMore,
+          };
         })
       );
     },
@@ -2878,17 +2956,16 @@ const makeD1Service = (
               WHERE status = ${"active"}
               GROUP BY month_key, channel
               ORDER BY month_key DESC, channel ASC
-              LIMIT 500
             `,
             sql<DesignSalesTotalRow>`
-              SELECT design_id,
-                     COALESCE(SUM(quantity_sold), 0) AS sold_qty,
-                     COALESCE(SUM(total_revenue_micros), 0) AS sold_revenue_micros,
-                     COALESCE(SUM(total_cost_micros), 0) AS sold_cost_micros
-              FROM design_sales
-              WHERE status = ${"active"}
-              GROUP BY design_id
-              LIMIT 1000
+              SELECT s.design_id,
+                     COALESCE(SUM(s.quantity_sold), 0) AS sold_qty,
+                     COALESCE(SUM(s.total_revenue_micros), 0) AS sold_revenue_micros,
+                     COALESCE(SUM(s.total_cost_micros), 0) AS sold_cost_micros
+              FROM design_sales s
+              INNER JOIN designs d ON d.id = s.design_id AND d.archived_at IS NULL
+              WHERE s.status = ${"active"}
+              GROUP BY s.design_id
             `,
           ]);
 
@@ -2992,7 +3069,7 @@ const makeD1Service = (
               err
             ): Effect.Effect<
               never,
-              InsufficientFinishedStockError | NotFoundError | DbQueryError
+              InsufficientFinishedStockError | NotFoundError | DbError
             > => {
               if (err.message.includes("NOT NULL constraint")) {
                 return Effect.fail(
@@ -3011,7 +3088,9 @@ const makeD1Service = (
               return Effect.gen(function* () {
                 const fresh = yield* getDesignWithRecipeEffect(
                   designWrap.design.id
-                ).pipe(Effect.orElseSucceed(() => null));
+                ).pipe(
+                  Effect.catchTag("NotFoundError", () => Effect.succeed(null))
+                );
                 const availableQty = fresh ? fresh.design.finishedStockQty : 0;
                 return yield* new InsufficientFinishedStockError({
                   message: `No hay suficiente stock terminado de «${designWrap.design.name}» (tenés ${availableQty} en stock)`,
@@ -3181,7 +3260,7 @@ const makeD1Service = (
               err
             ): Effect.Effect<
               never,
-              InsufficientFinishedStockError | NotFoundError | DbQueryError
+              InsufficientFinishedStockError | NotFoundError | DbError
             > => {
               if (err.message.includes("NOT NULL constraint")) {
                 return Effect.fail(
@@ -3196,7 +3275,7 @@ const makeD1Service = (
               }
               return Effect.gen(function* () {
                 const fresh = yield* getDesignWithRecipeEffect(designId).pipe(
-                  Effect.orElseSucceed(() => null)
+                  Effect.catchTag("NotFoundError", () => Effect.succeed(null))
                 );
                 const availableQty = fresh ? fresh.design.finishedStockQty : 0;
                 return yield* new InsufficientFinishedStockError({

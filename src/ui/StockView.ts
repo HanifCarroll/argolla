@@ -9,6 +9,7 @@ import {
   formatArgentinePercent,
   formatSaleDateGroupLabel,
   listAvailableSaleMonthsFromRollups,
+  toArgentinaDayKey,
   toDesignSalesMap,
 } from "../domain/sales.ts";
 import {
@@ -462,16 +463,18 @@ const groupSalesByDate = (
   serverNowIso: string
 ) => {
   const grouped: Array<{
+    readonly dayKey: string;
     readonly label: string;
     readonly items: Array<SaleRecord>;
   }> = [];
   for (const sale of sales) {
+    const dayKey = toArgentinaDayKey(sale.soldAt);
     const label = formatSaleDateGroupLabel(sale.soldAt, serverNowIso);
     const last = grouped.at(-1);
-    if (last && last.label === label) {
+    if (last && last.dayKey === dayKey) {
       last.items.push(sale);
     } else {
-      grouped.push({ label, items: [sale] });
+      grouped.push({ dayKey, label, items: [sale] });
     }
   }
   return grouped;
@@ -543,7 +546,7 @@ const renderSalesHistorySection = (
         : h.div.class("space-y-4").children(
             ...groupedSales.map((group) =>
               h.div
-                .key(`sales-group-${group.label}`)
+                .key(`sales-group-${group.dayKey}`)
                 .class("space-y-2")
                 .children(
                   h.h3
@@ -564,7 +567,19 @@ const renderSalesHistorySection = (
                       )
                     )
                 )
-            )
+            ),
+            model.workspace.salesHasMore
+              ? Button(h, {
+                  props: { disabled: model.busy || model.salesLoading },
+                  onPress: AppMessage.RequestedLoadMoreSales(),
+                })
+                  .class(`${ds.btn.secondary} min-h-10 w-full text-xs`)
+                  .children(
+                    model.salesLoading
+                      ? "Cargando ventas..."
+                      : "Cargar más ventas"
+                  )
+              : null
           )
     );
 };

@@ -24,7 +24,7 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
             customDesignTypes,
             suppliers,
             forecast,
-            sales,
+            salesPage,
             salesAggregates,
           ] = yield* Effect.all([
             db.listMaterials(),
@@ -32,7 +32,7 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
             db.listDesignTypes,
             db.listSuppliers,
             db.getForecastSnapshot,
-            db.listSales(200),
+            db.listSales({ limit: 50 }),
             db.getSalesAggregates,
           ]).pipe(Effect.mapError(toActionError));
 
@@ -46,7 +46,8 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
             forecasts: [...forecast.forecasts],
             lowStockMaterials: [...forecast.lowStockMaterials],
             recentBuilds: [...forecast.recentBuilds],
-            sales: [...sales],
+            sales: [...salesPage.sales],
+            salesHasMore: salesPage.hasMore,
             salesMonthlyRollups: [...salesAggregates.monthlyRollups],
             salesDesignTotals: [...salesAggregates.designTotals],
           };
@@ -276,6 +277,17 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
               message: "Photo preparation runs in the browser",
             })
           ),
+
+        listSales: (payload) =>
+          db
+            .listSales({
+              limit: payload.limit,
+              monthKey: payload.monthKey ?? undefined,
+              channel: payload.channel ?? undefined,
+              cursorSoldAt: payload.cursorSoldAt ?? undefined,
+              cursorId: payload.cursorId ?? undefined,
+            })
+            .pipe(Effect.mapError(toActionError)),
 
         recordSale: (payload) =>
           db.recordSale(payload).pipe(

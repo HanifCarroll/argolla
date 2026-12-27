@@ -9,6 +9,7 @@ import {
   MaterialPriceHistorySchema,
   MaterialUnitSchema,
   SaleChannelSchema,
+  SaleRecordSchema,
   StockMovementSchema,
   formatUnitShort,
   toCostMicros,
@@ -218,6 +219,7 @@ export const AppModel = Schema.Struct({
   stockShowZero: Schema.Boolean,
   salesChannelFilter: SalesChannelFilterSchema,
   salesMonthFilter: Schema.String,
+  salesLoading: Schema.Boolean,
   sellForm: SellFormStateSchema,
   finishedStockAdjustForm: FinishedStockAdjustFormStateSchema,
 });
@@ -404,6 +406,14 @@ export const AppMessage = UiSchema.TaggedEnum({
   ToggledStockShowZero: {},
   SelectedSalesChannelFilter: { channel: SalesChannelFilterSchema },
   SelectedSalesMonthFilter: { monthKey: Schema.String },
+  RequestedLoadMoreSales: {},
+  CompletedLoadSales: {
+    ok: Schema.Boolean,
+    sales: Schema.Array(SaleRecordSchema),
+    hasMore: Schema.Boolean,
+    append: Schema.Boolean,
+    error: Schema.Option(Schema.String),
+  },
 
   OpenedSellModal: { designId: Schema.String },
   ClosedSellModal: {},

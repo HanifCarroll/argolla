@@ -32,6 +32,158 @@ const runMigrations = async (db: D1Database): Promise<void> => {
   await db.exec(allStatements.join("\n"));
 };
 
+const verifyLateMaterialsAndPaginatedSales = async (
+  d1: D1Database,
+  handler: { readonly handler: (req: Request) => Promise<Response> },
+  designId: string
+): Promise<void> => {
+  // Material outside alphabetical top-200 still yields exact non-zero cost on sale snapshot
+  const bulkStmts = [];
+  for (let i = 0; i < 205; i += 1) {
+    const idx = String(i).padStart(3, "0");
+    bulkStmts.push(
+      d1
+        .prepare(
+          `INSERT INTO materials (id, name, category, supplier_name, supplier_code, unit, stock_qty_millis, low_stock_threshold_millis, current_unit_cost_micros, currency, notes, created_at, updated_at, archived_at)
+               VALUES (?, ?, 'bead', 'Bulk Store', '', 'pcs', 10000, 1000, 10000, 'ARS', '', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', NULL)`
+        )
+        .bind(`mat-aaa-${idx}`, `AAA Filler ${idx}`)
+    );
+  }
+  await d1.batch(bulkStmts);
+  const zMatRes = await handler.handler(
+    new Request(`${ORIGIN}/api/materials`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: ORIGIN },
+      body: JSON.stringify({
+        name: "ZZZ Late Alphabet Clasp",
+        category: "clasp",
+        supplierName: "Libertad",
+        unit: "pcs",
+        stockQtyMillis: toQtyMillis(10),
+        lowStockThresholdMillis: toQtyMillis(2),
+        currentUnitCostMicros: toCostMicros(500),
+      }),
+    })
+  );
+  const zMat = (await zMatRes.json()) as { readonly id: string };
+  const zDesignRes = await handler.handler(
+    new Request(`${ORIGIN}/api/designs`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: ORIGIN },
+      body: JSON.stringify({
+        name: "ZZZ Necklace",
+        category: "necklace",
+        retailPriceMicros: toCostMicros(2000),
+        recipe: [{ materialId: zMat.id, qtyPerUnitMillis: toQtyMillis(2) }],
+      }),
+    })
+  );
+  const zDesign = (await zDesignRes.json()) as {
+    readonly design: { readonly id: string };
+  };
+  await handler.handler(
+    new Request(`${ORIGIN}/api/designs/${zDesign.design.id}/finished-stock`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: ORIGIN },
+      body: JSON.stringify({ deltaQty: 1 }),
+    })
+  );
+  const zSaleRes = await handler.handler(
+    new Request(`${ORIGIN}/api/sales`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: ORIGIN },
+      body: JSON.stringify({
+        designId: zDesign.design.id,
+        quantitySold: 1,
+        channel: "direct",
+        unitPriceMicros: toCostMicros(2000),
+      }),
+    })
+  );
+  expect(zSaleRes.status).toBe(201);
+  const zSale = (await zSaleRes.json()) as {
+    readonly unitCostMicros: number;
+  };
+  expect(zSale.unitCostMicros).toBe(toCostMicros(1000));
+
+  // Workspace designs and forecasts must ALSO reflect the exact cost and canBuild past 200 materials
+  const wsLateMatRes = await handler.handler(
+    new Request(`${ORIGIN}/api/workspace`)
+  );
+  const wsLateMat = (await wsLateMatRes.json()) as {
+    readonly designs: ReadonlyArray<{
+      readonly design: { readonly id: string };
+      readonly unitCostMicros: number;
+      readonly canBuild: number;
+    }>;
+    readonly forecasts: ReadonlyArray<{
+      readonly designId: string;
+      readonly unitCostMicros: number;
+      readonly canBuild: number;
+    }>;
+  };
+  const wsZDesign = wsLateMat.designs.find(
+    (d) => d.design.id === zDesign.design.id
+  );
+  expect(wsZDesign?.unitCostMicros).toBe(toCostMicros(1000));
+  expect(wsZDesign?.canBuild).toBe(5);
+  const wsZForecast = wsLateMat.forecasts.find(
+    (f) => f.designId === zDesign.design.id
+  );
+  expect(wsZForecast?.unitCostMicros).toBe(toCostMicros(1000));
+  expect(wsZForecast?.canBuild).toBe(5);
+
+  // Filtered + keyset-paginated GET /api/sales retrieves older months regardless of page size
+  await d1.batch([
+    d1
+      .prepare(
+        `INSERT INTO design_sales (id, design_id, design_name, quantity_sold, channel, unit_price_micros, total_revenue_micros, unit_cost_micros, total_cost_micros, status, notes, sold_at, voided_at)
+             VALUES ('sal-oct-1', ?, 'Perla Strand', 1, 'direct', 240000000, 240000000, 80000000, 80000000, 'active', 'Oct 1', '2026-10-15T15:00:00.000Z', NULL)`
+      )
+      .bind(designId),
+    d1
+      .prepare(
+        `INSERT INTO design_sales (id, design_id, design_name, quantity_sold, channel, unit_price_micros, total_revenue_micros, unit_cost_micros, total_cost_micros, status, notes, sold_at, voided_at)
+             VALUES ('sal-oct-2', ?, 'Perla Strand', 2, 'direct', 240000000, 480000000, 80000000, 160000000, 'active', 'Oct 2', '2026-10-16T15:00:00.000Z', NULL)`
+      )
+      .bind(designId),
+  ]);
+  const octPage1Res = await handler.handler(
+    new Request(`${ORIGIN}/api/sales?month=2026-10&channel=direct&limit=1`)
+  );
+  expect(octPage1Res.status).toBe(200);
+  const octPage1 = (await octPage1Res.json()) as {
+    readonly sales: ReadonlyArray<{
+      readonly id: string;
+      readonly soldAt: string;
+    }>;
+    readonly hasMore: boolean;
+  };
+  expect(octPage1.sales.map((s) => s.id)).toEqual(["sal-oct-2"]);
+  expect(octPage1.hasMore).toBeTruthy();
+
+  const [cursorRow] = octPage1.sales;
+  const octPage2Res = await handler.handler(
+    new Request(
+      `${ORIGIN}/api/sales?month=2026-10&channel=direct&limit=1&cursorSoldAt=${encodeURIComponent(cursorRow?.soldAt ?? "")}&cursorId=${encodeURIComponent(cursorRow?.id ?? "")}`
+    )
+  );
+  const octPage2 = (await octPage2Res.json()) as {
+    readonly sales: ReadonlyArray<{ readonly id: string }>;
+    readonly hasMore: boolean;
+  };
+  expect(octPage2.sales.map((s) => s.id)).toEqual(["sal-oct-1"]);
+  expect(octPage2.hasMore).toBeFalsy();
+
+  await d1.batch([
+    d1.prepare(
+      "DELETE FROM design_sales WHERE id IN ('sal-oct-1', 'sal-oct-2')"
+    ),
+    d1.prepare("DELETE FROM materials WHERE id LIKE 'mat-aaa-%'"),
+  ]);
+};
+
 describe("Clasp D1 persistence and end-to-end HTTP workflows via Miniflare", () => {
   let mf: Miniflare;
   let d1: D1Database;
@@ -566,79 +718,11 @@ describe("Clasp D1 persistence and end-to-end HTTP workflows via Miniflare", () 
       );
       expect(archSaleRes.status).toBe(404);
 
-      // Material outside alphabetical top-200 still yields exact non-zero cost on sale snapshot
-      const bulkStmts = [];
-      for (let i = 0; i < 205; i += 1) {
-        const idx = String(i).padStart(3, "0");
-        bulkStmts.push(
-          d1
-            .prepare(
-              `INSERT INTO materials (id, name, category, supplier_name, supplier_code, unit, stock_qty_millis, low_stock_threshold_millis, current_unit_cost_micros, currency, notes, created_at, updated_at, archived_at)
-               VALUES (?, ?, 'bead', 'Bulk Store', '', 'pcs', 10000, 1000, 10000, 'ARS', '', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', NULL)`
-            )
-            .bind(`mat-aaa-${idx}`, `AAA Filler ${idx}`)
-        );
-      }
-      await d1.batch(bulkStmts);
-      const zMatRes = await handler.handler(
-        new Request(`${ORIGIN}/api/materials`, {
-          method: "POST",
-          headers: { "content-type": "application/json", origin: ORIGIN },
-          body: JSON.stringify({
-            name: "ZZZ Late Alphabet Clasp",
-            category: "clasp",
-            supplierName: "Libertad",
-            unit: "pcs",
-            stockQtyMillis: toQtyMillis(10),
-            lowStockThresholdMillis: toQtyMillis(2),
-            currentUnitCostMicros: toCostMicros(500),
-          }),
-        })
+      await verifyLateMaterialsAndPaginatedSales(
+        d1,
+        handler,
+        designWrap.design.id
       );
-      const zMat = (await zMatRes.json()) as { readonly id: string };
-      const zDesignRes = await handler.handler(
-        new Request(`${ORIGIN}/api/designs`, {
-          method: "POST",
-          headers: { "content-type": "application/json", origin: ORIGIN },
-          body: JSON.stringify({
-            name: "ZZZ Necklace",
-            category: "necklace",
-            retailPriceMicros: toCostMicros(2000),
-            recipe: [{ materialId: zMat.id, qtyPerUnitMillis: toQtyMillis(2) }],
-          }),
-        })
-      );
-      const zDesign = (await zDesignRes.json()) as {
-        readonly design: { readonly id: string };
-      };
-      await handler.handler(
-        new Request(
-          `${ORIGIN}/api/designs/${zDesign.design.id}/finished-stock`,
-          {
-            method: "POST",
-            headers: { "content-type": "application/json", origin: ORIGIN },
-            body: JSON.stringify({ deltaQty: 1 }),
-          }
-        )
-      );
-      const zSaleRes = await handler.handler(
-        new Request(`${ORIGIN}/api/sales`, {
-          method: "POST",
-          headers: { "content-type": "application/json", origin: ORIGIN },
-          body: JSON.stringify({
-            designId: zDesign.design.id,
-            quantitySold: 1,
-            channel: "direct",
-            unitPriceMicros: toCostMicros(2000),
-          }),
-        })
-      );
-      expect(zSaleRes.status).toBe(201);
-      const zSale = (await zSaleRes.json()) as {
-        readonly unitCostMicros: number;
-      };
-      expect(zSale.unitCostMicros).toBe(toCostMicros(1000));
-      await d1.prepare("DELETE FROM materials WHERE id LIKE 'mat-aaa-%'").run();
 
       // Confirm finished stock returned to 5 after voiding sale
       const wsAfterVoidRes = await handler.handler(

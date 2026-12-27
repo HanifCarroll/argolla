@@ -193,6 +193,7 @@ export const LogBuildPayloadSchema = Schema.Struct({
 
 export const SalesListResponseSchema = Schema.Struct({
   sales: Schema.Array(SaleRecordSchema),
+  hasMore: Schema.Boolean,
 });
 
 export const RecordSalePayloadSchema = Schema.Struct({
@@ -460,6 +461,13 @@ export class AppApi extends HttpApi.make("clasp")
     HttpApiGroup.make("sales")
       .add(
         HttpApiEndpoint.get("listSales", "/api/sales", {
+          query: {
+            month: Schema.optional(Schema.String),
+            channel: Schema.optional(SaleChannelSchema),
+            limit: Schema.optional(Schema.String),
+            cursorSoldAt: Schema.optional(Schema.String),
+            cursorId: Schema.optional(Schema.String),
+          },
           success: SalesListResponseSchema,
           error: [...DB_ERRORS],
         })

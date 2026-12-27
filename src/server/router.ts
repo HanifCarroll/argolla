@@ -134,7 +134,7 @@ const SystemHandlers = HttpApiBuilder.group(AppApi, "system", (handlers) =>
           customDesignTypes,
           suppliers,
           forecast,
-          sales,
+          salesPage,
           salesAggregates,
         ] = yield* Effect.all([
           auth.authenticateRequest(webRequest),
@@ -143,7 +143,7 @@ const SystemHandlers = HttpApiBuilder.group(AppApi, "system", (handlers) =>
           db.listDesignTypes,
           db.listSuppliers,
           db.getForecastSnapshot,
-          db.listSales(200),
+          db.listSales({ limit: 50 }),
           db.getSalesAggregates,
         ]);
 
@@ -157,7 +157,8 @@ const SystemHandlers = HttpApiBuilder.group(AppApi, "system", (handlers) =>
           forecasts: [...forecast.forecasts],
           lowStockMaterials: [...forecast.lowStockMaterials],
           recentBuilds: [...forecast.recentBuilds],
-          sales: [...sales],
+          sales: [...salesPage.sales],
+          salesHasMore: salesPage.hasMore,
           salesMonthlyRollups: [...salesAggregates.monthlyRollups],
           salesDesignTotals: [...salesAggregates.designTotals],
         };
@@ -333,11 +334,23 @@ const ProductionHandlers = HttpApiBuilder.group(
 
 const SalesHandlers = HttpApiBuilder.group(AppApi, "sales", (handlers) =>
   handlers
-    .handle("listSales", () =>
+    .handle("listSales", ({ query }) =>
       Effect.gen(function* () {
         const db = yield* Db;
-        const sales = yield* db.listSales(200);
-        return { sales: [...sales] };
+        const parsedLimit =
+          query.limit === undefined ? undefined : Number(query.limit);
+        const limit =
+          parsedLimit !== undefined && Number.isFinite(parsedLimit)
+            ? parsedLimit
+            : 50;
+        const page = yield* db.listSales({
+          limit,
+          monthKey: query.month,
+          channel: query.channel,
+          cursorSoldAt: query.cursorSoldAt,
+          cursorId: query.cursorId,
+        });
+        return { sales: [...page.sales], hasMore: page.hasMore };
       })
     )
     .handle("recordSale", ({ payload }) =>

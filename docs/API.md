@@ -8,7 +8,7 @@ Quantities on the wire use integer `qtyMillis` (`1000 = 1.000` unit) and costs u
 
 - `GET /api/health` → `200 { ok, runtime, dbOk, authConfigured }`
 - `GET /api/me` → `200 { email, displayName, expiresAt } | null`
-- `GET /api/workspace` → `200 { user, materials, designs, customDesignTypes, suppliers, forecasts, lowStockMaterials, recentBuilds, sales }`
+- `GET /api/workspace` → `200 { user, serverNowIso, materials, designs, customDesignTypes, suppliers, forecasts, lowStockMaterials, recentBuilds, sales, salesHasMore, salesMonthlyRollups, salesDesignTotals }`
 - `GET /auth/google` → `302` redirect to Google OAuth consent with PKCE `S256` + `HttpOnly` `clasp_oauth_tx` cookie
 - `GET /auth/google/callback` → verifies `state` + PKCE, checks `email_verified && ALLOWED_EMAILS`, creates D1 session, sets 1-year `argolla_session` cookie, redirects `302` to `/`
 - `POST /auth/logout` → deletes D1 session, clears `argolla_session` cookie, redirects `302` to `/login` (or `200 { ok: true }` for JSON `Accept`)
@@ -47,11 +47,11 @@ Quantities on the wire use integer `qtyMillis` (`1000 = 1.000` unit) and costs u
 - `GET /api/builds` → `200 { builds }`
 - `POST /api/builds` → `201 BuildRecord` (deducts materials and increments `designs.finished_stock_qty`, or `409 InsufficientStockError` with `{ shortages }`)
   - Payload: `{ designId, quantityBuilt, notes? }`
-- `POST /api/builds/:id/void` → `200 BuildRecord` (restores materials and decrements `designs.finished_stock_qty`, or `409 BuildAlreadyVoidedError`)
+- `POST /api/builds/:id/void` → `200 BuildRecord` (restores materials and decrements `designs.finished_stock_qty` by `finished_stock_added`, or `409 BuildAlreadyVoidedError` / `409 InsufficientFinishedStockError`)
 
 ## Finished Stock & Sales
 
-- `GET /api/sales` → `200 { sales: SaleRecord[] }` (bounded list ordered newest-first)
+- `GET /api/sales` → `200 { sales: SaleRecord[], hasMore: boolean }` (supports `?month=YYYY-MM`, `?channel=direct|wholesale`, `?limit=`, `?cursorSoldAt=`, `?cursorId=` keyset pagination)
 - `POST /api/sales` → `201 SaleRecord` (deducts `designs.finished_stock_qty` and snapshots `unitCostMicros` + `unitPriceMicros`, or `409 InsufficientFinishedStockError`)
   - Payload: `{ designId, quantitySold, channel ("direct" | "wholesale"), unitPriceMicros, notes? }`
 - `POST /api/sales/:id/void` → `200 SaleRecord` (restores `designs.finished_stock_qty` idempotently, or `409 SaleAlreadyVoidedError`)

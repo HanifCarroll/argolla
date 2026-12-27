@@ -15,6 +15,7 @@ import { EFFECT_UI_CSP } from "../../src/server/security.ts";
 import {
   ClaspClient,
   ClaspCommandsLayer,
+  LoadSalesCommand,
 } from "../../src/services/ClaspClient.ts";
 import {
   filterDesigns,
@@ -656,6 +657,8 @@ describe("Warehouse UI and PWA runtime", () => {
               recentBuilds: [],
               sales: [],
 
+              salesHasMore: false,
+
               salesMonthlyRollups: [],
 
               salesDesignTotals: [],
@@ -930,6 +933,8 @@ describe("Warehouse UI and PWA runtime", () => {
               lowStockMaterials: [],
               recentBuilds: [],
               sales: [],
+
+              salesHasMore: false,
 
               salesMonthlyRollups: [],
 
@@ -1540,6 +1545,8 @@ describe("Warehouse UI and PWA runtime", () => {
                 recentBuilds: [],
                 sales: [],
 
+                salesHasMore: false,
+
                 salesMonthlyRollups: [],
 
                 salesDesignTotals: [],
@@ -1616,6 +1623,13 @@ describe("Warehouse UI and PWA runtime", () => {
             AppMessage.SelectedSalesChannelFilter({ channel: "wholesale" })
           );
           expect(story.model.salesChannelFilter).toBe("wholesale");
+          story.resolve(LoadSalesCommand, {
+            ok: true,
+            sales: [],
+            hasMore: false,
+            append: false,
+          });
+          expect(story.model.salesLoading).toBeFalsy();
 
           story.send(
             AppMessage.OpenedFinishedStockAdjustModal({

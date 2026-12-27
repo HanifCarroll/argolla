@@ -25,6 +25,7 @@ import {
   DeleteMaterialCommand,
   EMPTY_WORKSPACE,
   LoadMaterialHistoryCommand,
+  LoadSalesCommand,
   LoadWorkspaceCommand,
   LogBuildCommand,
   PreparePhotoFileCommand,
@@ -43,6 +44,7 @@ import {
   type BatchPlanCommandResult,
   type CreateDesignCommandResult,
   type MaterialHistoryCommandResult,
+  type SalesPageCommandResult,
   type SimpleMutationResult,
   type WorkspaceCommandResult,
 } from "./services/ClaspClient.ts";
@@ -97,6 +99,23 @@ const shouldLoadWorkspaceForRoute = (route: AppRoute): boolean =>
     Login: () => false,
     NotFound: () => false,
   });
+
+const mapSalesPage = (res: SalesPageCommandResult): AppMessage =>
+  res.ok
+    ? AppMessage.CompletedLoadSales({
+        ok: true,
+        sales: [...res.sales],
+        hasMore: res.hasMore,
+        append: res.append,
+        error: Option.none(),
+      })
+    : AppMessage.CompletedLoadSales({
+        ok: false,
+        sales: [],
+        hasMore: false,
+        append: false,
+        error: Option.some(res.message),
+      });
 
 const mapWorkspace = (res: WorkspaceCommandResult): AppMessage =>
   res.ok
@@ -493,6 +512,7 @@ export const App = Html.component({
       stockShowZero: false,
       salesChannelFilter: "all",
       salesMonthFilter: "",
+      salesLoading: false,
       sellForm: EMPTY_SELL_FORM,
       finishedStockAdjustForm: EMPTY_FINISHED_STOCK_ADJUST_FORM,
     };
@@ -517,20 +537,43 @@ export const App = Html.component({
         LoadWorkspaceCommand.make({}).pipe(Command.map(mapWorkspace))
       ),
 
-    CompletedLoadWorkspace: ($, { ok, snapshot, error }) =>
-      ok && snapshot
-        ? $.evolve({
-            loading: false,
-            workspace: snapshot,
-          })
-        : $.evolve({
-            loading: false,
-            statusBanner: Option.match(error, {
-              onNone: () =>
-                failBanner("No pudimos cargar los datos de tu taller."),
-              onSome: failBanner,
-            }),
+    CompletedLoadWorkspace: ($, { ok, snapshot, error }) => {
+      if (!ok || !snapshot) {
+        return $.evolve({
+          loading: false,
+          statusBanner: Option.match(error, {
+            onNone: () =>
+              failBanner("No pudimos cargar los datos de tu taller."),
+            onSome: failBanner,
           }),
+        });
+      }
+      const activeMonth = $.model.salesMonthFilter || null;
+      const activeChannel =
+        $.model.salesChannelFilter === "all"
+          ? null
+          : $.model.salesChannelFilter;
+      if (activeMonth !== null || activeChannel !== null) {
+        return $.evolve({
+          loading: false,
+          salesLoading: true,
+          workspace: snapshot,
+        }).run(
+          LoadSalesCommand.make({
+            monthKey: activeMonth,
+            channel: activeChannel,
+            limit: 50,
+            cursorSoldAt: null,
+            cursorId: null,
+            append: false,
+          }).pipe(Command.map(mapSalesPage))
+        );
+      }
+      return $.evolve({
+        loading: false,
+        workspace: snapshot,
+      });
+    },
 
     UpdatedBuildQty: ($, { designId, value }) =>
       $.evolve({
@@ -2086,16 +2129,89 @@ export const App = Html.component({
       $.evolve({ stockShowZero: !$.model.stockShowZero }),
 
     SelectedSalesChannelFilter: ($, { channel }) =>
-      $.evolve({ salesChannelFilter: channel }),
+      $.evolve({ salesChannelFilter: channel, salesLoading: true }).run(
+        LoadSalesCommand.make({
+          monthKey: $.model.salesMonthFilter || null,
+          channel: channel === "all" ? null : channel,
+          limit: 50,
+          cursorSoldAt: null,
+          cursorId: null,
+          append: false,
+        }).pipe(Command.map(mapSalesPage))
+      ),
 
     SelectedSalesMonthFilter: ($, { monthKey }) =>
-      $.evolve({ salesMonthFilter: monthKey }),
+      $.evolve({ salesMonthFilter: monthKey, salesLoading: true }).run(
+        LoadSalesCommand.make({
+          monthKey: monthKey || null,
+          channel:
+            $.model.salesChannelFilter === "all"
+              ? null
+              : $.model.salesChannelFilter,
+          limit: 50,
+          cursorSoldAt: null,
+          cursorId: null,
+          append: false,
+        }).pipe(Command.map(mapSalesPage))
+      ),
+
+    RequestedLoadMoreSales: ($) => {
+      if ($.model.salesLoading || !$.model.workspace.salesHasMore) {
+        return $.model;
+      }
+      const last = $.model.workspace.sales.at(-1);
+      if (!last) return $.model;
+      return $.evolve({ salesLoading: true }).run(
+        LoadSalesCommand.make({
+          monthKey: $.model.salesMonthFilter || null,
+          channel:
+            $.model.salesChannelFilter === "all"
+              ? null
+              : $.model.salesChannelFilter,
+          limit: 50,
+          cursorSoldAt: last.soldAt,
+          cursorId: last.id,
+          append: true,
+        }).pipe(Command.map(mapSalesPage))
+      );
+    },
+
+    CompletedLoadSales: ($, { ok, sales, hasMore, append, error }) => {
+      if (!ok) {
+        return $.evolve({
+          salesLoading: false,
+          statusBanner: failBanner(
+            Option.getOrElse(
+              error,
+              () => "No se pudieron cargar las ventas filtradas."
+            )
+          ),
+        });
+      }
+      const nextSales = append
+        ? [
+            ...$.model.workspace.sales,
+            ...sales.filter(
+              (item) =>
+                !$.model.workspace.sales.some((prev) => prev.id === item.id)
+            ),
+          ]
+        : [...sales];
+      return $.evolve({
+        salesLoading: false,
+        workspace: {
+          ...$.model.workspace,
+          sales: nextSales,
+          salesHasMore: hasMore,
+        },
+      });
+    },
 
     OpenedSellModal: ($, { designId }) => {
       const entry = $.model.workspace.designs.find(
         (d) => d.design.id === designId
       );
-      if (!entry) return $;
+      if (!entry) return $.model;
       const defaultChannel =
         entry.design.retailPriceMicros !== null ||
         entry.design.wholesalePriceMicros === null
@@ -2162,9 +2278,9 @@ export const App = Html.component({
       }),
 
     SubmittedSale: ($) => {
-      if ($.model.busy) return $;
+      if ($.model.busy) return $.model;
       const form = $.model.sellForm;
-      if (!form.designId) return $;
+      if (!form.designId) return $.model;
       const qtyOpt = parseStrictPositiveInt(form.quantity);
       if (Option.isNone(qtyOpt)) {
         return $.evolve({
@@ -2202,7 +2318,7 @@ export const App = Html.component({
 
     RequestedVoidSale: ($, { saleId }) =>
       $.model.busy
-        ? $
+        ? $.model
         : $.evolve({ busy: true, statusBanner: Option.none() }).run(
             VoidSaleCommand.make({ saleId }).pipe(
               Command.map((res) => mapMutation(res, true, "sell"))
@@ -2253,7 +2369,7 @@ export const App = Html.component({
     },
 
     SubmittedFinishedStockAdjust: ($) => {
-      if ($.model.busy) return $;
+      if ($.model.busy) return $.model;
       const form = $.model.finishedStockAdjustForm;
       const designId =
         form.designId || $.model.workspace.designs[0]?.design.id || "";
