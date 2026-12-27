@@ -17,6 +17,7 @@ import {
   formatArgentinePercent,
   formatSaleDateGroupLabel,
   listAvailableSaleMonths,
+  listAvailableSaleMonthsFromRollups,
   resolveAllowedMonthSet,
   toArgentinaDayKey,
   toArgentinaMonthKey,
@@ -537,5 +538,53 @@ describe("domain forecasting, costing, and sales summaries", () => {
     expect(curveWithExpenses.at(-1)?.cumulativeProfitMicros).toBe(
       summary.netProfitMicros
     );
+  });
+
+  it("reconciles curve endpoint with expected net profit beyond daily cap and falls back for older months", () => {
+    const trailingDay = [
+      {
+        dayKey: "2026-12-27",
+        monthKey: "2026-12",
+        soldQty: 1,
+        directRevenueMicros: toCostMicros(100),
+        directCostMicros: 0,
+        wholesaleRevenueMicros: 0,
+        wholesaleCostMicros: 0,
+      },
+    ];
+    const shifted = computeCumulativeProfitCurve(trailingDay, null, [], {
+      expectedTotalNetMicros: toCostMicros(36_600),
+      hasActivity: true,
+    });
+    expect(shifted).toHaveLength(1);
+    expect(shifted.at(-1)?.cumulativeProfitMicros).toBe(toCostMicros(36_600));
+
+    const olderMonthFallback = computeCumulativeProfitCurve(
+      trailingDay,
+      new Set(["2024-01"]),
+      [],
+      {
+        expectedTotalNetMicros: toCostMicros(100),
+        fallbackPeriodKey: "2024-01",
+        hasActivity: true,
+      }
+    );
+    expect(olderMonthFallback).toHaveLength(1);
+    expect(olderMonthFallback[0]?.cumulativeProfitMicros).toBe(
+      toCostMicros(100)
+    );
+
+    const months = listAvailableSaleMonthsFromRollups(
+      [],
+      [],
+      [
+        {
+          monthKey: "2026-09",
+          purchaseCount: 1,
+          totalCostMicros: toCostMicros(15_000),
+        },
+      ]
+    );
+    expect(months).toEqual(["2026-09"]);
   });
 });

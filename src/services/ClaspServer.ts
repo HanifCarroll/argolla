@@ -27,7 +27,7 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
             salesPage,
             salesAggregates,
             commissions,
-            expenses,
+            expensesPage,
           ] = yield* Effect.all([
             db.listMaterials(),
             db.listDesigns,
@@ -37,7 +37,7 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
             db.listSales({ limit: 50 }),
             db.getSalesAggregates,
             db.listCommissions(),
-            db.listExpenses(200),
+            db.listExpenses({ limit: 50 }),
           ]).pipe(Effect.mapError(toActionError));
 
           const snapshot: WorkspaceSnapshot = {
@@ -61,7 +61,8 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
               ...salesAggregates.materialPurchasesMonthlyRollups,
             ],
             commissions: [...commissions],
-            expenses: [...expenses],
+            expenses: [...expensesPage.expenses],
+            expensesHasMore: expensesPage.hasMore,
           };
           return snapshot;
         }),
@@ -300,6 +301,21 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
               cursorId: payload.cursorId ?? undefined,
             })
             .pipe(Effect.mapError(toActionError)),
+
+        listExpenses: (payload) => {
+          const opts: {
+            monthKey?: string;
+            limit?: number;
+            cursorIncurredAt?: string;
+            cursorId?: string;
+          } = { limit: payload.limit };
+          if (payload.monthKey !== null) opts.monthKey = payload.monthKey;
+          if (payload.cursorIncurredAt !== null) {
+            opts.cursorIncurredAt = payload.cursorIncurredAt;
+          }
+          if (payload.cursorId !== null) opts.cursorId = payload.cursorId;
+          return db.listExpenses(opts).pipe(Effect.mapError(toActionError));
+        },
 
         recordSale: (payload) =>
           db.recordSale(payload).pipe(

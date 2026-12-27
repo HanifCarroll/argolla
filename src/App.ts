@@ -32,6 +32,7 @@ import {
   DeleteMaterialCommand,
   EMPTY_WORKSPACE,
   LoadMaterialHistoryCommand,
+  LoadExpensesCommand,
   LoadSalesCommand,
   RefreshWorkspaceCommand,
   WorkspaceQuery,
@@ -59,6 +60,7 @@ import {
   type BatchPlanCommandResult,
   type CreateDesignCommandResult,
   type MaterialHistoryCommandResult,
+  type ExpensesPageCommandResult,
   type SalesPageCommandResult,
   type SimpleMutationResult,
   type WorkspaceSnapshot,
@@ -141,6 +143,90 @@ const mapSalesPage = (res: SalesPageCommandResult): AppMessage =>
         append: false,
         error: Option.some(res.message),
       });
+
+const mapExpensesPage = (res: ExpensesPageCommandResult): AppMessage =>
+  res.ok
+    ? AppMessage.CompletedLoadExpenses({
+        ok: true,
+        requestSeq: res.requestSeq,
+        expenses: [...res.expenses],
+        hasMore: res.hasMore,
+        append: res.append,
+        error: Option.none(),
+      })
+    : AppMessage.CompletedLoadExpenses({
+        ok: false,
+        requestSeq: res.requestSeq,
+        expenses: [],
+        hasMore: false,
+        append: false,
+        error: Option.some(res.message),
+      });
+
+const reconcileSalesMonthFilter = (
+  salesMonthFilter: string,
+  currentMonthKey: string,
+  availableSaleMonths: ReadonlyArray<string>
+): string => {
+  if (salesMonthFilter === LAST_3_MONTHS_FILTER) return salesMonthFilter;
+  if (salesMonthFilter && salesMonthFilter === currentMonthKey) {
+    return salesMonthFilter;
+  }
+  if (salesMonthFilter && availableSaleMonths.includes(salesMonthFilter)) {
+    return salesMonthFilter;
+  }
+  return "";
+};
+
+const needsWorkspaceSyncReset = (
+  model: AppModel,
+  transferChanged: boolean
+): boolean =>
+  transferChanged ||
+  model.salesMonthFilter !== "" ||
+  model.salesPageOverride !== null ||
+  model.salesLoading ||
+  model.salesLoadError !== null ||
+  model.salesRetryAppend ||
+  model.expensesPageOverride !== null ||
+  model.expensesLoading ||
+  model.expensesLoadError !== null ||
+  model.expensesRetryAppend ||
+  model.optimisticSuppliers !== null ||
+  model.optimisticDesignTypes !== null ||
+  model.optimisticDesign !== null;
+
+const reconcileLocalTransferForm = (
+  form: AppModel["localTransferForm"],
+  designs: WorkspaceSnapshot["designs"]
+): AppModel["localTransferForm"] => {
+  if (!form.open) return form;
+  const isToLocal = form.direction === "to_local";
+  const availById = new Map<string, number>();
+  for (const entry of designs) {
+    availById.set(
+      entry.design.id,
+      isToLocal ? entry.design.finishedStockQty : entry.design.localStockQty
+    );
+  }
+  const nextQuantities: Record<string, string> = {};
+  let changed = false;
+  for (const [designId, raw] of Object.entries(form.quantities)) {
+    const avail = availById.get(designId) ?? 0;
+    if (avail <= 0) {
+      changed = true;
+      continue;
+    }
+    const qtyOpt = parseStrictPositiveInt(raw);
+    if (Option.isSome(qtyOpt) && qtyOpt.value > avail) {
+      nextQuantities[designId] = String(avail);
+      changed = true;
+    } else {
+      nextQuantities[designId] = raw;
+    }
+  }
+  return changed ? { ...form, quantities: nextQuantities } : form;
+};
 
 const mapHistory = (
   materialId: string,
@@ -500,24 +586,39 @@ const clearSalesErrorBanner = (model: AppModel) =>
         )
       );
 
+const resolvePagedOverlay = <T>(
+  override: {
+    readonly items: ReadonlyArray<T>;
+    readonly hasMore: boolean;
+  } | null,
+  baseItems: ReadonlyArray<T>,
+  baseHasMore: boolean,
+  hasActiveFilter: boolean
+): { readonly items: ReadonlyArray<T>; readonly hasMore: boolean } => {
+  if (override) return override;
+  if (hasActiveFilter) return { items: [], hasMore: false };
+  return { items: baseItems, hasMore: baseHasMore };
+};
+
+const hasWorkspaceOverlay = (model: AppModel): boolean =>
+  model.salesChannelFilter !== "all" ||
+  model.salesMonthFilter !== "" ||
+  model.salesPageOverride !== null ||
+  model.expensesPageOverride !== null ||
+  model.optimisticSuppliers !== null ||
+  model.optimisticDesignTypes !== null ||
+  model.optimisticDesign !== null;
+
 const resolveWorkspace = (
   queryResult: AsyncResult.AsyncResult<WorkspaceSnapshot, string>,
   model: AppModel
 ): WorkspaceSnapshot | null => {
   const base = Option.getOrNull(AsyncResult.value(queryResult));
-  if (!base) return null;
+  if (!base || !hasWorkspaceOverlay(model)) return base;
 
   const hasActiveSalesFilter =
     model.salesChannelFilter !== "all" || model.salesMonthFilter !== "";
-  const hasOverlay =
-    hasActiveSalesFilter ||
-    model.salesPageOverride !== null ||
-    model.optimisticSuppliers !== null ||
-    model.optimisticDesignTypes !== null ||
-    model.optimisticDesign !== null;
-
-  if (!hasOverlay) return base;
-
+  const hasActiveExpenseFilter = model.salesMonthFilter !== "";
   const designs = model.optimisticDesign
     ? [
         model.optimisticDesign,
@@ -526,18 +627,38 @@ const resolveWorkspace = (
         ),
       ]
     : base.designs;
+  const salesView = resolvePagedOverlay(
+    model.salesPageOverride
+      ? {
+          items: model.salesPageOverride.sales,
+          hasMore: model.salesPageOverride.hasMore,
+        }
+      : null,
+    base.sales,
+    base.salesHasMore,
+    hasActiveSalesFilter
+  );
+  const expensesView = resolvePagedOverlay(
+    model.expensesPageOverride
+      ? {
+          items: model.expensesPageOverride.expenses,
+          hasMore: model.expensesPageOverride.hasMore,
+        }
+      : null,
+    base.expenses,
+    base.expensesHasMore,
+    hasActiveExpenseFilter
+  );
 
   return {
     ...base,
     suppliers: model.optimisticSuppliers ?? base.suppliers,
     customDesignTypes: model.optimisticDesignTypes ?? base.customDesignTypes,
     designs,
-    sales:
-      model.salesPageOverride?.sales ??
-      (hasActiveSalesFilter ? [] : base.sales),
-    salesHasMore:
-      model.salesPageOverride?.hasMore ??
-      (hasActiveSalesFilter ? false : base.salesHasMore),
+    sales: salesView.items,
+    salesHasMore: salesView.hasMore,
+    expenses: expensesView.items,
+    expensesHasMore: expensesView.hasMore,
   };
 };
 
@@ -676,7 +797,8 @@ export const App = Html.component({
                     AppMessage.SyncedWorkspaceQuery({
                       availableSaleMonths: listAvailableSaleMonthsFromRollups(
                         value.salesMonthlyRollups,
-                        value.expensesMonthlyRollups
+                        value.expensesMonthlyRollups,
+                        value.materialPurchasesMonthlyRollups
                       ),
                     })
                   ),
@@ -695,6 +817,7 @@ export const App = Html.component({
       darkMode: false,
       busy: false,
       salesPageOverride: null,
+      expensesPageOverride: null,
       optimisticSuppliers: null,
       optimisticDesignTypes: null,
       optimisticDesign: null,
@@ -729,6 +852,10 @@ export const App = Html.component({
       salesLoadError: null,
       salesRetryAppend: false,
       salesRequestSeq: 0,
+      expensesLoading: false,
+      expensesLoadError: null,
+      expensesRetryAppend: false,
+      expensesRequestSeq: 0,
       sellForm: EMPTY_SELL_FORM,
       finishedStockAdjustForm: EMPTY_FINISHED_STOCK_ADJUST_FORM,
       localTransferForm: EMPTY_LOCAL_TRANSFER_FORM,
@@ -750,29 +877,28 @@ export const App = Html.component({
       $.run(RefreshWorkspaceCommand.make({}).pipe(Command.asNoop)),
 
     SyncedWorkspaceQuery: ($, { availableSaleMonths }) => {
-      const currentMonthKey = toArgentinaMonthKey(
-        currentWorkspace($.queries.workspace, $.model).serverNowIso
+      const ws = currentWorkspace($.queries.workspace, $.model);
+      const currentMonthKey = toArgentinaMonthKey(ws.serverNowIso);
+      const reconciledTransferForm = reconcileLocalTransferForm(
+        $.model.localTransferForm,
+        ws.designs
       );
-      const reconciledMonth =
-        $.model.salesMonthFilter === LAST_3_MONTHS_FILTER ||
-        ($.model.salesMonthFilter &&
-          $.model.salesMonthFilter === currentMonthKey) ||
-        ($.model.salesMonthFilter &&
-          availableSaleMonths.includes($.model.salesMonthFilter))
-          ? $.model.salesMonthFilter
-          : "";
+      const transferChanged =
+        reconciledTransferForm !== $.model.localTransferForm;
+      const reconciledMonth = reconcileSalesMonthFilter(
+        $.model.salesMonthFilter,
+        currentMonthKey,
+        availableSaleMonths
+      );
       const activeMonth = reconciledMonth || null;
       const activeChannel =
         $.model.salesChannelFilter === "all"
           ? null
           : $.model.salesChannelFilter;
-      const hasOptimistic =
-        $.model.optimisticSuppliers !== null ||
-        $.model.optimisticDesignTypes !== null ||
-        $.model.optimisticDesign !== null;
 
-      if (activeMonth !== null || activeChannel !== null) {
-        const nextSeq = $.model.salesRequestSeq + 1;
+      if (activeMonth !== null) {
+        const nextSalesSeq = $.model.salesRequestSeq + 1;
+        const nextExpensesSeq = $.model.expensesRequestSeq + 1;
         return $.evolve({
           salesMonthFilter: reconciledMonth,
           salesPageOverride: null,
@@ -780,14 +906,60 @@ export const App = Html.component({
           salesLoadError: null,
           statusBanner: clearSalesErrorBanner($.model),
           salesRetryAppend: false,
-          salesRequestSeq: nextSeq,
+          salesRequestSeq: nextSalesSeq,
+          expensesPageOverride: null,
+          expensesLoading: true,
+          expensesLoadError: null,
+          expensesRetryAppend: false,
+          expensesRequestSeq: nextExpensesSeq,
+          localTransferForm: reconciledTransferForm,
           optimisticSuppliers: null,
           optimisticDesignTypes: null,
           optimisticDesign: null,
         }).run(
           LoadSalesCommand.make({
-            requestSeq: nextSeq,
+            requestSeq: nextSalesSeq,
             monthKey: activeMonth,
+            channel: activeChannel,
+            limit: 50,
+            cursorSoldAt: null,
+            cursorId: null,
+            append: false,
+          }).pipe(Command.map(mapSalesPage)),
+          LoadExpensesCommand.make({
+            requestSeq: nextExpensesSeq,
+            monthKey: activeMonth,
+            limit: 50,
+            cursorIncurredAt: null,
+            cursorId: null,
+            append: false,
+          }).pipe(Command.map(mapExpensesPage))
+        );
+      }
+
+      if (activeChannel !== null) {
+        const nextSalesSeq = $.model.salesRequestSeq + 1;
+        return $.evolve({
+          salesMonthFilter: reconciledMonth,
+          salesPageOverride: null,
+          salesLoading: true,
+          salesLoadError: null,
+          statusBanner: clearSalesErrorBanner($.model),
+          salesRetryAppend: false,
+          salesRequestSeq: nextSalesSeq,
+          expensesPageOverride: null,
+          expensesLoading: false,
+          expensesLoadError: null,
+          expensesRetryAppend: false,
+          expensesRequestSeq: $.model.expensesRequestSeq + 1,
+          localTransferForm: reconciledTransferForm,
+          optimisticSuppliers: null,
+          optimisticDesignTypes: null,
+          optimisticDesign: null,
+        }).run(
+          LoadSalesCommand.make({
+            requestSeq: nextSalesSeq,
+            monthKey: null,
             channel: activeChannel,
             limit: 50,
             cursorSoldAt: null,
@@ -797,14 +969,7 @@ export const App = Html.component({
         );
       }
 
-      if (
-        $.model.salesMonthFilter !== "" ||
-        $.model.salesPageOverride !== null ||
-        $.model.salesLoading ||
-        $.model.salesLoadError !== null ||
-        $.model.salesRetryAppend ||
-        hasOptimistic
-      ) {
+      if (needsWorkspaceSyncReset($.model, transferChanged)) {
         return $.evolve({
           salesMonthFilter: "",
           salesPageOverride: null,
@@ -813,6 +978,12 @@ export const App = Html.component({
           statusBanner: clearSalesErrorBanner($.model),
           salesRetryAppend: false,
           salesRequestSeq: $.model.salesRequestSeq + 1,
+          expensesPageOverride: null,
+          expensesLoading: false,
+          expensesLoadError: null,
+          expensesRetryAppend: false,
+          expensesRequestSeq: $.model.expensesRequestSeq + 1,
+          localTransferForm: reconciledTransferForm,
           optimisticSuppliers: null,
           optimisticDesignTypes: null,
           optimisticDesign: null,
@@ -2418,6 +2589,7 @@ export const App = Html.component({
 
     SelectedSalesMonthFilter: ($, { monthKey }) => {
       const nextSeq = $.model.salesRequestSeq + 1;
+      const nextExpSeq = $.model.expensesRequestSeq + 1;
       const activeMonth = monthKey || null;
       const activeChannel =
         $.model.salesChannelFilter === "all"
@@ -2432,7 +2604,38 @@ export const App = Html.component({
           statusBanner: clearSalesErrorBanner($.model),
           salesRetryAppend: false,
           salesRequestSeq: nextSeq,
+          expensesPageOverride: null,
+          expensesLoading: false,
+          expensesLoadError: null,
+          expensesRetryAppend: false,
+          expensesRequestSeq: nextExpSeq,
         });
+      }
+      if (activeMonth === null) {
+        return $.evolve({
+          salesMonthFilter: monthKey,
+          salesPageOverride: null,
+          salesLoading: true,
+          salesLoadError: null,
+          statusBanner: clearSalesErrorBanner($.model),
+          salesRetryAppend: false,
+          salesRequestSeq: nextSeq,
+          expensesPageOverride: null,
+          expensesLoading: false,
+          expensesLoadError: null,
+          expensesRetryAppend: false,
+          expensesRequestSeq: nextExpSeq,
+        }).run(
+          LoadSalesCommand.make({
+            requestSeq: nextSeq,
+            monthKey: null,
+            channel: activeChannel,
+            limit: 50,
+            cursorSoldAt: null,
+            cursorId: null,
+            append: false,
+          }).pipe(Command.map(mapSalesPage))
+        );
       }
       return $.evolve({
         salesMonthFilter: monthKey,
@@ -2442,6 +2645,11 @@ export const App = Html.component({
         statusBanner: clearSalesErrorBanner($.model),
         salesRetryAppend: false,
         salesRequestSeq: nextSeq,
+        expensesPageOverride: null,
+        expensesLoading: true,
+        expensesLoadError: null,
+        expensesRetryAppend: false,
+        expensesRequestSeq: nextExpSeq,
       }).run(
         LoadSalesCommand.make({
           requestSeq: nextSeq,
@@ -2451,7 +2659,15 @@ export const App = Html.component({
           cursorSoldAt: null,
           cursorId: null,
           append: false,
-        }).pipe(Command.map(mapSalesPage))
+        }).pipe(Command.map(mapSalesPage)),
+        LoadExpensesCommand.make({
+          requestSeq: nextExpSeq,
+          monthKey: activeMonth,
+          limit: 50,
+          cursorIncurredAt: null,
+          cursorId: null,
+          append: false,
+        }).pipe(Command.map(mapExpensesPage))
       );
     },
 
@@ -2561,6 +2777,91 @@ export const App = Html.component({
         statusBanner: nextBanner,
         salesPageOverride: {
           sales: nextSales,
+          hasMore,
+        },
+      });
+    },
+
+    RequestedLoadMoreExpenses: ($) => {
+      const ws = currentWorkspace($.queries.workspace, $.model);
+      if ($.model.expensesLoading || !ws.expensesHasMore) {
+        return $.model;
+      }
+      const last = ws.expenses.at(-1);
+      if (!last) return $.model;
+      const nextSeq = $.model.expensesRequestSeq + 1;
+      return $.evolve({
+        expensesLoading: true,
+        expensesLoadError: null,
+        expensesRetryAppend: true,
+        expensesRequestSeq: nextSeq,
+      }).run(
+        LoadExpensesCommand.make({
+          requestSeq: nextSeq,
+          monthKey: $.model.salesMonthFilter || null,
+          limit: 50,
+          cursorIncurredAt: last.incurredAt,
+          cursorId: last.id,
+          append: true,
+        }).pipe(Command.map(mapExpensesPage))
+      );
+    },
+
+    RequestedRetryExpenses: ($) => {
+      if ($.model.expensesLoading) return $.model;
+      const nextSeq = $.model.expensesRequestSeq + 1;
+      const activeMonth = $.model.salesMonthFilter || null;
+      const last = $.model.expensesRetryAppend
+        ? currentWorkspace($.queries.workspace, $.model).expenses.at(-1)
+        : undefined;
+      return $.evolve({
+        expensesLoading: true,
+        expensesLoadError: null,
+        expensesRequestSeq: nextSeq,
+      }).run(
+        LoadExpensesCommand.make({
+          requestSeq: nextSeq,
+          monthKey: activeMonth,
+          limit: 50,
+          cursorIncurredAt: last ? last.incurredAt : null,
+          cursorId: last ? last.id : null,
+          append: Boolean(last),
+        }).pipe(Command.map(mapExpensesPage))
+      );
+    },
+
+    CompletedLoadExpenses: (
+      $,
+      { ok, requestSeq, expenses, hasMore, append, error }
+    ) => {
+      if (requestSeq !== $.model.expensesRequestSeq) {
+        return $.model;
+      }
+      if (!ok) {
+        const message = Option.getOrElse(
+          error,
+          () => "No se pudieron cargar los gastos del período."
+        );
+        return $.evolve({
+          expensesLoading: false,
+          expensesLoadError: message,
+        });
+      }
+      const existing = currentWorkspace($.queries.workspace, $.model).expenses;
+      const nextExpenses = append
+        ? [
+            ...existing,
+            ...expenses.filter(
+              (item) => !existing.some((prev) => prev.id === item.id)
+            ),
+          ]
+        : [...expenses];
+      return $.evolve({
+        expensesLoading: false,
+        expensesLoadError: null,
+        expensesRetryAppend: false,
+        expensesPageOverride: {
+          expenses: nextExpenses,
           hasMore,
         },
       });
@@ -2773,7 +3074,16 @@ export const App = Html.component({
 
     SubmittedLocalTransfer: ($) => {
       if ($.model.busy) return $.model;
+      const ws = currentWorkspace($.queries.workspace, $.model);
       const form = $.model.localTransferForm;
+      const isToLocal = form.direction === "to_local";
+      const availById = new Map<string, number>();
+      for (const entry of ws.designs) {
+        availById.set(
+          entry.design.id,
+          isToLocal ? entry.design.finishedStockQty : entry.design.localStockQty
+        );
+      }
       const items: Array<{
         readonly designId: string;
         readonly quantity: number;
@@ -2786,6 +3096,14 @@ export const App = Html.component({
           return $.evolve({
             statusBanner: failBanner(
               "Ingresá cantidades enteras válidas para mover."
+            ),
+          });
+        }
+        const avail = availById.get(designId) ?? 0;
+        if (qtyOpt.value > avail) {
+          return $.evolve({
+            statusBanner: failBanner(
+              "El stock disponible cambió. Revisá las cantidades antes de mover."
             ),
           });
         }

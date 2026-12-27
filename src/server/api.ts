@@ -263,6 +263,7 @@ export const DeliverCommissionResponseSchema = Schema.Struct({
 
 export const ExpensesListResponseSchema = Schema.Struct({
   expenses: Schema.Array(ShopExpenseSchema),
+  hasMore: Schema.Boolean,
 });
 
 export const CreateExpensePayloadSchema = Schema.Struct({
@@ -660,6 +661,12 @@ export class AppApi extends HttpApi.make("clasp")
       )
       .add(
         HttpApiEndpoint.get("listExpenses", "/api/expenses", {
+          query: {
+            month: Schema.optional(Schema.String),
+            limit: Schema.optional(Schema.String),
+            cursorIncurredAt: Schema.optional(Schema.String),
+            cursorId: Schema.optional(Schema.String),
+          },
           success: ExpensesListResponseSchema,
           error: [...DB_ERRORS],
         })

@@ -16,6 +16,7 @@ import {
   ClaspClient,
   ClaspCommandsLayer,
   EMPTY_WORKSPACE,
+  LoadExpensesCommand,
   LoadSalesCommand,
   AdjustFinishedStockCommand,
   CreateExpenseCommand,
@@ -1737,6 +1738,13 @@ describe("Warehouse UI and PWA runtime", () => {
             hasMore: false,
             append: false,
           });
+          story.resolve(LoadExpensesCommand, {
+            ok: true,
+            requestSeq: story.model.expensesRequestSeq,
+            expenses: [],
+            hasMore: false,
+            append: false,
+          });
           story.loaded("workspace", {
             ...stockSnapshot,
             salesMonthlyRollups: [],
@@ -2775,7 +2783,7 @@ describe("Warehouse UI and PWA runtime", () => {
     );
   });
 
-  it("shows save error and stale refresh alert inside new expense and commission modals", async () => {
+  it("shows save error and stale refresh alert inside expense modal and reconciles failed batch transfers on refresh", async () => {
     const ws: WorkspaceSnapshot = {
       ...EMPTY_WORKSPACE,
       serverNowIso: "2026-12-27T15:00:00.000Z",
@@ -2839,6 +2847,75 @@ describe("Warehouse UI and PWA runtime", () => {
           )
           .toBeDisabled();
       }).pipe(Effect.scoped, Effect.provide(offlineLayer))
+    );
+
+    // Reconcile batch transfer selections when a refresh drops one design to 0 stock
+    const d1: WorkspaceSnapshot["designs"][number] = {
+      design: {
+        id: "des-tr-1",
+        name: "Collar A",
+        sku: "A-1",
+        category: "Collares",
+        wholesalePriceMicros: toCostMicros(10_000),
+        retailPriceMicros: toCostMicros(15_000),
+        finishedStockQty: 2,
+        localStockQty: 0,
+        notes: "",
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-01T00:00:00.000Z",
+        archivedAt: null,
+      },
+      recipe: [],
+      photos: [],
+      unitCostMicros: toCostMicros(3000),
+      canBuild: 0,
+    };
+    const d2: WorkspaceSnapshot["designs"][number] = {
+      ...d1,
+      design: {
+        ...d1.design,
+        id: "des-tr-2",
+        name: "Collar B",
+        sku: "B-1",
+        finishedStockQty: 3,
+      },
+    };
+    const wsBefore: WorkspaceSnapshot = {
+      ...EMPTY_WORKSPACE,
+      serverNowIso: "2026-12-27T15:00:00.000Z",
+      designs: [d1, d2],
+    };
+    const wsAfterRefresh: WorkspaceSnapshot = {
+      ...wsBefore,
+      designs: [{ ...d1, design: { ...d1.design, finishedStockQty: 0 } }, d2],
+    };
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const story = (yield* Story.make(App, {
+          route: AppRoute.Stock(),
+        })).loaded("workspace", wsBefore);
+        story.send(
+          AppMessage.OpenedLocalTransferModal({ direction: "to_local" })
+        );
+        story.send(
+          AppMessage.UpdatedLocalTransferQty({
+            designId: "des-tr-1",
+            value: "2",
+          })
+        );
+        story.send(
+          AppMessage.UpdatedLocalTransferQty({
+            designId: "des-tr-2",
+            value: "1",
+          })
+        );
+        story.loaded("workspace", wsAfterRefresh);
+        expect(
+          story.model.localTransferForm.quantities["des-tr-1"]
+        ).toBeUndefined();
+        expect(story.model.localTransferForm.quantities["des-tr-2"]).toBe("1");
+      }).pipe(Effect.scoped)
     );
   });
 });

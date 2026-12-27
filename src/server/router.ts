@@ -137,7 +137,7 @@ const SystemHandlers = HttpApiBuilder.group(AppApi, "system", (handlers) =>
           salesPage,
           salesAggregates,
           commissions,
-          expenses,
+          expensesPage,
         ] = yield* Effect.all([
           auth.authenticateRequest(webRequest),
           db.listMaterials(),
@@ -148,7 +148,7 @@ const SystemHandlers = HttpApiBuilder.group(AppApi, "system", (handlers) =>
           db.listSales({ limit: 50 }),
           db.getSalesAggregates,
           db.listCommissions(),
-          db.listExpenses(200),
+          db.listExpenses({ limit: 50 }),
         ]);
 
         return {
@@ -172,7 +172,8 @@ const SystemHandlers = HttpApiBuilder.group(AppApi, "system", (handlers) =>
             ...salesAggregates.materialPurchasesMonthlyRollups,
           ],
           commissions: [...commissions],
-          expenses: [...expenses],
+          expenses: [...expensesPage.expenses],
+          expensesHasMore: expensesPage.hasMore,
         };
       })
     )
@@ -424,11 +425,30 @@ const SalesHandlers = HttpApiBuilder.group(AppApi, "sales", (handlers) =>
         return yield* db.cancelCommission(params.id);
       })
     )
-    .handle("listExpenses", () =>
+    .handle("listExpenses", ({ query }) =>
       Effect.gen(function* () {
         const db = yield* Db;
-        const expenses = yield* db.listExpenses(200);
-        return { expenses: [...expenses] };
+        const rawLimit = query.limit ? Number(query.limit) : undefined;
+        const opts: {
+          monthKey?: string;
+          limit?: number;
+          cursorIncurredAt?: string;
+          cursorId?: string;
+        } = {};
+        if (query.month !== undefined && query.month.trim().length > 0) {
+          opts.monthKey = query.month.trim();
+        }
+        if (rawLimit !== undefined && Number.isFinite(rawLimit)) {
+          opts.limit = rawLimit;
+        }
+        if (query.cursorIncurredAt !== undefined) {
+          opts.cursorIncurredAt = query.cursorIncurredAt;
+        }
+        if (query.cursorId !== undefined) {
+          opts.cursorId = query.cursorId;
+        }
+        const page = yield* db.listExpenses(opts);
+        return { expenses: [...page.expenses], hasMore: page.hasMore };
       })
     )
     .handle("createExpense", ({ payload }) =>

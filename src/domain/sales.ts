@@ -180,7 +180,8 @@ export const formatArgentinePercent = (pct: number): string =>
 
 export const listAvailableSaleMonthsFromRollups = (
   rollups: ReadonlyArray<SalesMonthlyRollup>,
-  expenseRollups: ReadonlyArray<ExpensesMonthlyRollup> = []
+  expenseRollups: ReadonlyArray<ExpensesMonthlyRollup> = [],
+  purchaseRollups: ReadonlyArray<MaterialPurchasesMonthlyRollup> = []
 ): ReadonlyArray<string> => {
   const months = new Set<string>();
   for (const row of rollups) {
@@ -189,6 +190,11 @@ export const listAvailableSaleMonthsFromRollups = (
     }
   }
   for (const row of expenseRollups) {
+    if (row.monthKey.length === 7) {
+      months.add(row.monthKey);
+    }
+  }
+  for (const row of purchaseRollups) {
     if (row.monthKey.length === 7) {
       months.add(row.monthKey);
     }
@@ -449,10 +455,38 @@ export const computeSalesOverviewFromRollups = (
   };
 };
 
+export interface CumulativeProfitCurveOptions {
+  readonly expectedTotalNetMicros?: number;
+  readonly fallbackPeriodKey?: string | null;
+  readonly hasActivity?: boolean;
+}
+
+const buildEmptyCurveFallback = (
+  options: CumulativeProfitCurveOptions
+): ReadonlyArray<CumulativeProfitPoint> => {
+  if (!options.hasActivity || options.expectedTotalNetMicros === undefined) {
+    return [];
+  }
+  const periodKey = options.fallbackPeriodKey ?? "periodo";
+  const shortLabel =
+    options.fallbackPeriodKey && options.fallbackPeriodKey.length === 7
+      ? formatShortDayKey(`${options.fallbackPeriodKey}-01`)
+      : "Período";
+  return [
+    {
+      dayKey: periodKey,
+      shortLabel,
+      dayProfitMicros: options.expectedTotalNetMicros,
+      cumulativeProfitMicros: options.expectedTotalNetMicros,
+    },
+  ];
+};
+
 export const computeCumulativeProfitCurve = (
   dailyPoints: ReadonlyArray<SalesDailyProfitPoint>,
   allowedMonths: ReadonlySet<string> | null = null,
-  dailyExpenses: ReadonlyArray<ExpensesDailyPoint> = []
+  dailyExpenses: ReadonlyArray<ExpensesDailyPoint> = [],
+  options: CumulativeProfitCurveOptions = {}
 ): ReadonlyArray<CumulativeProfitPoint> => {
   const byDay = new Map<string, number>();
 
@@ -471,8 +505,20 @@ export const computeCumulativeProfitCurve = (
   }
 
   const sortedDays = [...byDay.keys()].toSorted((a, b) => a.localeCompare(b));
+  if (sortedDays.length === 0) {
+    return buildEmptyCurveFallback(options);
+  }
 
-  let running = 0;
+  let windowSum = 0;
+  for (const dayKey of sortedDays) {
+    windowSum += byDay.get(dayKey) ?? 0;
+  }
+  const priorOffset =
+    options.expectedTotalNetMicros === undefined
+      ? 0
+      : options.expectedTotalNetMicros - windowSum;
+
+  let running = priorOffset;
   return sortedDays.map((dayKey) => {
     const dayProfitMicros = byDay.get(dayKey) ?? 0;
     running += dayProfitMicros;

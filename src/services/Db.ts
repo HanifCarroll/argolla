@@ -568,9 +568,18 @@ export interface DbService {
     CommissionRecord,
     DbError | NotFoundError | CommissionStateError
   >;
-  readonly listExpenses: (
-    limit?: number
-  ) => Effect.Effect<ReadonlyArray<ShopExpense>, DbError>;
+  readonly listExpenses: (options?: {
+    readonly monthKey?: string;
+    readonly limit?: number;
+    readonly cursorIncurredAt?: string;
+    readonly cursorId?: string;
+  }) => Effect.Effect<
+    {
+      readonly expenses: ReadonlyArray<ShopExpense>;
+      readonly hasMore: boolean;
+    },
+    DbError
+  >;
   readonly createExpense: (
     input: CreateExpenseInput
   ) => Effect.Effect<ShopExpense, DbError | ValidationError>;
@@ -1167,11 +1176,24 @@ const optionalTrimmed = (
   return Effect.succeed(trimmed);
 };
 
+const MAX_MONEY_MICROS = 10_000_000_000_000;
+
+const requireSafeMoneyMicros = (
+  value: number,
+  message: string,
+  min = 0
+): Effect.Effect<number, ValidationError> => {
+  if (!Number.isSafeInteger(value) || value < min || value > MAX_MONEY_MICROS) {
+    return Effect.fail(new ValidationError({ message }));
+  }
+  return Effect.succeed(value);
+};
+
 const requireNonNegativeInt = (
   value: number,
   label: string
 ): Effect.Effect<number, ValidationError> => {
-  if (!Number.isFinite(value) || !Number.isInteger(value) || value < 0) {
+  if (!Number.isSafeInteger(value) || value < 0) {
     return Effect.fail(
       new ValidationError({
         message: `${label} must be a non-negative integer`,
@@ -1185,7 +1207,7 @@ const requirePositiveInt = (
   value: number,
   label: string
 ): Effect.Effect<number, ValidationError> => {
-  if (!Number.isFinite(value) || !Number.isInteger(value) || value <= 0) {
+  if (!Number.isSafeInteger(value) || value <= 0) {
     return Effect.fail(
       new ValidationError({ message: `${label} must be greater than zero` })
     );
@@ -1576,14 +1598,16 @@ const makeD1Service = (
         });
       }
 
-      if (!Number.isInteger(manualCost) || manualCost < 0) {
-        return yield* new ValidationError({
-          message:
-            "El costo estimado de insumos debe ser mayor o igual a cero.",
-        });
-      }
+      yield* requireSafeMoneyMicros(
+        manualCost,
+        "El costo estimado de insumos debe estar entre 0 y el límite permitido."
+      );
       const estimatedCostMicros =
         resolvedMaterials.length > 0 ? materialsCostMicros : manualCost;
+      yield* requireSafeMoneyMicros(
+        estimatedCostMicros,
+        "El costo estimado de insumos excede el límite permitido."
+      );
       return { resolvedMaterials, estimatedCostMicros };
     });
 
@@ -2090,6 +2114,33 @@ const makeD1Service = (
         const updatedAt = yield* nowIso;
         let { archivedAt } = existing;
         if (input.archived === true) {
+          if (existing.archivedAt === null) {
+            const activeCommissions = yield* withD1Client(
+              getDb,
+              (sql) =>
+                sql<{ readonly title: string; readonly client_name: string }>`
+                SELECT DISTINCT c.title, c.client_name
+                FROM commissions c
+                LEFT JOIN commission_materials cm ON cm.commission_id = c.id
+                LEFT JOIN recipe_lines rl ON rl.design_id = c.design_id
+                WHERE c.status IN (${"pending"}, ${"ready"})
+                  AND (
+                    cm.material_id = ${id}
+                    OR (c.kind = ${"catalog"} AND c.status = ${"pending"} AND rl.material_id = ${id})
+                  )
+                ORDER BY c.created_at DESC
+                LIMIT 5
+              `
+            );
+            if (activeCommissions.length > 0) {
+              const labels = activeCommissions
+                .map((c) => `«${c.title}» (${c.client_name})`)
+                .join(", ");
+              return yield* new ValidationError({
+                message: `No podés archivar este insumo porque está en un encargo activo (${labels}). Cancelá o entregá el encargo primero.`,
+              });
+            }
+          }
           archivedAt = existing.archivedAt ?? updatedAt;
         } else if (input.archived === false) {
           archivedAt = null;
@@ -2208,6 +2259,31 @@ const makeD1Service = (
           const names = referencing.map((r) => `«${r.name}»`).join(", ");
           return yield* new ValidationError({
             message: `No podés eliminar este insumo porque se usa en ${names}. Quitalo de los materiales primero.`,
+          });
+        }
+        const activeCommissions = yield* withD1Client(
+          getDb,
+          (sql) =>
+            sql<{ readonly title: string; readonly client_name: string }>`
+            SELECT DISTINCT c.title, c.client_name
+            FROM commissions c
+            LEFT JOIN commission_materials cm ON cm.commission_id = c.id
+            LEFT JOIN recipe_lines rl ON rl.design_id = c.design_id
+            WHERE c.status IN (${"pending"}, ${"ready"})
+              AND (
+                cm.material_id = ${id}
+                OR (c.kind = ${"catalog"} AND c.status = ${"pending"} AND rl.material_id = ${id})
+              )
+            ORDER BY c.created_at DESC
+            LIMIT 5
+          `
+        );
+        if (activeCommissions.length > 0) {
+          const labels = activeCommissions
+            .map((c) => `«${c.title}» (${c.client_name})`)
+            .join(", ");
+          return yield* new ValidationError({
+            message: `No podés eliminar este insumo porque está en un encargo activo (${labels}). Cancelá o entregá el encargo primero.`,
           });
         }
         const deletedAt = yield* nowIso;
@@ -2649,6 +2725,27 @@ const makeD1Service = (
         const updatedAt = yield* nowIso;
         let { archivedAt } = existing;
         if (input.archived === true) {
+          if (existing.archivedAt === null) {
+            const pendingCommissions = yield* withD1Client(
+              getDb,
+              (sql) =>
+                sql<{ readonly title: string; readonly client_name: string }>`
+                SELECT title, client_name
+                FROM commissions
+                WHERE design_id = ${id} AND status = ${"pending"}
+                ORDER BY created_at DESC
+                LIMIT 5
+              `
+            );
+            if (pendingCommissions.length > 0) {
+              const labels = pendingCommissions
+                .map((c) => `«${c.title}» (${c.client_name})`)
+                .join(", ");
+              return yield* new ValidationError({
+                message: `No podés archivar este modelo porque tiene un encargo pendiente (${labels}). Armalo o cancelalo primero.`,
+              });
+            }
+          }
           archivedAt = existing.archivedAt ?? updatedAt;
         } else if (input.archived === false) {
           archivedAt = null;
@@ -3321,7 +3418,7 @@ const makeD1Service = (
               WHERE status = ${"active"}
               GROUP BY day_key, month_key
               ORDER BY day_key DESC
-              LIMIT 365
+              LIMIT 1095
             `,
             sql<ExpensesMonthlyRollupRow>`
               SELECT substr(datetime(incurred_at, '-3 hours'), 1, 7) AS month_key,
@@ -3340,7 +3437,7 @@ const makeD1Service = (
               WHERE status = ${"active"}
               GROUP BY day_key, month_key
               ORDER BY day_key DESC
-              LIMIT 365
+              LIMIT 1095
             `,
             sql<MaterialPurchasesMonthlyRollupRow>`
               SELECT substr(datetime(recorded_at, '-3 hours'), 1, 7) AS month_key,
@@ -3420,22 +3517,24 @@ const makeD1Service = (
 
     recordSale: (input) =>
       Effect.gen(function* () {
-        if (!Number.isInteger(input.quantitySold) || input.quantitySold <= 0) {
+        if (
+          !Number.isSafeInteger(input.quantitySold) ||
+          input.quantitySold <= 0
+        ) {
           return yield* new ValidationError({
             message:
               "La cantidad vendida debe ser un número entero mayor a cero",
           });
         }
         const { quantitySold } = input;
-        if (
-          !Number.isInteger(input.unitPriceMicros) ||
-          input.unitPriceMicros < 0
-        ) {
-          return yield* new ValidationError({
-            message: "El precio unitario debe ser mayor o igual a cero",
-          });
-        }
-        const { unitPriceMicros } = input;
+        const unitPriceMicros = yield* requireSafeMoneyMicros(
+          input.unitPriceMicros,
+          "El precio unitario debe estar entre 0 y el límite permitido."
+        );
+        const checkedTotalRevenue = yield* requireSafeMoneyMicros(
+          unitPriceMicros * quantitySold,
+          "El monto total de la venta excede el límite permitido."
+        );
         const notes = yield* optionalTrimmed(
           input.notes,
           "Notas de venta",
@@ -3472,8 +3571,11 @@ const makeD1Service = (
         const saleId = yield* makeId("sal");
         const soldAt = yield* nowIso;
         const { unitCostMicros } = designWrap;
-        const totalCostMicros = unitCostMicros * quantitySold;
-        const totalRevenueMicros = unitPriceMicros * quantitySold;
+        const totalCostMicros = yield* requireSafeMoneyMicros(
+          unitCostMicros * quantitySold,
+          "El costo total de la venta excede el límite permitido."
+        );
+        const totalRevenueMicros = checkedTotalRevenue;
 
         yield* withD1Client(getDb, (sql) =>
           sql.batch([
@@ -4041,6 +4143,9 @@ const makeD1Service = (
             ? yield* sql<CommissionMaterialRow>`
                 SELECT commission_id, material_id, material_name, unit, qty_millis, unit_cost_micros
                 FROM commission_materials
+                WHERE commission_id IN (
+                  SELECT id FROM commissions ORDER BY created_at DESC LIMIT ${DEFAULT_LIMIT}
+                )
                 ORDER BY commission_id ASC, material_name ASC
               `
             : yield* sql<CommissionMaterialRow>`
@@ -4086,21 +4191,15 @@ const makeD1Service = (
             message: "La cantidad del encargo debe ser un entero mayor a cero.",
           });
         }
-        if (
-          !Number.isSafeInteger(input.unitPriceMicros) ||
-          input.unitPriceMicros < 0
-        ) {
-          return yield* new ValidationError({
-            message: "El precio debe ser mayor o igual a cero.",
-          });
-        }
+        yield* requireSafeMoneyMicros(
+          input.unitPriceMicros,
+          "El precio debe estar entre 0 y el límite permitido."
+        );
 
-        const totalPriceMicros = input.unitPriceMicros * quantity;
-        if (!Number.isSafeInteger(totalPriceMicros)) {
-          return yield* new ValidationError({
-            message: "El precio total excede el límite permitido.",
-          });
-        }
+        const totalPriceMicros = yield* requireSafeMoneyMicros(
+          input.unitPriceMicros * quantity,
+          "El precio total excede el límite permitido."
+        );
 
         const commissionId = yield* makeId("com");
         const createdAt = yield* nowIso;
@@ -4119,7 +4218,10 @@ const makeD1Service = (
           const customTitle = input.title?.trim() ?? "";
           const title =
             customTitle.length > 0 ? customTitle : designWrap.design.name;
-          const estimatedCostMicros = designWrap.unitCostMicros * quantity;
+          const estimatedCostMicros = yield* requireSafeMoneyMicros(
+            designWrap.unitCostMicros * quantity,
+            "El costo estimado excede el límite permitido."
+          );
 
           yield* withD1Client(
             getDb,
@@ -4544,12 +4646,10 @@ const makeD1Service = (
           });
         }
 
-        const unitPriceMicros = input.unitPriceMicros ?? comm.unitPriceMicros;
-        if (!Number.isSafeInteger(unitPriceMicros) || unitPriceMicros < 0) {
-          return yield* new ValidationError({
-            message: "El precio final debe ser mayor o igual a cero.",
-          });
-        }
+        const unitPriceMicros = yield* requireSafeMoneyMicros(
+          input.unitPriceMicros ?? comm.unitPriceMicros,
+          "El precio final debe estar entre 0 y el límite permitido."
+        );
         const notes =
           input.notes === undefined
             ? comm.notes
@@ -4559,17 +4659,17 @@ const makeD1Service = (
                 MAX_NOTES_LEN
               );
 
-        const totalRevenueMicros = unitPriceMicros * comm.quantity;
-        if (!Number.isSafeInteger(totalRevenueMicros)) {
-          return yield* new ValidationError({
-            message: "El monto total excede el límite permitido.",
-          });
-        }
+        const totalRevenueMicros = yield* requireSafeMoneyMicros(
+          unitPriceMicros * comm.quantity,
+          "El monto total excede el límite permitido."
+        );
 
         const saleId = yield* makeId("sal");
         const deliveredAt = yield* nowIso;
-        const totalCostMicros =
-          comm.builtCostMicros ?? comm.estimatedCostMicros;
+        const totalCostMicros = yield* requireSafeMoneyMicros(
+          comm.builtCostMicros ?? comm.estimatedCostMicros,
+          "El costo total del encargo excede el límite permitido."
+        );
         const unitCostMicros = Math.round(totalCostMicros / comm.quantity);
         const isCustomInt = comm.kind === "custom" ? 1 : 0;
         const designIdForSale = comm.designId ?? "";
@@ -4799,20 +4899,57 @@ const makeD1Service = (
         };
       }),
 
-    listExpenses: (limit = 200) =>
-      withD1Client(getDb, (sql) =>
-        Effect.gen(function* () {
-          const capped = Math.max(1, Math.min(200, Math.floor(limit)));
-          const rows = yield* sql<ShopExpenseRow>`
-            SELECT id, title, amount_micros, category, notes, incurred_at, status, voided_at
-            FROM shop_expenses
-            WHERE status = ${"active"}
-            ORDER BY incurred_at DESC, id DESC
-            LIMIT ${capped}
-          `;
-          return rows.map(mapShopExpenseRow);
-        })
-      ),
+    listExpenses: (options = {}) => {
+      const requested = options.limit ?? 50;
+      const capped = Math.max(
+        1,
+        Math.min(200, Math.floor(Number.isFinite(requested) ? requested : 50))
+      );
+      const fetchLimit = capped + 1;
+      const monthKey = options.monthKey?.trim() ?? "";
+      const cursorIncurredAt = options.cursorIncurredAt?.trim() ?? "";
+      const cursorId = options.cursorId?.trim() ?? "";
+      const hasCursor = cursorIncurredAt.length > 0 && cursorId.length > 0;
+
+      return Effect.gen(function* () {
+        const currentIso = monthKey === "__3m__" ? yield* nowIso : "";
+        const recentMonths =
+          monthKey === "__3m__" ? listRecentMonthKeys(currentIso, 3) : [];
+        return yield* withD1Client(getDb, (sql) =>
+          Effect.gen(function* () {
+            const conditions = [sql`status = ${"active"}`];
+            if (monthKey === "__3m__" && recentMonths.length > 0) {
+              const [m0, m1, m2] = recentMonths;
+              conditions.push(
+                sql`substr(datetime(incurred_at, '-3 hours'), 1, 7) IN (${m0 ?? ""}, ${m1 ?? ""}, ${m2 ?? ""})`
+              );
+            } else if (monthKey.length === 7) {
+              conditions.push(
+                sql`substr(datetime(incurred_at, '-3 hours'), 1, 7) = ${monthKey}`
+              );
+            }
+            if (hasCursor) {
+              conditions.push(
+                sql`(incurred_at < ${cursorIncurredAt} OR (incurred_at = ${cursorIncurredAt} AND id < ${cursorId}))`
+              );
+            }
+            const rows = yield* sql<ShopExpenseRow>`
+              SELECT id, title, amount_micros, category, notes, incurred_at, status, voided_at
+              FROM shop_expenses
+              WHERE ${sql.and(conditions)}
+              ORDER BY incurred_at DESC, id DESC
+              LIMIT ${fetchLimit}
+            `;
+            const hasMore = rows.length > capped;
+            const sliced = hasMore ? rows.slice(0, capped) : rows;
+            return {
+              expenses: sliced.map(mapShopExpenseRow),
+              hasMore,
+            };
+          })
+        );
+      });
+    },
 
     createExpense: (input) =>
       Effect.gen(function* () {
@@ -4821,14 +4958,11 @@ const makeD1Service = (
           "Descripción del gasto",
           MAX_NAME_LEN
         );
-        if (
-          !Number.isSafeInteger(input.amountMicros) ||
-          input.amountMicros <= 0
-        ) {
-          return yield* new ValidationError({
-            message: "El monto del gasto debe ser mayor a cero.",
-          });
-        }
+        yield* requireSafeMoneyMicros(
+          input.amountMicros,
+          "El monto del gasto debe ser mayor a cero y estar dentro del límite permitido.",
+          1
+        );
         const notes = yield* optionalTrimmed(
           input.notes,
           "Notas del gasto",
@@ -4887,21 +5021,30 @@ const makeD1Service = (
         }
         const voidedAt = yield* nowIso;
 
-        yield* withD1Client(
-          getDb,
-          (sql) =>
-            sql`
-            UPDATE shop_expenses
-            SET status = ${"voided"}, voided_at = ${voidedAt}
-            WHERE id = ${expenseId} AND status = ${"active"}
-          `
+        const persisted = yield* withD1Client(getDb, (sql) =>
+          Effect.gen(function* () {
+            yield* sql`
+              UPDATE shop_expenses
+              SET status = ${"voided"}, voided_at = ${voidedAt}
+              WHERE id = ${expenseId} AND status = ${"active"}
+            `;
+            const rows = yield* sql<ShopExpenseRow>`
+              SELECT id, title, amount_micros, category, notes, incurred_at, status, voided_at
+              FROM shop_expenses
+              WHERE id = ${expenseId}
+              LIMIT 1
+            `;
+            return rows[0] ? mapShopExpenseRow(rows[0]) : null;
+          })
         );
 
-        return {
-          ...expense,
-          status: "voided" as const,
-          voidedAt,
-        };
+        return (
+          persisted ?? {
+            ...expense,
+            status: "voided" as const,
+            voidedAt,
+          }
+        );
       }),
   };
 };

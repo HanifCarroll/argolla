@@ -183,16 +183,23 @@ const renderLocalTransferRow = (
     );
 };
 
+const hasSelectedTransferQty = (raw: string | undefined): boolean => {
+  const trimmed = (raw ?? "").trim();
+  return trimmed.length > 0 && trimmed !== "0";
+};
+
 const summarizeLocalTransfer = (
-  eligibleDesigns: ReadonlyArray<DesignWithRecipe>,
+  visibleDesigns: ReadonlyArray<DesignWithRecipe>,
   quantities: Readonly<Record<string, string>>,
   isToLocal: boolean
 ) => {
   let totalSelectedUnits = 0;
   let totalSelectedValueMicros = 0;
   let hasOverLimit = false;
+  const visibleIds = new Set<string>();
 
-  for (const entry of eligibleDesigns) {
+  for (const entry of visibleDesigns) {
+    visibleIds.add(entry.design.id);
     const raw = quantities[entry.design.id] ?? "";
     const qtyOpt = parseStrictPositiveInt(raw);
     if (Option.isSome(qtyOpt)) {
@@ -210,6 +217,11 @@ const summarizeLocalTransfer = (
       totalSelectedValueMicros += qtyOpt.value * unitVal;
     }
   }
+  for (const [designId, raw] of Object.entries(quantities)) {
+    if (!visibleIds.has(designId) && hasSelectedTransferQty(raw)) {
+      hasOverLimit = true;
+    }
+  }
   return { totalSelectedUnits, totalSelectedValueMicros, hasOverLimit };
 };
 
@@ -221,11 +233,14 @@ export function renderLocalTransferModal(
   if (!form.open) return null;
 
   const isToLocal = form.direction === "to_local";
-  const eligibleDesigns = model.workspace.designs.filter((entry) =>
-    isToLocal
-      ? entry.design.finishedStockQty > 0
-      : entry.design.localStockQty > 0
-  );
+  const eligibleDesigns = model.workspace.designs.filter((entry) => {
+    const avail = isToLocal
+      ? entry.design.finishedStockQty
+      : entry.design.localStockQty;
+    return (
+      avail > 0 || hasSelectedTransferQty(form.quantities[entry.design.id])
+    );
+  });
   const { totalSelectedUnits, totalSelectedValueMicros, hasOverLimit } =
     summarizeLocalTransfer(eligibleDesigns, form.quantities, isToLocal);
 

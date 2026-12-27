@@ -12,6 +12,7 @@ import {
   LocalTransferDirectionSchema,
   SaleChannelSchema,
   SaleRecordSchema,
+  ShopExpenseSchema,
   ShopExpenseCategorySchema,
   StockMovementSchema,
   formatUnitShort,
@@ -227,11 +228,18 @@ export const SalesPageOverrideSchema = Schema.Struct({
 });
 export type SalesPageOverride = typeof SalesPageOverrideSchema.Type;
 
+export const ExpensesPageOverrideSchema = Schema.Struct({
+  expenses: Schema.Array(ShopExpenseSchema),
+  hasMore: Schema.Boolean,
+});
+export type ExpensesPageOverride = typeof ExpensesPageOverrideSchema.Type;
+
 export const AppModel = Schema.Struct({
   route: AppRoute,
   darkMode: Schema.Boolean,
   busy: Schema.Boolean,
   salesPageOverride: Schema.NullOr(SalesPageOverrideSchema),
+  expensesPageOverride: Schema.NullOr(ExpensesPageOverrideSchema),
   optimisticSuppliers: Schema.NullOr(Schema.Array(Schema.String)),
   optimisticDesignTypes: Schema.NullOr(Schema.Array(Schema.String)),
   optimisticDesign: Schema.NullOr(DesignWithRecipeSchema),
@@ -275,6 +283,10 @@ export const AppModel = Schema.Struct({
   salesLoadError: Schema.NullOr(Schema.String),
   salesRetryAppend: Schema.Boolean,
   salesRequestSeq: Schema.Finite,
+  expensesLoading: Schema.Boolean,
+  expensesLoadError: Schema.NullOr(Schema.String),
+  expensesRetryAppend: Schema.Boolean,
+  expensesRequestSeq: Schema.Finite,
   sellForm: SellFormStateSchema,
   finishedStockAdjustForm: FinishedStockAdjustFormStateSchema,
   localTransferForm: LocalTransferFormStateSchema,
@@ -474,6 +486,16 @@ export const AppMessage = UiSchema.TaggedEnum({
     ok: Schema.Boolean,
     requestSeq: Schema.Finite,
     sales: Schema.Array(SaleRecordSchema),
+    hasMore: Schema.Boolean,
+    append: Schema.Boolean,
+    error: Schema.Option(Schema.String),
+  },
+  RequestedLoadMoreExpenses: {},
+  RequestedRetryExpenses: {},
+  CompletedLoadExpenses: {
+    ok: Schema.Boolean,
+    requestSeq: Schema.Finite,
+    expenses: Schema.Array(ShopExpenseSchema),
     hasMore: Schema.Boolean,
     append: Schema.Boolean,
     error: Schema.Option(Schema.String),

@@ -23,7 +23,6 @@ import {
   type CommissionRecord,
   type DesignWithRecipe,
   type SaleRecord,
-  type ShopExpense,
 } from "../domain/types.ts";
 import { AppRoute } from "../routes.ts";
 import { ds, renderSearchField } from "./designSystem.ts";
@@ -185,7 +184,7 @@ const renderCumulativeProfitChart = (
           .children("Evolución ganancia neta"),
         h.span
           .class(`font-semibold ${toneClass}`)
-          .children(`${isPositive ? "+" : ""}${formatMoneyMicros(finalProfit)}`)
+          .children(formatSignedMoney(finalProfit))
       ),
     h.svg
       .attr("viewBox", `0 0 ${width} ${height}`)
@@ -229,7 +228,9 @@ const renderCumulativeProfitChart = (
         h.span.children(startCoord?.pt.shortLabel ?? ""),
         midPoint ? h.span.children(midPoint.shortLabel) : null,
         h.span.children(
-          curve.length > 1 ? (lastCoord?.pt.shortLabel ?? "") : "Última venta"
+          curve.length > 1
+            ? (lastCoord?.pt.shortLabel ?? "")
+            : "Último registro"
         )
       )
   );
@@ -401,7 +402,9 @@ const renderHeroNetProfitCard = (
     renderCumulativeProfitChart(h, curve),
     renderChannelProfitSplit(h, summary),
 
-    summary.materialPurchasesMicros > 0 || summary.soldRevenueMicros > 0
+    summary.materialPurchasesMicros > 0 ||
+      summary.soldRevenueMicros > 0 ||
+      summary.extraExpensesMicros > 0
       ? h.div
           .class(
             "flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-border bg-background px-3 py-2 text-xs tabular-nums"
@@ -1078,79 +1081,122 @@ const groupSalesByDate = (
   return groups;
 };
 
+const renderExpensesListContent = (
+  h: Html.H<AppMessage>,
+  model: ViewModel,
+  visible: ViewModel["workspace"]["expenses"],
+  expensesHasMore: boolean
+) => {
+  if (model.expensesLoading && visible.length === 0) {
+    return h.p
+      .class("text-xs text-muted-foreground")
+      .children("Cargando gastos...");
+  }
+  if (visible.length === 0) {
+    return h.p
+      .class("text-xs text-muted-foreground")
+      .children("Sin gastos extras registrados en este período.");
+  }
+  return h.div.class("space-y-2.5").children(
+    h.ul.class("divide-y divide-border").children(
+      ...visible.map((exp) =>
+        h.li
+          .key(exp.id)
+          .class(
+            "flex items-center justify-between gap-3 py-2 text-xs first:pt-0 last:pb-0"
+          )
+          .children(
+            h.div
+              .class("min-w-0")
+              .children(
+                h.p
+                  .class("truncate font-semibold text-foreground")
+                  .children(exp.title),
+                h.p
+                  .class("truncate text-muted-foreground")
+                  .children(
+                    exp.notes
+                      ? `${SHOP_EXPENSE_CATEGORY_LABELS[exp.category]} · ${exp.notes}`
+                      : SHOP_EXPENSE_CATEGORY_LABELS[exp.category]
+                  )
+              ),
+            h.div.class("flex shrink-0 items-center gap-2").children(
+              h.span
+                .class("font-semibold text-foreground tabular-nums")
+                .children(`−${formatMoneyMicros(exp.amountMicros)}`),
+              Button(h, {
+                props: { disabled: model.busy },
+                onPress: AppMessage.RequestedVoidExpense({
+                  expenseId: exp.id,
+                }),
+              })
+                .class(
+                  "rounded-lg px-2 py-0.5 text-[11px] font-semibold text-muted-foreground hover:bg-muted hover:text-danger"
+                )
+                .children("Quitar")
+            )
+          )
+      )
+    ),
+    expensesHasMore
+      ? Button(h, {
+          props: { disabled: model.expensesLoading },
+          onPress: AppMessage.RequestedLoadMoreExpenses(),
+        })
+          .class(`${ds.btn.secondary} min-h-9 w-full text-xs`)
+          .children(
+            model.expensesLoading ? "Cargando gastos..." : "Cargar más gastos"
+          )
+      : null
+  );
+};
+
 const renderExpensesCard = (
   h: Html.H<AppMessage>,
-  expenses: ReadonlyArray<ShopExpense>,
-  allowedMonths: ReadonlySet<string> | null,
-  busy: boolean
+  model: ViewModel,
+  allowedMonths: ReadonlySet<string> | null
 ) => {
+  const { expenses, expensesHasMore } = model.workspace;
   const visible = expenses.filter((exp) =>
     allowedMonths
       ? allowedMonths.has(toArgentinaMonthKey(exp.incurredAt))
       : true
   );
+  const countSuffix = expensesHasMore ? "+" : "";
 
   return h.div.class(`${ds.card.base} space-y-2.5 p-3.5 sm:p-4`).children(
     h.div.class("flex items-center justify-between gap-2").children(
       h.div.children(
         h.h3
           .class("text-sm font-semibold text-foreground")
-          .children(`Gastos extras (${visible.length})`),
+          .children(`Gastos extras (${visible.length}${countSuffix})`),
         h.p
           .class("text-xs text-muted-foreground")
           .children("Bolsas, tarjetas, envíos o comisiones del período.")
       ),
       Button(h, {
-        props: { disabled: busy },
+        props: { disabled: model.busy },
         onPress: AppMessage.OpenedExpenseModal(),
       })
         .class(`${ds.btn.secondary} min-h-8 px-3 text-xs`)
         .children("+ Gasto")
     ),
-    visible.length === 0
-      ? h.p
-          .class("text-xs text-muted-foreground")
-          .children("Sin gastos extras registrados en este período.")
-      : h.ul.class("divide-y divide-border").children(
-          ...visible.map((exp) =>
-            h.li
-              .key(exp.id)
-              .class(
-                "flex items-center justify-between gap-3 py-2 text-xs first:pt-0 last:pb-0"
-              )
-              .children(
-                h.div
-                  .class("min-w-0")
-                  .children(
-                    h.p
-                      .class("truncate font-semibold text-foreground")
-                      .children(exp.title),
-                    h.p
-                      .class("truncate text-muted-foreground")
-                      .children(
-                        exp.notes
-                          ? `${SHOP_EXPENSE_CATEGORY_LABELS[exp.category]} · ${exp.notes}`
-                          : SHOP_EXPENSE_CATEGORY_LABELS[exp.category]
-                      )
-                  ),
-                h.div.class("flex shrink-0 items-center gap-2").children(
-                  h.span
-                    .class("font-semibold text-foreground tabular-nums")
-                    .children(`−${formatMoneyMicros(exp.amountMicros)}`),
-                  Button(h, {
-                    props: { disabled: busy },
-                    onPress: AppMessage.RequestedVoidExpense({
-                      expenseId: exp.id,
-                    }),
-                  })
-                    .class(
-                      "rounded-lg px-2 py-0.5 text-[11px] font-semibold text-muted-foreground hover:bg-muted hover:text-danger"
-                    )
-                    .children("Quitar")
-                )
-              )
+    model.expensesLoadError
+      ? h.div
+          .class(
+            "flex items-center justify-between gap-2 rounded-xl border border-danger/30 bg-danger-subtle px-3 py-2 text-xs text-danger"
           )
-        )
+          .children(
+            h.span.children(model.expensesLoadError),
+            Button(h, {
+              props: { disabled: model.expensesLoading },
+              onPress: AppMessage.RequestedRetryExpenses(),
+            })
+              .class(`${ds.btn.secondary} min-h-7 px-2.5 text-[11px]`)
+              .children("Reintentar")
+          )
+      : null,
+    renderExpensesListContent(h, model, visible, expensesHasMore)
   );
 };
 
@@ -1287,7 +1333,7 @@ const renderSalesHistorySection = (
           )
         : null
     ),
-    renderExpensesCard(h, model.workspace.expenses, allowedMonths, model.busy)
+    renderExpensesCard(h, model, allowedMonths)
   );
 };
 
@@ -1485,7 +1531,8 @@ export function renderStockView(h: Html.H<AppMessage>, model: ViewModel) {
   const currentMonthKey = toArgentinaMonthKey(serverNowIso);
   const availableMonths = listAvailableSaleMonthsFromRollups(
     salesMonthlyRollups,
-    expensesMonthlyRollups
+    expensesMonthlyRollups,
+    materialPurchasesMonthlyRollups
   );
   const selectedPeriod = resolveSelectedPeriod(
     model.salesMonthFilter,
@@ -1514,7 +1561,12 @@ export function renderStockView(h: Html.H<AppMessage>, model: ViewModel) {
   const curve = computeCumulativeProfitCurve(
     salesDailyProfitSeries,
     allowedMonths,
-    expensesDailySeries
+    expensesDailySeries,
+    {
+      expectedTotalNetMicros: summary.netProfitMicros,
+      fallbackPeriodKey: singleMonthKey,
+      hasActivity: summary.soldUnits > 0 || summary.extraExpensesMicros > 0,
+    }
   );
   const filteredSoldUnits = computeFilteredSoldUnitsFromRollups(
     salesMonthlyRollups,

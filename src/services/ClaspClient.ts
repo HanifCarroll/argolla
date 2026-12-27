@@ -77,6 +77,7 @@ export const WorkspaceSnapshotSchema = Schema.Struct({
   ),
   commissions: Schema.Array(CommissionRecordSchema),
   expenses: Schema.Array(ShopExpenseSchema),
+  expensesHasMore: Schema.Boolean,
 });
 export type WorkspaceSnapshot = typeof WorkspaceSnapshotSchema.Type;
 
@@ -291,11 +292,35 @@ export const SalesPageCommandResultSchema = Schema.Union([
 ]);
 export type SalesPageCommandResult = typeof SalesPageCommandResultSchema.Type;
 
+export const ExpensesPageCommandResultSchema = Schema.Union([
+  Schema.Struct({
+    ok: Schema.Literal(true),
+    requestSeq: Schema.Finite,
+    expenses: Schema.Array(ShopExpenseSchema),
+    hasMore: Schema.Boolean,
+    append: Schema.Boolean,
+  }),
+  Schema.Struct({
+    ok: Schema.Literal(false),
+    requestSeq: Schema.Finite,
+    message: Schema.String,
+  }),
+]);
+export type ExpensesPageCommandResult =
+  typeof ExpensesPageCommandResultSchema.Type;
+
 export interface ListSalesPayload {
   readonly monthKey: string | null;
   readonly channel: SaleChannel | null;
   readonly limit: number;
   readonly cursorSoldAt: string | null;
+  readonly cursorId: string | null;
+}
+
+export interface ListExpensesPayload {
+  readonly monthKey: string | null;
+  readonly limit: number;
+  readonly cursorIncurredAt: string | null;
   readonly cursorId: string | null;
 }
 
@@ -439,6 +464,13 @@ export interface ClaspClientService {
   readonly listSales: (payload: ListSalesPayload) => Effect.Effect<
     {
       readonly sales: ReadonlyArray<SaleRecord>;
+      readonly hasMore: boolean;
+    },
+    ClaspActionError
+  >;
+  readonly listExpenses: (payload: ListExpensesPayload) => Effect.Effect<
+    {
+      readonly expenses: ReadonlyArray<ShopExpense>;
       readonly hasMore: boolean;
     },
     ClaspActionError
@@ -610,6 +642,7 @@ export const EMPTY_WORKSPACE: WorkspaceSnapshot = {
   materialPurchasesMonthlyRollups: [],
   commissions: [],
   expenses: [],
+  expensesHasMore: false,
 };
 
 export class ClaspClient extends Context.Service<
@@ -963,6 +996,26 @@ export class ClaspClient extends Context.Service<
               readonly sales: ReadonlyArray<SaleRecord>;
               readonly hasMore: boolean;
             }>(`/api/sales?${params.toString()}`);
+          },
+          catch: (cause) =>
+            new ClaspActionError({
+              message: cause instanceof Error ? cause.message : String(cause),
+            }),
+        }),
+
+      listExpenses: (payload) =>
+        Effect.tryPromise({
+          try: async () => {
+            const params = new URLSearchParams();
+            params.set("limit", String(payload.limit));
+            if (payload.monthKey) params.set("month", payload.monthKey);
+            if (payload.cursorIncurredAt)
+              params.set("cursorIncurredAt", payload.cursorIncurredAt);
+            if (payload.cursorId) params.set("cursorId", payload.cursorId);
+            return await fetchJson<{
+              readonly expenses: ReadonlyArray<ShopExpense>;
+              readonly hasMore: boolean;
+            }>(`/api/expenses?${params.toString()}`);
           },
           catch: (cause) =>
             new ClaspActionError({
@@ -1467,6 +1520,7 @@ export class ClaspClient extends Context.Service<
           failedCount: 0,
         }),
       listSales: () => Effect.succeed({ sales: [], hasMore: false }),
+      listExpenses: () => Effect.succeed({ expenses: [], hasMore: false }),
       recordSale: (payload) =>
         Effect.succeed({
           id: "sal-test-1",
@@ -2277,6 +2331,50 @@ export class LoadSalesCommand extends Command.Service<LoadSalesCommand>()(
   );
 }
 
+export class LoadExpensesCommand extends Command.Service<LoadExpensesCommand>()(
+  "argolla/LoadExpenses",
+  {
+    args: {
+      requestSeq: Schema.Finite,
+      monthKey: Schema.NullOr(Schema.String),
+      limit: Schema.Finite,
+      cursorIncurredAt: Schema.NullOr(Schema.String),
+      cursorId: Schema.NullOr(Schema.String),
+      append: Schema.Boolean,
+    },
+    success: ExpensesPageCommandResultSchema,
+  }
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const client = yield* ClaspClient;
+      return (payload) =>
+        Effect.match(
+          client.listExpenses({
+            monthKey: payload.monthKey,
+            limit: payload.limit,
+            cursorIncurredAt: payload.cursorIncurredAt,
+            cursorId: payload.cursorId,
+          }),
+          {
+            onSuccess: (res) => ({
+              ok: true as const,
+              requestSeq: payload.requestSeq,
+              expenses: [...res.expenses],
+              hasMore: res.hasMore,
+              append: payload.append,
+            }),
+            onFailure: (err) => ({
+              ok: false as const,
+              requestSeq: payload.requestSeq,
+              message: err.message,
+            }),
+          }
+        );
+    })
+  );
+}
+
 export class RecordSaleCommand extends Command.Service<RecordSaleCommand>()(
   "argolla/RecordSale",
   {
@@ -2626,6 +2724,7 @@ export const ClaspCommandsLayer = Layer.mergeAll(
   PreparePhotoFileCommand.layer,
   PreparePhotoFilesCommand.layer,
   LoadSalesCommand.layer,
+  LoadExpensesCommand.layer,
   RecordSaleCommand.layer,
   VoidSaleCommand.layer,
   AdjustFinishedStockCommand.layer,
