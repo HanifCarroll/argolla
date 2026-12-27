@@ -11,6 +11,9 @@ Argolla replaces ambiguous words like "piece", "component", and "item" with cano
 | **Purchase** | A restocking event for a Material. Records quantity bought and total or unit cost, increments stock, updates the Material's current unit cost, and appends an entry to Price History. | restock, invoice line | `Bought 200 pcs` of `6mm Freshwater Pearl` for `$24.00` (`$0.12/pcs`) |
 | **Finished Stock** | Count of completed units of a Design ready to sell (`En stock`). Incremented by Builds and manual adjustments, decremented by Sales. | ready inventory | `4 en stock` for `Collar Perla Barroca` |
 | **Sale** | A completed direct (`Venta directa`) or wholesale (`Venta a local`) sale of one or more finished units, snapshotting unit price and unit material cost at the time of sale (supports Undo). | order, checkout | Sold `2 × Collar Perla Barroca` direct for `$48.000` (`+$31.200` profit) |
+| **Local Stock** | Finished units of a Design left at a store on consignment (`En el local`, `designs.local_stock_qty`). Remains unpaid inventory until marked sold (`Se vendió`) or brought back (`Traer`). | showroom stock, consignment | `3 en el local` of `Collar Perla Barroca` |
+| **Commission** | A direct client order (`Encargo`) for either an existing catalog Design or a one-off custom piece (`A medida`). Flows `Por armar` → `Lista` (deducting materials) → `Entregado` (recording a direct Sale). | custom order, pedido | `Martina G.` ordered `Pulsera piedra verde` (`A medida`) |
+| **Shop Expense** | An optional non-material business expense (`Gasto extra`: packaging, shipping, or store fees) deducted from accumulated net profit and cash balance. | overhead, gasto | `Bolsitas y tarjetas` for `$18.000` |
 
 ## Integer Representation Rules
 

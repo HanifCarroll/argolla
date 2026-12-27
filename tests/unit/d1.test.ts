@@ -1249,4 +1249,339 @@ describe("Clasp D1 persistence and end-to-end HTTP workflows via Miniflare", () 
       await handler.dispose();
     }
   });
+
+  it("handles local consignment transfers, direct catalog & custom commissions, extra expenses, and profit rollups", async () => {
+    const layer = makeServerRouterLayer({
+      document: (rendered) =>
+        `<!doctype html><html><head>${rendered.head}</head><body><div id="app">${rendered.html}</div></body></html>`,
+    }).pipe(
+      Layer.provideMerge(
+        Layer.mergeAll(AppConfig.testLayer(), Db.fromD1(d1), Auth.testLayer())
+      )
+    );
+    const handler = HttpRouter.toWebHandler(layer, { disableLogger: true });
+    await handler.ready();
+    try {
+      const matRes = await handler.handler(
+        new Request(`${ORIGIN}/api/materials`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            name: "Perla Consignación",
+            category: "pearl",
+            supplierName: "Once Perlas",
+            unit: "pcs",
+            stockQtyMillis: toQtyMillis(100),
+            lowStockThresholdMillis: toQtyMillis(10),
+            currentUnitCostMicros: toCostMicros(200),
+          }),
+        })
+      );
+      expect(matRes.status).toBe(201);
+      const mat = (await matRes.json()) as { readonly id: string };
+
+      const purchaseRes = await handler.handler(
+        new Request(`${ORIGIN}/api/materials/${mat.id}/purchases`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            quantityMillis: toQtyMillis(50),
+            totalCostMicros: toCostMicros(10_000),
+            supplierName: "Once Perlas",
+          }),
+        })
+      );
+      expect(purchaseRes.status).toBe(201);
+
+      const desRes = await handler.handler(
+        new Request(`${ORIGIN}/api/designs`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            name: "Collar Consignación",
+            category: "necklace",
+            wholesalePriceMicros: toCostMicros(15_000),
+            retailPriceMicros: toCostMicros(24_000),
+            recipe: [{ materialId: mat.id, qtyPerUnitMillis: toQtyMillis(10) }],
+          }),
+        })
+      );
+      expect(desRes.status).toBe(201);
+      const des = (await desRes.json()) as {
+        readonly design: { readonly id: string };
+      };
+
+      const buildRes = await handler.handler(
+        new Request(`${ORIGIN}/api/builds`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({ designId: des.design.id, quantityBuilt: 5 }),
+        })
+      );
+      expect(buildRes.status).toBe(201);
+
+      const toLocalRes = await handler.handler(
+        new Request(`${ORIGIN}/api/local-transfers`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            direction: "to_local",
+            items: [{ designId: des.design.id, quantity: 3 }],
+            notes: "Showroom Palermo",
+          }),
+        })
+      );
+      expect(toLocalRes.status).toBe(201);
+      const toLocalBody = (await toLocalRes.json()) as {
+        readonly transfers: ReadonlyArray<{
+          readonly studioBalanceAfter: number;
+          readonly localBalanceAfter: number;
+        }>;
+      };
+      expect(toLocalBody.transfers[0]?.studioBalanceAfter).toBe(2);
+      expect(toLocalBody.transfers[0]?.localBalanceAfter).toBe(3);
+
+      const overTransferRes = await handler.handler(
+        new Request(`${ORIGIN}/api/local-transfers`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            direction: "to_local",
+            items: [{ designId: des.design.id, quantity: 5 }],
+          }),
+        })
+      );
+      expect(overTransferRes.status).toBe(409);
+
+      const localSaleRes = await handler.handler(
+        new Request(`${ORIGIN}/api/sales`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            designId: des.design.id,
+            quantitySold: 2,
+            channel: "wholesale",
+            stockSource: "local",
+            unitPriceMicros: toCostMicros(15_000),
+          }),
+        })
+      );
+      expect(localSaleRes.status).toBe(201);
+      const localSale = (await localSaleRes.json()) as {
+        readonly id: string;
+        readonly stockSource: string;
+      };
+      expect(localSale.stockSource).toBe("local");
+
+      const voidLocalRes = await handler.handler(
+        new Request(`${ORIGIN}/api/sales/${localSale.id}/void`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(voidLocalRes.status).toBe(200);
+      const voidLocalAgain = await handler.handler(
+        new Request(`${ORIGIN}/api/sales/${localSale.id}/void`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(voidLocalAgain.status).toBe(409);
+
+      const fromLocalRes = await handler.handler(
+        new Request(`${ORIGIN}/api/local-transfers`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            direction: "from_local",
+            items: [{ designId: des.design.id, quantity: 1 }],
+          }),
+        })
+      );
+      expect(fromLocalRes.status).toBe(201);
+      const fromLocalBody = (await fromLocalRes.json()) as {
+        readonly transfers: ReadonlyArray<{
+          readonly studioBalanceAfter: number;
+          readonly localBalanceAfter: number;
+        }>;
+      };
+      expect(fromLocalBody.transfers[0]?.studioBalanceAfter).toBe(3);
+      expect(fromLocalBody.transfers[0]?.localBalanceAfter).toBe(2);
+
+      const catComRes = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            clientName: "Martina G.",
+            kind: "catalog",
+            designId: des.design.id,
+            quantity: 1,
+            unitPriceMicros: toCostMicros(26_000),
+            notes: "42 cm",
+          }),
+        })
+      );
+      expect(catComRes.status).toBe(201);
+      const catCom = (await catComRes.json()) as { readonly id: string };
+
+      const buildCatComRes = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions/${catCom.id}/build`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(buildCatComRes.status).toBe(200);
+      const builtCatCom = (await buildCatComRes.json()) as {
+        readonly status: string;
+        readonly materialsDeducted: boolean;
+      };
+      expect(builtCatCom.status).toBe("ready");
+      expect(builtCatCom.materialsDeducted).toBeTruthy();
+
+      const deliverCatComRes = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions/${catCom.id}/deliver`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({}),
+        })
+      );
+      expect(deliverCatComRes.status).toBe(200);
+      const deliveredCat = (await deliverCatComRes.json()) as {
+        readonly commission: { readonly status: string };
+        readonly sale: {
+          readonly id: string;
+          readonly channel: string;
+          readonly stockSource: string;
+          readonly clientName: string;
+        };
+      };
+      expect(deliveredCat.commission.status).toBe("delivered");
+      expect(deliveredCat.sale.channel).toBe("direct");
+      expect(deliveredCat.sale.stockSource).toBe("commission");
+      expect(deliveredCat.sale.clientName).toBe("Martina G.");
+
+      const voidComSaleRes = await handler.handler(
+        new Request(`${ORIGIN}/api/sales/${deliveredCat.sale.id}/void`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(voidComSaleRes.status).toBe(200);
+
+      const cancelCatComRes = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions/${catCom.id}/cancel`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(cancelCatComRes.status).toBe(200);
+      const cancelAgainRes = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions/${catCom.id}/cancel`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(cancelAgainRes.status).toBe(409);
+
+      const customComRes = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            clientName: "Sofi R.",
+            kind: "custom",
+            title: "Pulsera piedra verde + dije luna",
+            quantity: 1,
+            unitPriceMicros: toCostMicros(22_000),
+            materials: [{ materialId: mat.id, qtyMillis: toQtyMillis(5) }],
+          }),
+        })
+      );
+      expect(customComRes.status).toBe(201);
+      const customCom = (await customComRes.json()) as { readonly id: string };
+
+      const buildCustomRes = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions/${customCom.id}/build`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(buildCustomRes.status).toBe(200);
+
+      const deliverCustomRes = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions/${customCom.id}/deliver`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({}),
+        })
+      );
+      expect(deliverCustomRes.status).toBe(200);
+      const deliveredCustom = (await deliverCustomRes.json()) as {
+        readonly sale: {
+          readonly isCustom: boolean;
+          readonly totalRevenueMicros: number;
+          readonly totalCostMicros: number;
+        };
+      };
+      expect(deliveredCustom.sale.isCustom).toBeTruthy();
+      expect(deliveredCustom.sale.totalRevenueMicros).toBe(
+        toCostMicros(22_000)
+      );
+      expect(deliveredCustom.sale.totalCostMicros).toBe(toCostMicros(1000));
+
+      const expRes = await handler.handler(
+        new Request(`${ORIGIN}/api/expenses`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            title: "Bolsitas y tarjetas",
+            amountMicros: toCostMicros(4500),
+            category: "packaging",
+          }),
+        })
+      );
+      expect(expRes.status).toBe(201);
+      const exp = (await expRes.json()) as { readonly id: string };
+
+      const wsRes = await handler.handler(
+        new Request(`${ORIGIN}/api/workspace`)
+      );
+      expect(wsRes.status).toBe(200);
+      const ws = (await wsRes.json()) as {
+        readonly salesDailyProfitSeries: ReadonlyArray<{
+          readonly soldQty: number;
+        }>;
+        readonly expensesMonthlyRollups: ReadonlyArray<{
+          readonly totalAmountMicros: number;
+        }>;
+        readonly materialPurchasesMonthlyRollups: ReadonlyArray<{
+          readonly totalCostMicros: number;
+        }>;
+        readonly expenses: ReadonlyArray<{ readonly id: string }>;
+      };
+      expect(ws.salesDailyProfitSeries.length).toBeGreaterThan(0);
+      expect(
+        ws.expensesMonthlyRollups.some(
+          (r) => r.totalAmountMicros >= toCostMicros(4500)
+        )
+      ).toBeTruthy();
+      expect(
+        ws.materialPurchasesMonthlyRollups.some(
+          (r) => r.totalCostMicros >= toCostMicros(10_000)
+        )
+      ).toBeTruthy();
+      expect(ws.expenses.some((e) => e.id === exp.id)).toBeTruthy();
+
+      const voidExpRes = await handler.handler(
+        new Request(`${ORIGIN}/api/expenses/${exp.id}/void`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(voidExpRes.status).toBe(200);
+    } finally {
+      await handler.dispose();
+    }
+  });
 });

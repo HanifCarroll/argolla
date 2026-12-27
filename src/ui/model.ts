@@ -8,8 +8,11 @@ import {
   MaterialCategorySchema,
   MaterialPriceHistorySchema,
   MaterialUnitSchema,
+  CommissionKindSchema,
+  LocalTransferDirectionSchema,
   SaleChannelSchema,
   SaleRecordSchema,
+  ShopExpenseCategorySchema,
   StockMovementSchema,
   formatUnitShort,
   toCostMicros,
@@ -147,7 +150,11 @@ export const RecipeEditorStateSchema = Schema.Struct({
 });
 export type RecipeEditorState = typeof RecipeEditorStateSchema.Type;
 
-export const StockTabModeSchema = Schema.Literals(["in_stock", "sold"]);
+export const StockTabModeSchema = Schema.Literals([
+  "in_stock",
+  "commissions",
+  "sold",
+]);
 export type StockTabMode = typeof StockTabModeSchema.Type;
 
 export const SalesChannelFilterSchema = Schema.Literals([
@@ -160,8 +167,10 @@ export type SalesChannelFilter = typeof SalesChannelFilterSchema.Type;
 export const SellFormStateSchema = Schema.Struct({
   open: Schema.Boolean,
   designId: Schema.NullOr(Schema.String),
+  stockSource: Schema.Literals(["studio", "local"]),
   quantity: Schema.String,
   channel: SaleChannelSchema,
+  clientName: Schema.String,
   unitPrice: Schema.String,
   notes: Schema.String,
 });
@@ -176,6 +185,41 @@ export const FinishedStockAdjustFormStateSchema = Schema.Struct({
 });
 export type FinishedStockAdjustFormState =
   typeof FinishedStockAdjustFormStateSchema.Type;
+
+export const LocalTransferFormStateSchema = Schema.Struct({
+  open: Schema.Boolean,
+  direction: LocalTransferDirectionSchema,
+  quantities: Schema.Record(Schema.String, Schema.String),
+  notes: Schema.String,
+});
+export type LocalTransferFormState = typeof LocalTransferFormStateSchema.Type;
+
+export const CommissionFormStateSchema = Schema.Struct({
+  open: Schema.Boolean,
+  kind: CommissionKindSchema,
+  clientName: Schema.String,
+  designId: Schema.String,
+  title: Schema.String,
+  quantity: Schema.String,
+  unitPrice: Schema.String,
+  manualCost: Schema.String,
+  materials: Schema.Array(RecipeDraftLineSchema),
+  addMaterialId: Schema.String,
+  addMaterialQuery: Schema.String,
+  addMaterialOpen: Schema.Boolean,
+  addQty: Schema.String,
+  notes: Schema.String,
+});
+export type CommissionFormState = typeof CommissionFormStateSchema.Type;
+
+export const ExpenseFormStateSchema = Schema.Struct({
+  open: Schema.Boolean,
+  title: Schema.String,
+  amount: Schema.String,
+  category: ShopExpenseCategorySchema,
+  notes: Schema.String,
+});
+export type ExpenseFormState = typeof ExpenseFormStateSchema.Type;
 
 export const SalesPageOverrideSchema = Schema.Struct({
   sales: Schema.Array(SaleRecordSchema),
@@ -233,6 +277,9 @@ export const AppModel = Schema.Struct({
   salesRequestSeq: Schema.Finite,
   sellForm: SellFormStateSchema,
   finishedStockAdjustForm: FinishedStockAdjustFormStateSchema,
+  localTransferForm: LocalTransferFormStateSchema,
+  commissionForm: CommissionFormStateSchema,
+  expenseForm: ExpenseFormStateSchema,
 });
 export type AppModel = typeof AppModel.Type;
 export type ViewModel = AppModel & {
@@ -432,16 +479,76 @@ export const AppMessage = UiSchema.TaggedEnum({
     error: Schema.Option(Schema.String),
   },
 
-  OpenedSellModal: { designId: Schema.String },
+  OpenedSellModal: {
+    designId: Schema.String,
+    stockSource: Schema.optional(Schema.Literals(["studio", "local"])),
+  },
   ClosedSellModal: {},
   SteppedSellQty: { delta: Schema.Finite },
   SelectedSellChannel: { channel: SaleChannelSchema },
   UpdatedSellField: {
-    field: Schema.Literals(["quantity", "unitPrice", "notes"]),
+    field: Schema.Literals(["quantity", "unitPrice", "clientName", "notes"]),
     value: Schema.String,
   },
   SubmittedSale: {},
   RequestedVoidSale: { saleId: Schema.String },
+
+  OpenedLocalTransferModal: {
+    direction: LocalTransferDirectionSchema,
+    designId: Schema.optional(Schema.NullOr(Schema.String)),
+  },
+  ClosedLocalTransferModal: {},
+  UpdatedLocalTransferQty: {
+    designId: Schema.String,
+    value: Schema.String,
+  },
+  SteppedLocalTransferQty: {
+    designId: Schema.String,
+    delta: Schema.Finite,
+  },
+  UpdatedLocalTransferNotes: { value: Schema.String },
+  SubmittedLocalTransfer: {},
+
+  OpenedCommissionModal: {
+    kind: Schema.optional(CommissionKindSchema),
+  },
+  ClosedCommissionModal: {},
+  SelectedCommissionKind: { kind: CommissionKindSchema },
+  UpdatedCommissionField: {
+    field: Schema.Literals([
+      "clientName",
+      "designId",
+      "title",
+      "quantity",
+      "unitPrice",
+      "manualCost",
+      "addMaterialQuery",
+      "addQty",
+      "notes",
+    ]),
+    value: Schema.String,
+  },
+  OpenedCommissionMaterialPicker: {},
+  SelectedCommissionMaterialOption: { materialId: Schema.String },
+  AddedCommissionMaterialLine: {},
+  UpdatedCommissionMaterialQty: {
+    materialId: Schema.String,
+    value: Schema.String,
+  },
+  RemovedCommissionMaterialLine: { materialId: Schema.String },
+  SubmittedCommission: {},
+  RequestedBuildCommission: { commissionId: Schema.String },
+  RequestedDeliverCommission: { commissionId: Schema.String },
+  RequestedCancelCommission: { commissionId: Schema.String },
+
+  OpenedExpenseModal: {},
+  ClosedExpenseModal: {},
+  UpdatedExpenseField: {
+    field: Schema.Literals(["title", "amount", "category", "notes"]),
+    value: Schema.String,
+  },
+  SubmittedExpense: {},
+  RequestedVoidExpense: { expenseId: Schema.String },
 
   OpenedFinishedStockAdjustModal: {
     designId: Schema.NullOr(Schema.String),
@@ -458,7 +565,14 @@ export const AppMessage = UiSchema.TaggedEnum({
     ok: Schema.Boolean,
     message: Schema.String,
     resetScope: Schema.optional(
-      Schema.Literals(["all", "sell", "finishedStockAdjust"])
+      Schema.Literals([
+        "all",
+        "sell",
+        "finishedStockAdjust",
+        "localTransfer",
+        "commission",
+        "expense",
+      ])
     ),
   },
 });
@@ -561,8 +675,10 @@ export const EMPTY_RECIPE_EDITOR: RecipeEditorState = {
 export const EMPTY_SELL_FORM: SellFormState = {
   open: false,
   designId: null,
+  stockSource: "studio",
   quantity: "1",
   channel: "direct",
+  clientName: "",
   unitPrice: "",
   notes: "",
 };
@@ -572,6 +688,38 @@ export const EMPTY_FINISHED_STOCK_ADJUST_FORM: FinishedStockAdjustFormState = {
   designId: "",
   direction: "add",
   amount: "1",
+  notes: "",
+};
+
+export const EMPTY_LOCAL_TRANSFER_FORM: LocalTransferFormState = {
+  open: false,
+  direction: "to_local",
+  quantities: {},
+  notes: "",
+};
+
+export const EMPTY_COMMISSION_FORM: CommissionFormState = {
+  open: false,
+  kind: "catalog",
+  clientName: "",
+  designId: "",
+  title: "",
+  quantity: "1",
+  unitPrice: "",
+  manualCost: "",
+  materials: [],
+  addMaterialId: "",
+  addMaterialQuery: "",
+  addMaterialOpen: false,
+  addQty: "",
+  notes: "",
+};
+
+export const EMPTY_EXPENSE_FORM: ExpenseFormState = {
+  open: false,
+  title: "",
+  amount: "",
+  category: "packaging",
   notes: "",
 };
 

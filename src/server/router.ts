@@ -136,6 +136,8 @@ const SystemHandlers = HttpApiBuilder.group(AppApi, "system", (handlers) =>
           forecast,
           salesPage,
           salesAggregates,
+          commissions,
+          expenses,
         ] = yield* Effect.all([
           auth.authenticateRequest(webRequest),
           db.listMaterials(),
@@ -145,6 +147,8 @@ const SystemHandlers = HttpApiBuilder.group(AppApi, "system", (handlers) =>
           db.getForecastSnapshot,
           db.listSales({ limit: 50 }),
           db.getSalesAggregates,
+          db.listCommissions(),
+          db.listExpenses(50),
         ]);
 
         return {
@@ -161,6 +165,13 @@ const SystemHandlers = HttpApiBuilder.group(AppApi, "system", (handlers) =>
           salesHasMore: salesPage.hasMore,
           salesMonthlyRollups: [...salesAggregates.monthlyRollups],
           salesDesignTotals: [...salesAggregates.designTotals],
+          salesDailyProfitSeries: [...salesAggregates.dailyProfitSeries],
+          expensesMonthlyRollups: [...salesAggregates.expensesMonthlyRollups],
+          materialPurchasesMonthlyRollups: [
+            ...salesAggregates.materialPurchasesMonthlyRollups,
+          ],
+          commissions: [...commissions],
+          expenses: [...expenses],
         };
       })
     )
@@ -370,6 +381,65 @@ const SalesHandlers = HttpApiBuilder.group(AppApi, "sales", (handlers) =>
       Effect.gen(function* () {
         const db = yield* Db;
         return yield* db.adjustFinishedStock(params.id, payload);
+      })
+    )
+    .handle("transferLocalStock", ({ payload }) =>
+      Effect.gen(function* () {
+        const db = yield* Db;
+        const result = yield* db.transferLocalStock(payload);
+        return { transfers: [...result.transfers] };
+      })
+    )
+    .handle("listCommissions", ({ query }) =>
+      Effect.gen(function* () {
+        const db = yield* Db;
+        const commissions = yield* db.listCommissions({
+          includeClosed: query.includeClosed === "true",
+        });
+        return { commissions: [...commissions] };
+      })
+    )
+    .handle("createCommission", ({ payload }) =>
+      Effect.gen(function* () {
+        const db = yield* Db;
+        return yield* db.createCommission(payload);
+      })
+    )
+    .handle("buildCommission", ({ params }) =>
+      Effect.gen(function* () {
+        const db = yield* Db;
+        return yield* db.buildCommission(params.id);
+      })
+    )
+    .handle("deliverCommission", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const db = yield* Db;
+        return yield* db.deliverCommission(params.id, payload);
+      })
+    )
+    .handle("cancelCommission", ({ params }) =>
+      Effect.gen(function* () {
+        const db = yield* Db;
+        return yield* db.cancelCommission(params.id);
+      })
+    )
+    .handle("listExpenses", () =>
+      Effect.gen(function* () {
+        const db = yield* Db;
+        const expenses = yield* db.listExpenses(50);
+        return { expenses: [...expenses] };
+      })
+    )
+    .handle("createExpense", ({ payload }) =>
+      Effect.gen(function* () {
+        const db = yield* Db;
+        return yield* db.createExpense(payload);
+      })
+    )
+    .handle("voidExpense", ({ params }) =>
+      Effect.gen(function* () {
+        const db = yield* Db;
+        return yield* db.voidExpense(params.id);
       })
     )
 );

@@ -8,7 +8,7 @@ Quantities on the wire use integer `qtyMillis` (`1000 = 1.000` unit) and costs u
 
 - `GET /api/health` → `200 { ok, runtime, dbOk, authConfigured }`
 - `GET /api/me` → `200 { email, displayName, expiresAt } | null`
-- `GET /api/workspace` → `200 { user, serverNowIso, materials, designs, customDesignTypes, suppliers, forecasts, lowStockMaterials, recentBuilds, sales, salesHasMore, salesMonthlyRollups, salesDesignTotals }`
+- `GET /api/workspace` → `200 { user, serverNowIso, materials, designs, customDesignTypes, suppliers, forecasts, lowStockMaterials, recentBuilds, sales, salesHasMore, salesMonthlyRollups, salesDesignTotals, salesDailyProfitSeries, expensesMonthlyRollups, materialPurchasesMonthlyRollups, commissions, expenses }`
 - `GET /auth/google` → `302` redirect to Google OAuth consent with PKCE `S256` + `HttpOnly` `clasp_oauth_tx` cookie
 - `GET /auth/google/callback` → verifies `state` + PKCE, checks `email_verified && ALLOWED_EMAILS`, creates D1 session, sets 1-year `argolla_session` cookie, redirects `302` to `/`
 - `POST /auth/logout` → deletes D1 session, clears `argolla_session` cookie, redirects `302` to `/login` (or `200 { ok: true }` for JSON `Accept`)
@@ -49,11 +49,24 @@ Quantities on the wire use integer `qtyMillis` (`1000 = 1.000` unit) and costs u
   - Payload: `{ designId, quantityBuilt, notes? }`
 - `POST /api/builds/:id/void` → `200 BuildRecord` (restores materials and decrements `designs.finished_stock_qty` by `finished_stock_added`, or `409 BuildAlreadyVoidedError` / `409 InsufficientFinishedStockError`)
 
-## Finished Stock & Sales
+## Finished Stock, Consignment, Commissions & Sales
 
-- `GET /api/sales` → `200 { sales: SaleRecord[], hasMore: boolean }` (supports `?month=YYYY-MM`, `?channel=direct|wholesale`, `?limit=`, `?cursorSoldAt=`, `?cursorId=` keyset pagination)
-- `POST /api/sales` → `201 SaleRecord` (deducts `designs.finished_stock_qty` and snapshots `unitCostMicros` + `unitPriceMicros`, or `409 InsufficientFinishedStockError`)
-  - Payload: `{ designId, quantitySold, channel ("direct" | "wholesale"), unitPriceMicros, notes? }`
-- `POST /api/sales/:id/void` → `200 SaleRecord` (restores `designs.finished_stock_qty` idempotently, or `409 SaleAlreadyVoidedError`)
+- `GET /api/sales` → `200 { sales: SaleRecord[], hasMore: boolean }` (supports `?month=YYYY-MM` or `__3m__`, `?channel=direct|wholesale`, `?limit=`, `?cursorSoldAt=`, `?cursorId=` keyset pagination)
+- `POST /api/sales` → `201 SaleRecord` (deducts `designs.finished_stock_qty` when `stockSource="studio"` or `designs.local_stock_qty` when `stockSource="local"`, snapshots `unitCostMicros` + `unitPriceMicros`, or `409 InsufficientFinishedStockError`)
+  - Payload: `{ designId, quantitySold, channel ("direct" | "wholesale"), stockSource? ("studio" | "local"), clientName?, unitPriceMicros, notes? }`
+- `POST /api/sales/:id/void` → `200 SaleRecord` (restores `designs.finished_stock_qty`, `designs.local_stock_qty`, or returns linked commission to `ready` idempotently, or `409 SaleAlreadyVoidedError`)
 - `POST /api/designs/:id/finished-stock` → `200 { design: DesignWithRecipe, adjustment: FinishedStockAdjustment }` (or `409 InsufficientFinishedStockError`)
   - Payload: `{ deltaQty, notes? }`
+- `POST /api/local-transfers` → `201 { transfers: LocalStockTransfer[] }` (atomically moves one or more designs between studio stock and local consignment `designs.local_stock_qty`, or `409 InsufficientFinishedStockError`)
+  - Payload: `{ direction ("to_local" | "from_local"), items: Array<{ designId, quantity }>, notes? }`
+- `GET /api/commissions` → `200 { commissions: CommissionRecord[] }` (supports `?includeClosed=true`)
+- `POST /api/commissions` → `201 CommissionRecord` (creates a direct client commission from an existing catalog Design or a one-off `custom` piece with optional materials or manual cost)
+  - Payload: `{ clientName, kind ("catalog" | "custom"), designId?, title?, quantity?, unitPriceMicros, manualCostMicros?, materials?: Array<{ materialId, qtyMillis }>, notes? }`
+- `POST /api/commissions/:id/build` → `200 CommissionRecord` (atomically deducts recipe/custom materials, snapshots costs, and moves status `pending` → `ready`, or `409 InsufficientStockError` / `409 CommissionStateError`)
+- `POST /api/commissions/:id/deliver` → `200 { commission: CommissionRecord, sale: SaleRecord }` (marks commission `delivered` and logs a `direct` sale with `stockSource="commission"`, or `409 CommissionStateError`)
+  - Payload: `{ unitPriceMicros?, notes? }`
+- `POST /api/commissions/:id/cancel` → `200 CommissionRecord` (cancels a `pending` or `ready` commission and idempotently restores deducted materials if already built, or `409 CommissionStateError`)
+- `GET /api/expenses` → `200 { expenses: ShopExpense[] }`
+- `POST /api/expenses` → `201 ShopExpense`
+  - Payload: `{ title, amountMicros, category? ("packaging" | "shipping" | "local_fee" | "other"), notes? }`
+- `POST /api/expenses/:id/void` → `200 ShopExpense`

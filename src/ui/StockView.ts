@@ -3,20 +3,27 @@ import type { Html } from "@effect/ui/html";
 import { Option } from "effect";
 
 import {
+  LAST_3_MONTHS_FILTER,
+  computeCumulativeProfitCurve,
   computeFilteredSoldUnitsFromRollups,
   computeSalesOverviewFromRollups,
-  filterSales,
   formatArgentinePercent,
   formatSaleDateGroupLabel,
   listAvailableSaleMonthsFromRollups,
+  resolveAllowedMonthSet,
   toArgentinaDayKey,
+  toArgentinaMonthKey,
   toDesignSalesMap,
+  type CumulativeProfitPoint,
 } from "../domain/sales.ts";
 import {
+  SHOP_EXPENSE_CATEGORY_LABELS,
   formatDesignCategoryLabel,
   formatMoneyMicros,
+  type CommissionRecord,
   type DesignWithRecipe,
   type SaleRecord,
+  type ShopExpense,
 } from "../domain/types.ts";
 import { AppRoute } from "../routes.ts";
 import { ds, renderSearchField } from "./designSystem.ts";
@@ -25,11 +32,17 @@ import {
   normalizeSearchText,
   parseStrictPositiveInt,
   toCostMicrosChecked,
-  type ViewModel,
   type SalesChannelFilter,
+  type ViewModel,
 } from "./model.ts";
 
-const SPANISH_MONTHS = [
+export {
+  renderCommissionModal,
+  renderExpenseModal,
+  renderLocalTransferModal,
+} from "./SalesModals.ts";
+
+const MONTH_LABELS_ES = [
   "Enero",
   "Febrero",
   "Marzo",
@@ -47,16 +60,26 @@ const SPANISH_MONTHS = [
 const formatMonthKeyLabel = (monthKey: string): string => {
   const parts = monthKey.split("-");
   const year = parts[0] ?? "";
-  const monthNum = Number(parts[1] ?? "0");
+  const monthIdx = Number(parts[1] ?? "0") - 1;
   const monthName =
-    monthNum >= 1 && monthNum <= 12
-      ? (SPANISH_MONTHS[monthNum - 1] ?? monthKey)
-      : monthKey;
-  return `${monthName} ${year}`.trim();
+    monthIdx >= 0 && monthIdx < 12 ? (MONTH_LABELS_ES[monthIdx] ?? "") : "";
+  return monthName && year ? `${monthName} ${year}` : monthKey;
+};
+
+const formatPeriodBadge = (
+  periodKey: string,
+  currentMonthKey: string
+): string => {
+  if (!periodKey) return "Acumulado total";
+  if (periodKey === LAST_3_MONTHS_FILTER) return "Últimos 3 meses";
+  if (periodKey === currentMonthKey) {
+    return formatMonthKeyLabel(periodKey);
+  }
+  return formatMonthKeyLabel(periodKey);
 };
 
 const hasStaleRefresh = (model: ViewModel): boolean =>
-  model.staleRefreshError !== null && model.staleRefreshError !== undefined;
+  Boolean(model.staleRefreshError);
 
 const renderModalErrorBanner = (h: Html.H<AppMessage>, model: ViewModel) => {
   const saveError = Option.match(model.statusBanner, {
@@ -106,15 +129,463 @@ const renderModalErrorBanner = (h: Html.H<AppMessage>, model: ViewModel) => {
   return h.div.class("space-y-2").children(saveError, staleError);
 };
 
-const renderStockBadge = (h: Html.H<AppMessage>, qty: number) => {
-  if (qty <= 0) {
-    return h.span.class(ds.badge.neutral).children("Sin stock");
+const renderStockBadge = (h: Html.H<AppMessage>, qty: number) =>
+  qty > 0
+    ? h.span
+        .class(
+          "inline-flex shrink-0 items-center rounded-full bg-accent px-2.5 py-0.5 text-xs font-semibold text-accent-foreground tabular-nums"
+        )
+        .children(`${qty} en taller`)
+    : h.span
+        .class(
+          "inline-flex shrink-0 items-center rounded-full bg-muted px-2.5 py-0.5 text-xs font-medium text-muted-foreground tabular-nums"
+        )
+        .children("Sin stock");
+
+const buildProfitChartGeometry = (
+  curve: ReadonlyArray<CumulativeProfitPoint>
+) => {
+  const width = 300;
+  const height = 60;
+  const padX = 6;
+  const padTop = 8;
+  const padBottom = 8;
+  const innerW = width - padX * 2;
+  const innerH = height - padTop - padBottom;
+
+  const values = curve.map((pt) => pt.cumulativeProfitMicros);
+  const minVal = Math.min(0, ...values);
+  const maxVal = Math.max(1, ...values);
+  const span = Math.max(1, maxVal - minVal);
+
+  const coords = curve.map((pt, idx) => {
+    const x =
+      curve.length === 1
+        ? width - padX
+        : padX + (idx / (curve.length - 1)) * innerW;
+    const ratio = (pt.cumulativeProfitMicros - minVal) / span;
+    const y = padTop + (1 - ratio) * innerH;
+    return { x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10, pt };
+  });
+
+  const baseY =
+    Math.round((padTop + (1 - (0 - minVal) / span) * innerH) * 10) / 10;
+  const [startCoord] = coords;
+  const lastCoord = coords.at(-1);
+  const linePath =
+    coords.length === 1 && lastCoord
+      ? `M ${padX} ${baseY} L ${lastCoord.x} ${lastCoord.y}`
+      : coords
+          .map((c, idx) => `${idx === 0 ? "M" : "L"} ${c.x} ${c.y}`)
+          .join(" ");
+
+  let areaPath = "";
+  if (coords.length === 1 && lastCoord) {
+    areaPath = `M ${padX} ${baseY} L ${lastCoord.x} ${lastCoord.y} L ${lastCoord.x} ${baseY} Z`;
+  } else if (startCoord && lastCoord) {
+    areaPath = `${linePath} L ${lastCoord.x} ${baseY} L ${startCoord.x} ${baseY} Z`;
   }
-  if (qty <= 2) {
-    return h.span.class(ds.badge.low).children(`${qty} en stock`);
-  }
-  return h.span.class(ds.badge.success).children(`${qty} en stock`);
+
+  return {
+    width,
+    height,
+    padX,
+    baseY,
+    startCoord,
+    lastCoord,
+    linePath,
+    areaPath,
+  };
 };
+
+const renderCumulativeProfitChart = (
+  h: Html.H<AppMessage>,
+  curve: ReadonlyArray<CumulativeProfitPoint>
+) => {
+  if (curve.length === 0) {
+    return h.p
+      .class("pt-1 text-xs text-muted-foreground")
+      .children(
+        "Cuando registres ventas vas a ver cómo se acumula tu ganancia."
+      );
+  }
+
+  const {
+    width,
+    height,
+    padX,
+    baseY,
+    startCoord,
+    lastCoord,
+    linePath,
+    areaPath,
+  } = buildProfitChartGeometry(curve);
+  const finalProfit = lastCoord?.pt.cumulativeProfitMicros ?? 0;
+  const isPositive = finalProfit >= 0;
+  const toneClass = isPositive ? "text-success" : "text-danger";
+  const midPoint =
+    curve.length >= 3 ? curve[Math.floor(curve.length / 2)] : null;
+
+  return h.div.class("space-y-1.5 border-t border-border pt-3").children(
+    h.div
+      .class("flex items-center justify-between text-[11px] tabular-nums")
+      .children(
+        h.span
+          .class("font-medium text-muted-foreground")
+          .children("Evolución de ganancia"),
+        h.span
+          .class(`font-semibold ${toneClass}`)
+          .children(`${isPositive ? "+" : ""}${formatMoneyMicros(finalProfit)}`)
+      ),
+    h.svg
+      .attr("viewBox", `0 0 ${width} ${height}`)
+      .attr("aria-hidden", "true")
+      .class(`h-15 w-full overflow-visible ${toneClass}`)
+      .children(
+        h.line
+          .attr("x1", String(padX))
+          .attr("y1", String(baseY))
+          .attr("x2", String(width - padX))
+          .attr("y2", String(baseY))
+          .attr("stroke", "currentColor")
+          .attr("stroke-opacity", "0.18")
+          .attr("stroke-width", "1"),
+        areaPath
+          ? h.path
+              .attr("d", areaPath)
+              .attr("fill", "currentColor")
+              .attr("fill-opacity", "0.14")
+          : null,
+        h.path
+          .attr("d", linePath)
+          .attr("fill", "none")
+          .attr("stroke", "currentColor")
+          .attr("stroke-width", "2.2")
+          .attr("stroke-linecap", "round")
+          .attr("stroke-linejoin", "round"),
+        lastCoord
+          ? h.circle
+              .attr("cx", String(lastCoord.x))
+              .attr("cy", String(lastCoord.y))
+              .attr("r", "3.5")
+              .attr("fill", "currentColor")
+          : null
+      ),
+    h.div
+      .class(
+        "flex items-center justify-between text-[10px] text-muted-foreground tabular-nums"
+      )
+      .children(
+        h.span.children(startCoord?.pt.shortLabel ?? ""),
+        midPoint ? h.span.children(midPoint.shortLabel) : null,
+        h.span.children(
+          curve.length > 1 ? (lastCoord?.pt.shortLabel ?? "") : "Última venta"
+        )
+      )
+  );
+};
+
+const formatChannelSubtitle = (
+  units: number,
+  marginPct: number | null
+): string => {
+  if (units <= 0) return "Sin ventas";
+  const unitWord = units === 1 ? "pieza" : "piezas";
+  if (marginPct === null) return `${units} ${unitWord}`;
+  return `${units} ${unitWord} · ${formatArgentinePercent(marginPct)}`;
+};
+
+const formatSignedMoney = (micros: number): string =>
+  `${micros > 0 ? "+" : ""}${formatMoneyMicros(micros)}`;
+
+const heroNetProfitTone = (
+  soldCount: number,
+  extraExpensesMicros: number,
+  netPositive: boolean
+): string => {
+  if (soldCount === 0 && extraExpensesMicros === 0) return "text-foreground";
+  return netPositive ? "text-success" : "text-danger";
+};
+
+const renderChannelProfitSplit = (
+  h: Html.H<AppMessage>,
+  summary: ReturnType<typeof computeSalesOverviewFromRollups>
+) =>
+  h.div
+    .class("grid grid-cols-2 gap-2.5 pt-0.5")
+    .children(
+      h.div
+        .class("rounded-xl border border-primary/20 bg-accent/60 p-3")
+        .children(
+          h.p
+            .class("text-[11px] font-semibold text-accent-foreground")
+            .children("Venta directa"),
+          h.p
+            .class(
+              `mt-0.5 text-base font-bold tracking-tight tabular-nums ${
+                summary.directProfitMicros >= 0
+                  ? "text-foreground"
+                  : "text-danger"
+              }`
+            )
+            .children(formatSignedMoney(summary.directProfitMicros)),
+          h.p
+            .class("mt-0.5 text-[11px] text-muted-foreground tabular-nums")
+            .children(
+              formatChannelSubtitle(
+                summary.directUnits,
+                summary.directMarginPct
+              )
+            )
+        ),
+      h.div
+        .class("rounded-xl border border-border bg-background p-3")
+        .children(
+          h.p
+            .class("text-[11px] font-semibold text-muted-foreground")
+            .children("Venta al local"),
+          h.p
+            .class(
+              `mt-0.5 text-base font-bold tracking-tight tabular-nums ${
+                summary.wholesaleProfitMicros >= 0
+                  ? "text-foreground"
+                  : "text-danger"
+              }`
+            )
+            .children(formatSignedMoney(summary.wholesaleProfitMicros)),
+          h.p
+            .class("mt-0.5 text-[11px] text-muted-foreground tabular-nums")
+            .children(
+              formatChannelSubtitle(
+                summary.wholesaleUnits,
+                summary.wholesaleMarginPct
+              )
+            )
+        )
+    );
+
+const renderHeroNetProfitCard = (
+  h: Html.H<AppMessage>,
+  summary: ReturnType<typeof computeSalesOverviewFromRollups>,
+  curve: ReadonlyArray<CumulativeProfitPoint>,
+  periodLabel: string
+) => {
+  const netPositive = summary.netProfitMicros >= 0;
+  const cashPositive = summary.cashBalanceMicros >= 0;
+  const headlineTone = heroNetProfitTone(
+    summary.soldCount,
+    summary.extraExpensesMicros,
+    netPositive
+  );
+
+  return h.section.class(`${ds.card.base} space-y-3.5 p-4 sm:p-5`).children(
+    h.div
+      .class("space-y-1")
+      .children(
+        h.div
+          .class("flex flex-wrap items-center justify-between gap-2")
+          .children(
+            h.p
+              .class("text-xs font-medium text-muted-foreground")
+              .children(`Ganancia neta · ${periodLabel}`),
+            summary.netMarginPct === null
+              ? null
+              : h.span
+                  .class(
+                    `rounded-full px-2.5 py-0.5 text-[11px] font-semibold tabular-nums ${
+                      netPositive
+                        ? "bg-success/12 text-success"
+                        : "bg-danger/12 text-danger"
+                    }`
+                  )
+                  .children(
+                    `${formatArgentinePercent(summary.netMarginPct)} margen`
+                  )
+          ),
+        h.p
+          .class(
+            `text-3xl font-bold tracking-tight tabular-nums ${headlineTone}`
+          )
+          .children(formatSignedMoney(summary.netProfitMicros))
+      ),
+
+    h.div
+      .class("space-y-1.5 border-t border-border pt-3 text-xs tabular-nums")
+      .children(
+        h.div
+          .class("flex items-center justify-between gap-2")
+          .children(
+            h.span
+              .class("text-muted-foreground")
+              .children(
+                `Facturado (${summary.soldUnits} ${summary.soldUnits === 1 ? "pieza" : "piezas"})`
+              ),
+            h.span
+              .class("font-semibold text-foreground")
+              .children(formatMoneyMicros(summary.soldRevenueMicros))
+          ),
+        h.div
+          .class("flex items-center justify-between gap-2")
+          .children(
+            h.span.class("text-muted-foreground").children("− Insumos usados"),
+            h.span
+              .class("font-medium text-muted-foreground")
+              .children(`−${formatMoneyMicros(summary.soldCostMicros)}`)
+          ),
+        summary.extraExpensesMicros > 0
+          ? h.div
+              .class("flex items-center justify-between gap-2")
+              .children(
+                h.span
+                  .class("text-muted-foreground")
+                  .children("− Gastos extras"),
+                h.span
+                  .class("font-medium text-muted-foreground")
+                  .children(
+                    `−${formatMoneyMicros(summary.extraExpensesMicros)}`
+                  )
+              )
+          : null
+      ),
+
+    renderCumulativeProfitChart(h, curve),
+    renderChannelProfitSplit(h, summary),
+
+    summary.materialPurchasesMicros > 0 || summary.soldRevenueMicros > 0
+      ? h.div
+          .class(
+            "flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-border bg-background px-3 py-2 text-xs tabular-nums"
+          )
+          .children(
+            h.span
+              .class("text-muted-foreground")
+              .children(
+                `Compras de insumos: ${formatMoneyMicros(summary.materialPurchasesMicros)}`
+              ),
+            h.span
+              .class(
+                `font-semibold ${cashPositive ? "text-success" : "text-muted-foreground"}`
+              )
+              .children(`Caja: ${formatSignedMoney(summary.cashBalanceMicros)}`)
+          )
+      : null
+  );
+};
+
+const renderLocalConsignmentSection = (
+  h: Html.H<AppMessage>,
+  localEntries: ReadonlyArray<DesignWithRecipe>,
+  summary: ReturnType<typeof computeSalesOverviewFromRollups>,
+  busy: boolean
+) =>
+  h.section.class("space-y-2.5").children(
+    h.div.class("flex flex-wrap items-center justify-between gap-2").children(
+      h.div.children(
+        h.h2
+          .class("text-base font-semibold tracking-tight text-foreground")
+          .children(`En el local (${summary.localStockUnits})`),
+        h.p
+          .class("text-xs text-muted-foreground tabular-nums")
+          .children(
+            summary.localStockUnits > 0
+              ? `${formatMoneyMicros(summary.localStockValueMicros)} en consignación · cobrás cuando se venden`
+              : "Dejá piezas en consignación y marcá «Se vendió» cuando te avisen."
+          )
+      ),
+      Button(h, {
+        props: { disabled: busy || summary.inStockUnits <= 0 },
+        onPress: AppMessage.OpenedLocalTransferModal({
+          direction: "to_local",
+          designId: null,
+        }),
+      })
+        .class(`${ds.btn.soft} min-h-9 px-3.5 text-xs disabled:opacity-40`)
+        .children("+ Llevar al local")
+    ),
+
+    localEntries.length === 0
+      ? h.div
+          .class(
+            `${ds.card.empty} p-4 text-center text-xs text-muted-foreground`
+          )
+          .children(
+            summary.inStockUnits > 0
+              ? "Todavía no dejaste piezas en el local. Tocá «+ Llevar al local» para mover un lote desde tu taller."
+              : "Cuando armes piezas en taller podés llevarlas al local en consignación."
+          )
+      : h.div.class("space-y-2").children(
+          ...localEntries.map((entry) => {
+            const [coverPhoto] = entry.photos;
+            const localQty = entry.design.localStockQty;
+            const localPriceLabel =
+              entry.design.wholesalePriceMicros === null
+                ? `Costo ${formatMoneyMicros(entry.unitCostMicros)}`
+                : `${formatMoneyMicros(entry.design.wholesalePriceMicros)} c/u`;
+
+            return h.article
+              .key(`local-${entry.design.id}`)
+              .class(
+                `${ds.card.base} flex flex-wrap items-center justify-between gap-3 p-3.5`
+              )
+              .children(
+                h.div
+                  .class("flex min-w-0 items-center gap-3")
+                  .children(
+                    coverPhoto
+                      ? h.img
+                          .attr("src", coverPhoto.url)
+                          .attr("alt", entry.design.name)
+                          .class(
+                            "h-11 w-11 shrink-0 rounded-xl border border-border object-cover"
+                          )
+                      : h.div
+                          .class(
+                            "flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-border bg-muted/60 text-xs font-semibold text-muted-foreground"
+                          )
+                          .children(
+                            formatDesignCategoryLabel(entry.design.category)
+                              .slice(0, 2)
+                              .toUpperCase()
+                          ),
+                    h.div
+                      .class("min-w-0")
+                      .children(
+                        h.h3
+                          .class(
+                            "truncate text-sm font-semibold text-foreground"
+                          )
+                          .children(entry.design.name),
+                        h.p
+                          .class(
+                            "truncate text-xs text-muted-foreground tabular-nums"
+                          )
+                          .children(`${localQty} allá · ${localPriceLabel}`)
+                      )
+                  ),
+                h.div.class("flex shrink-0 items-center gap-2").children(
+                  Button(h, {
+                    props: { disabled: busy },
+                    onPress: AppMessage.OpenedLocalTransferModal({
+                      direction: "from_local",
+                      designId: entry.design.id,
+                    }),
+                  })
+                    .class(`${ds.btn.secondary} min-h-9 px-3 text-xs`)
+                    .children("Traer"),
+                  Button(h, {
+                    props: { disabled: busy },
+                    onPress: AppMessage.OpenedSellModal({
+                      designId: entry.design.id,
+                      stockSource: "local",
+                    }),
+                  })
+                    .class(`${ds.btn.primaryPill} min-h-9 px-3.5 text-xs`)
+                    .children("Se vendió")
+                )
+              );
+          })
+        )
+  );
 
 const renderDesignStockCard = (
   h: Html.H<AppMessage>,
@@ -125,6 +596,7 @@ const renderDesignStockCard = (
   const [coverPhoto] = entry.photos;
   const catLabel = formatDesignCategoryLabel(entry.design.category);
   const qty = entry.design.finishedStockQty;
+  const localQty = entry.design.localStockQty;
   const priceParts: Array<string> = [];
   if (entry.design.wholesalePriceMicros !== null) {
     priceParts.push(
@@ -139,6 +611,10 @@ const renderDesignStockCard = (
   if (priceParts.length === 0) {
     priceParts.push(`Costo ${formatMoneyMicros(entry.unitCostMicros)}`);
   }
+
+  const metaParts: Array<string> = [catLabel, `Podés armar ${entry.canBuild}`];
+  if (localQty > 0) metaParts.push(`${localQty} en local`);
+  if (soldQty > 0) metaParts.push(`${soldQty} vend.`);
 
   return h.article
     .key(entry.design.id)
@@ -174,11 +650,7 @@ const renderDesignStockCard = (
                     .class(
                       "truncate text-xs text-muted-foreground tabular-nums"
                     )
-                    .children(
-                      soldQty > 0
-                        ? `${catLabel} · Podés armar ${entry.canBuild} · ${soldQty} vend.`
-                        : `${catLabel} · Podés armar ${entry.canBuild}`
-                    )
+                    .children(metaParts.join(" · "))
                 )
             ),
           renderStockBadge(h, qty)
@@ -189,28 +661,254 @@ const renderDesignStockCard = (
           h.p
             .class("text-xs font-medium text-muted-foreground tabular-nums")
             .children(priceParts.join(" · ")),
-          h.div.class("flex items-center gap-2").children(
+          h.div.class("flex items-center gap-1.5").children(
             Button(h, {
               props: { disabled: busy },
               onPress: AppMessage.OpenedFinishedStockAdjustModal({
                 designId: entry.design.id,
               }),
             })
-              .class(`${ds.btn.secondary} min-h-9 px-3 text-xs`)
+              .class(`${ds.btn.secondary} min-h-9 px-2.5 text-xs`)
               .children("Ajustar"),
+            Button(h, {
+              props: { disabled: busy || qty <= 0 },
+              onPress: AppMessage.OpenedLocalTransferModal({
+                direction: "to_local",
+                designId: entry.design.id,
+              }),
+            })
+              .class(`${ds.btn.soft} min-h-9 px-3 text-xs disabled:opacity-40`)
+              .children("Al local"),
             Button(h, {
               props: { disabled: busy || qty <= 0 },
               onPress: AppMessage.OpenedSellModal({
                 designId: entry.design.id,
+                stockSource: "studio",
               }),
             })
               .class(
-                `${ds.btn.primaryPill} min-h-9 px-4 text-xs disabled:opacity-40`
+                `${ds.btn.primaryPill} min-h-9 px-3.5 text-xs disabled:opacity-40`
               )
               .children("Vender")
           )
         )
     );
+};
+
+const renderCommissionCard = (
+  h: Html.H<AppMessage>,
+  comm: CommissionRecord,
+  busy: boolean
+) => {
+  const isReady = comm.status === "ready";
+  const costMicros = comm.builtCostMicros ?? comm.estimatedCostMicros;
+  const estProfitMicros = comm.totalPriceMicros - costMicros;
+  const hasRawMaterials = comm.kind === "catalog" || comm.materials.length > 0;
+
+  return h.article
+    .key(comm.id)
+    .class(`${ds.card.base} space-y-2.5 p-3.5 sm:p-4`)
+    .children(
+      h.div
+        .class("flex items-start justify-between gap-2")
+        .children(
+          h.div
+            .class("min-w-0 space-y-0.5")
+            .children(
+              h.p
+                .class("truncate text-sm font-semibold text-foreground")
+                .children(comm.clientName),
+              h.p
+                .class("text-sm text-foreground/90")
+                .children(
+                  comm.quantity > 1
+                    ? `${comm.title} × ${comm.quantity}`
+                    : comm.title
+                )
+            ),
+          h.span
+            .class(
+              isReady
+                ? "shrink-0 rounded-full bg-success/12 px-2.5 py-0.5 text-[11px] font-semibold text-success"
+                : "shrink-0 rounded-full bg-accent px-2.5 py-0.5 text-[11px] font-semibold text-accent-foreground"
+            )
+            .children(isReady ? "Lista" : "Por armar")
+        ),
+
+      h.div
+        .class("flex flex-wrap items-center gap-1.5 text-[11px]")
+        .children(
+          h.span
+            .class(
+              comm.kind === "custom"
+                ? "rounded-full bg-foreground px-2 py-0.5 font-semibold text-surface"
+                : "rounded-full bg-muted px-2 py-0.5 font-semibold text-muted-foreground"
+            )
+            .children(comm.kind === "custom" ? "A medida" : "Modelo catálogo"),
+          comm.materials.length > 0
+            ? h.span
+                .class(
+                  "rounded-full bg-muted px-2 py-0.5 text-muted-foreground"
+                )
+                .children(
+                  `${comm.materials.length} ${comm.materials.length === 1 ? "insumo" : "insumos"}`
+                )
+            : null,
+          comm.notes
+            ? h.span
+                .class("truncate text-xs text-muted-foreground")
+                .children(comm.notes)
+            : null
+        ),
+
+      h.div
+        .class(
+          "flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2.5"
+        )
+        .children(
+          h.div
+            .class("text-xs tabular-nums")
+            .children(
+              h.span
+                .class("font-semibold text-foreground")
+                .children(formatMoneyMicros(comm.totalPriceMicros)),
+              h.span.class("mx-1.5 text-muted-foreground").children("·"),
+              h.span
+                .class(
+                  `font-semibold ${estProfitMicros >= 0 ? "text-success" : "text-danger"}`
+                )
+                .children(
+                  `${estProfitMicros >= 0 ? "+" : ""}${formatMoneyMicros(estProfitMicros)} neto`
+                )
+            ),
+          h.div.class("flex items-center gap-2").children(
+            Button(h, {
+              props: { disabled: busy },
+              onPress: AppMessage.RequestedCancelCommission({
+                commissionId: comm.id,
+              }),
+            })
+              .class(
+                "min-h-9 rounded-xl px-2.5 text-xs font-semibold text-muted-foreground hover:bg-muted hover:text-danger disabled:opacity-40"
+              )
+              .children("Cancelar"),
+            isReady
+              ? Button(h, {
+                  props: { disabled: busy },
+                  onPress: AppMessage.RequestedDeliverCommission({
+                    commissionId: comm.id,
+                  }),
+                })
+                  .class(
+                    "inline-flex min-h-9 items-center justify-center rounded-full bg-success px-3.5 text-xs font-semibold text-white hover:opacity-95 disabled:opacity-40"
+                  )
+                  .children("Entregar y cobrar")
+              : Button(h, {
+                  props: { disabled: busy },
+                  onPress: AppMessage.RequestedBuildCommission({
+                    commissionId: comm.id,
+                  }),
+                })
+                  .class(`${ds.btn.soft} min-h-9 px-3.5 text-xs`)
+                  .children(hasRawMaterials ? "Armar" : "Marcar lista")
+          )
+        )
+    );
+};
+
+const renderCommissionsSection = (
+  h: Html.H<AppMessage>,
+  commissions: ReadonlyArray<CommissionRecord>,
+  busy: boolean
+) => {
+  const totalRevenueMicros = commissions.reduce(
+    (acc, c) => acc + c.totalPriceMicros,
+    0
+  );
+  const totalEstProfitMicros = commissions.reduce(
+    (acc, c) =>
+      acc + (c.totalPriceMicros - (c.builtCostMicros ?? c.estimatedCostMicros)),
+    0
+  );
+
+  return h.section.class("space-y-3").children(
+    h.div.class("flex flex-wrap items-center justify-between gap-2").children(
+      h.div.children(
+        h.h2
+          .class("text-base font-semibold tracking-tight text-foreground")
+          .children(`Encargos activos (${commissions.length})`),
+        h.p
+          .class("text-xs text-muted-foreground")
+          .children(
+            "Venta directa a pedido: modelos tuyos o piezas únicas a medida."
+          )
+      ),
+      Button(h, {
+        props: { disabled: busy },
+        onPress: AppMessage.OpenedCommissionModal({}),
+      })
+        .class(`${ds.btn.primaryPill} min-h-9 px-3.5 text-xs`)
+        .children("+ Nuevo encargo")
+    ),
+
+    commissions.length > 0
+      ? h.div
+          .class("grid grid-cols-2 gap-2.5")
+          .children(
+            h.div
+              .class(`${ds.card.base} p-3`)
+              .children(
+                h.p
+                  .class("text-[11px] text-muted-foreground")
+                  .children("Total encargos"),
+                h.p
+                  .class("mt-0.5 text-base font-bold tabular-nums")
+                  .children(formatMoneyMicros(totalRevenueMicros))
+              ),
+            h.div
+              .class(`${ds.card.base} p-3`)
+              .children(
+                h.p
+                  .class("text-[11px] text-muted-foreground")
+                  .children("Ganancia estimada"),
+                h.p
+                  .class(
+                    `mt-0.5 text-base font-bold tabular-nums ${
+                      totalEstProfitMicros >= 0 ? "text-success" : "text-danger"
+                    }`
+                  )
+                  .children(
+                    `${totalEstProfitMicros >= 0 ? "+" : ""}${formatMoneyMicros(totalEstProfitMicros)}`
+                  )
+              )
+          )
+      : null,
+
+    commissions.length === 0
+      ? h.div.class(`${ds.card.empty} space-y-3 p-5 text-center`).children(
+          h.p
+            .class("text-sm font-medium text-foreground")
+            .children("No tenés encargos pendientes."),
+          h.p
+            .class("text-xs text-muted-foreground")
+            .children(
+              "Cuando alguien te encargue una pieza, cargala acá para descontar los insumos al armarla y sumar la ganancia al entregarla."
+            ),
+          h.div.class("pt-1").children(
+            Button(h, {
+              props: { disabled: busy },
+              onPress: AppMessage.OpenedCommissionModal({}),
+            })
+              .class(`${ds.btn.primaryPill} min-h-10 px-4 text-xs`)
+              .children("+ Nuevo encargo")
+          )
+        )
+      : h.div
+          .class("space-y-2.5")
+          .children(
+            ...commissions.map((comm) => renderCommissionCard(h, comm, busy))
+          )
+  );
 };
 
 const renderSaleRow = (
@@ -224,6 +922,15 @@ const renderSaleRow = (
   const channelLabel = sale.channel === "direct" ? "Directa" : "A local";
   const channelClass =
     sale.channel === "direct" ? ds.badge.low : ds.badge.neutral;
+
+  let sourceBadge: string | null = null;
+  if (sale.isCustom) {
+    sourceBadge = "A medida";
+  } else if (sale.stockSource === "commission") {
+    sourceBadge = "Encargo";
+  } else if (sale.stockSource === "local") {
+    sourceBadge = "Consignación";
+  }
 
   return h.li
     .key(sale.id)
@@ -256,12 +963,26 @@ const renderSaleRow = (
                 .class("flex flex-wrap items-center gap-1.5")
                 .children(
                   h.span.class(channelClass).children(channelLabel),
+                  sourceBadge
+                    ? h.span
+                        .class(
+                          "rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground"
+                        )
+                        .children(sourceBadge)
+                    : null,
                   isVoided
                     ? h.span
                         .class(
                           "rounded-full bg-muted px-2 py-0.5 text-[11px] font-semibold text-muted-foreground"
                         )
                         .children("Anulada")
+                    : null,
+                  sale.clientName
+                    ? h.span
+                        .class(
+                          "truncate text-xs font-medium text-foreground/80"
+                        )
+                        .children(sale.clientName)
                     : null,
                   sale.notes
                     ? h.span
@@ -336,7 +1057,7 @@ const renderStockEmptyOrList = (
         .children(
           hasSearch
             ? "No encontramos modelos con esa búsqueda."
-            : "Todavía no tenés piezas listas en stock."
+            : "Todavía no tenés piezas listas en taller."
         ),
       h.p
         .class("text-xs text-muted-foreground")
@@ -378,143 +1099,109 @@ const renderStockEmptyOrList = (
     );
 };
 
-const renderStockKpiStrip = (
-  h: Html.H<AppMessage>,
-  summary: ReturnType<typeof computeSalesOverviewFromRollups>,
-  selectedMonth: string | null
-) => {
-  const totalChannelRev =
-    summary.directRevenueMicros + summary.wholesaleRevenueMicros;
-  const directPct =
-    totalChannelRev > 0
-      ? Math.round((summary.directRevenueMicros / totalChannelRev) * 100)
-      : 0;
-  const wholesalePct = totalChannelRev > 0 ? 100 - directPct : 0;
-
-  return h.div
-    .class("grid grid-cols-2 gap-3 lg:grid-cols-4")
-    .children(
-      h.div
-        .class(`${ds.card.base} p-3.5 sm:p-4`)
-        .children(
-          h.p.class("text-xs text-muted-foreground").children("En stock"),
-          h.p
-            .class("mt-1 text-xl font-bold tracking-tight tabular-nums")
-            .children(
-              `${summary.inStockUnits} ${summary.inStockUnits === 1 ? "pieza" : "piezas"}`
-            ),
-          h.p
-            .class("mt-0.5 text-xs text-muted-foreground tabular-nums")
-            .children(
-              `${formatMoneyMicros(summary.inStockValueMicros)} valor est.`
-            )
-        ),
-      h.div
-        .class(`${ds.card.base} p-3.5 sm:p-4`)
-        .children(
-          h.p
-            .class("text-xs text-muted-foreground")
-            .children(
-              selectedMonth
-                ? `Vendido (${formatMonthKeyLabel(selectedMonth)})`
-                : "Vendido"
-            ),
-          h.p
-            .class("mt-1 text-xl font-bold tracking-tight tabular-nums")
-            .children(formatMoneyMicros(summary.soldRevenueMicros)),
-          h.p
-            .class("mt-0.5 text-xs text-muted-foreground tabular-nums")
-            .children(
-              `${summary.soldUnits} ${summary.soldUnits === 1 ? "pieza" : "piezas"}`
-            )
-        ),
-      h.div
-        .class(`${ds.card.base} p-3.5 sm:p-4`)
-        .children(
-          h.p
-            .class("text-xs text-muted-foreground")
-            .children("Ganancia estimada"),
-          h.p
-            .class(
-              `mt-1 text-xl font-bold tracking-tight tabular-nums ${
-                summary.soldProfitMicros >= 0 ? "text-success" : "text-danger"
-              }`
-            )
-            .children(
-              `${summary.soldProfitMicros >= 0 ? "+" : ""}${formatMoneyMicros(summary.soldProfitMicros)}`
-            ),
-          h.p
-            .class("mt-0.5 text-xs text-muted-foreground tabular-nums")
-            .children(
-              summary.grossMarginPct === null
-                ? "Sin ventas todavía"
-                : `${formatArgentinePercent(summary.grossMarginPct)} margen`
-            )
-        ),
-      h.div
-        .class(`${ds.card.base} p-3.5 sm:p-4`)
-        .children(
-          h.p.class("text-xs text-muted-foreground").children("Canales"),
-          totalChannelRev > 0
-            ? h.div
-                .class("mt-2 space-y-2")
-                .children(
-                  h.div
-                    .class(
-                      "flex h-2 w-full overflow-hidden rounded-full bg-muted"
-                    )
-                    .children(
-                      h.div
-                        .attr("style", `width: ${directPct}%`)
-                        .class("h-full bg-primary"),
-                      h.div
-                        .attr("style", `width: ${wholesalePct}%`)
-                        .class("h-full bg-foreground")
-                    ),
-                  h.div
-                    .class(
-                      "flex items-center justify-between gap-2 text-[11px] tabular-nums"
-                    )
-                    .children(
-                      h.span
-                        .class("font-semibold text-primary-text")
-                        .children(
-                          `Directa ${formatMoneyMicros(summary.directRevenueMicros)}`
-                        ),
-                      h.span
-                        .class("font-semibold text-foreground")
-                        .children(
-                          `Local ${formatMoneyMicros(summary.wholesaleRevenueMicros)}`
-                        )
-                    )
-                )
-            : h.p
-                .class("mt-2 text-xs text-muted-foreground")
-                .children("Directa vs. A local")
-        )
-    );
-};
-
 const groupSalesByDate = (
   sales: ReadonlyArray<SaleRecord>,
-  serverNowIso: string
-) => {
-  const grouped: Array<{
+  nowIso: string
+): ReadonlyArray<{
+  readonly dayKey: string;
+  readonly label: string;
+  readonly items: Array<SaleRecord>;
+}> => {
+  const groups: Array<{
     readonly dayKey: string;
     readonly label: string;
     readonly items: Array<SaleRecord>;
   }> = [];
   for (const sale of sales) {
     const dayKey = toArgentinaDayKey(sale.soldAt);
-    const label = formatSaleDateGroupLabel(sale.soldAt, serverNowIso);
-    const last = grouped.at(-1);
+    const last = groups.at(-1);
     if (last && last.dayKey === dayKey) {
       last.items.push(sale);
     } else {
-      grouped.push({ dayKey, label, items: [sale] });
+      groups.push({
+        dayKey,
+        label: formatSaleDateGroupLabel(sale.soldAt, nowIso),
+        items: [sale],
+      });
     }
   }
-  return grouped;
+  return groups;
+};
+
+const renderExpensesCard = (
+  h: Html.H<AppMessage>,
+  expenses: ReadonlyArray<ShopExpense>,
+  allowedMonths: ReadonlySet<string> | null,
+  busy: boolean
+) => {
+  const visible = expenses.filter((exp) =>
+    allowedMonths
+      ? allowedMonths.has(toArgentinaMonthKey(exp.incurredAt))
+      : true
+  );
+
+  return h.div.class(`${ds.card.base} space-y-2.5 p-3.5 sm:p-4`).children(
+    h.div.class("flex items-center justify-between gap-2").children(
+      h.div.children(
+        h.h3
+          .class("text-sm font-semibold text-foreground")
+          .children(`Gastos extras (${visible.length})`),
+        h.p
+          .class("text-xs text-muted-foreground")
+          .children("Bolsas, tarjetas, envíos o comisiones del período.")
+      ),
+      Button(h, {
+        props: { disabled: busy },
+        onPress: AppMessage.OpenedExpenseModal(),
+      })
+        .class(`${ds.btn.secondary} min-h-8 px-3 text-xs`)
+        .children("+ Gasto")
+    ),
+    visible.length === 0
+      ? h.p
+          .class("text-xs text-muted-foreground")
+          .children("Sin gastos extras registrados en este período.")
+      : h.ul.class("divide-y divide-border").children(
+          ...visible.map((exp) =>
+            h.li
+              .key(exp.id)
+              .class(
+                "flex items-center justify-between gap-3 py-2 text-xs first:pt-0 last:pb-0"
+              )
+              .children(
+                h.div
+                  .class("min-w-0")
+                  .children(
+                    h.p
+                      .class("truncate font-semibold text-foreground")
+                      .children(exp.title),
+                    h.p
+                      .class("truncate text-muted-foreground")
+                      .children(
+                        exp.notes
+                          ? `${SHOP_EXPENSE_CATEGORY_LABELS[exp.category]} · ${exp.notes}`
+                          : SHOP_EXPENSE_CATEGORY_LABELS[exp.category]
+                      )
+                  ),
+                h.div.class("flex shrink-0 items-center gap-2").children(
+                  h.span
+                    .class("font-semibold text-foreground tabular-nums")
+                    .children(`−${formatMoneyMicros(exp.amountMicros)}`),
+                  Button(h, {
+                    props: { disabled: busy },
+                    onPress: AppMessage.RequestedVoidExpense({
+                      expenseId: exp.id,
+                    }),
+                  })
+                    .class(
+                      "rounded-lg px-2 py-0.5 text-[11px] font-semibold text-muted-foreground hover:bg-muted hover:text-danger"
+                    )
+                    .children("Quitar")
+                )
+              )
+          )
+        )
+  );
 };
 
 const renderSalesHistorySection = (
@@ -522,7 +1209,8 @@ const renderSalesHistorySection = (
   model: ViewModel,
   visibleSales: ReadonlyArray<SaleRecord>,
   filteredSoldUnits: number,
-  coverByDesignId: ReadonlyMap<string, string | null>
+  coverByDesignId: ReadonlyMap<string, string | null>,
+  allowedMonths: ReadonlySet<string> | null
 ) => {
   const groupedSales = groupSalesByDate(
     visibleSales,
@@ -537,13 +1225,8 @@ const renderSalesHistorySection = (
     { key: "wholesale", label: "A local" },
   ];
 
-  return h.section
-    .class(
-      `space-y-3 lg:col-span-5 ${
-        model.stockTabMode === "sold" ? "block" : "hidden lg:block"
-      }`
-    )
-    .children(
+  return h.section.class("space-y-4").children(
+    h.div.class("space-y-3").children(
       h.div.class("flex flex-wrap items-center justify-between gap-2").children(
         h.h2
           .class("text-base font-semibold tracking-tight text-foreground")
@@ -553,7 +1236,9 @@ const renderSalesHistorySection = (
             const active = model.salesChannelFilter === key;
             return Button(h, {
               props: { disabled: model.busy },
-              onPress: AppMessage.SelectedSalesChannelFilter({ channel: key }),
+              onPress: AppMessage.SelectedSalesChannelFilter({
+                channel: key,
+              }),
             })
               .key(`sale-channel-${key}`)
               .class(
@@ -607,7 +1292,7 @@ const renderSalesHistorySection = (
               h.p
                 .class("text-xs text-muted-foreground")
                 .children(
-                  "Cuando vendas una pieza, tocá «Vender» en tu stock para sumar facturación y ganancia."
+                  "Cuando vendas desde Stock, desde el local o entregues un encargo, va a sumar acá."
                 )
             )
         : null,
@@ -651,154 +1336,331 @@ const renderSalesHistorySection = (
               : null
           )
         : null
-    );
+    ),
+    renderExpensesCard(h, model.workspace.expenses, allowedMonths, model.busy)
+  );
 };
 
-export function renderStockView(h: Html.H<AppMessage>, model: ViewModel) {
-  const { designs, sales, salesMonthlyRollups, salesDesignTotals } =
-    model.workspace;
-  const availableMonths =
-    listAvailableSaleMonthsFromRollups(salesMonthlyRollups);
-  const selectedMonth =
-    model.salesMonthFilter && availableMonths.includes(model.salesMonthFilter)
-      ? model.salesMonthFilter
-      : null;
-
-  const summary = computeSalesOverviewFromRollups(
-    designs,
-    salesMonthlyRollups,
-    selectedMonth
-  );
-  const filteredSoldUnits = computeFilteredSoldUnitsFromRollups(
-    salesMonthlyRollups,
-    model.salesChannelFilter,
-    selectedMonth
-  );
-
-  const designSalesMap = toDesignSalesMap(salesDesignTotals);
-  const soldQtyByDesign = new Map<string, number>();
-  for (const [designId, totals] of designSalesMap.entries()) {
-    soldQtyByDesign.set(designId, totals.soldQty);
+const resolveSelectedPeriod = (
+  salesMonthFilter: string,
+  currentMonthKey: string,
+  availableMonths: ReadonlyArray<string>
+): string => {
+  if (
+    salesMonthFilter === LAST_3_MONTHS_FILTER ||
+    salesMonthFilter === currentMonthKey ||
+    (salesMonthFilter && availableMonths.includes(salesMonthFilter))
+  ) {
+    return salesMonthFilter;
   }
+  return "";
+};
 
-  const coverByDesignId = new Map<string, string | null>();
-  for (const entry of designs) {
-    coverByDesignId.set(entry.design.id, entry.photos[0]?.url ?? null);
-  }
+const filterAndSortStockDesigns = (
+  designs: ReadonlyArray<DesignWithRecipe>,
+  stockSearch: string,
+  stockShowZero: boolean
+) => {
+  const localEntries = designs
+    .filter((entry) => entry.design.localStockQty > 0)
+    .toSorted((a, b) => {
+      if (b.design.localStockQty !== a.design.localStockQty) {
+        return b.design.localStockQty - a.design.localStockQty;
+      }
+      return a.design.name.localeCompare(b.design.name, "es-AR", {
+        sensitivity: "base",
+      });
+    });
 
-  const normalizedQuery = normalizeSearchText(model.stockSearch);
+  const searchNorm = normalizeSearchText(stockSearch);
   const stockEntries = designs
     .filter((entry) => {
-      if (!model.stockShowZero && entry.design.finishedStockQty <= 0) {
+      if (!stockShowZero && entry.design.finishedStockQty <= 0) {
         return false;
       }
-      if (!normalizedQuery) return true;
-      const haystack = normalizeSearchText(
+      if (!searchNorm) return true;
+      const hay = normalizeSearchText(
         `${entry.design.name} ${entry.design.sku} ${formatDesignCategoryLabel(entry.design.category)} ${entry.design.notes}`
       );
-      return haystack.includes(normalizedQuery);
+      return hay.includes(searchNorm);
     })
     .toSorted((a, b) => {
       if (b.design.finishedStockQty !== a.design.finishedStockQty) {
         return b.design.finishedStockQty - a.design.finishedStockQty;
       }
-      return a.design.name.localeCompare(b.design.name);
+      return a.design.name.localeCompare(b.design.name, "es-AR", {
+        sensitivity: "base",
+      });
     });
 
-  const visibleSales = filterSales(sales, {
-    channel: model.salesChannelFilter,
-    monthKey: selectedMonth,
-    includeVoided: true,
-  });
+  return { localEntries, stockEntries };
+};
 
-  const stockSection = h.section
-    .class(
-      `space-y-3 lg:col-span-7 ${
-        model.stockTabMode === "in_stock" ? "block" : "hidden lg:block"
-      }`
-    )
-    .children(
-      h.div.class("flex flex-wrap items-center justify-between gap-2").children(
-        h.h2
-          .class("text-base font-semibold tracking-tight text-foreground")
-          .children(`Listas para vender (${summary.inStockUnits})`),
-        Button(h, {
-          props: { disabled: model.busy },
-          onPress: AppMessage.ToggledStockShowZero(),
-        })
+const periodPillClass = (active: boolean): string =>
+  `min-h-8 rounded-full px-3 py-1 text-xs font-semibold transition ${
+    active
+      ? "bg-foreground text-surface"
+      : "border border-border bg-surface text-muted-foreground hover:bg-muted"
+  }`;
+
+const renderPeriodFilterBar = (
+  h: Html.H<AppMessage>,
+  selectedPeriod: string,
+  currentMonthKey: string,
+  olderMonths: ReadonlyArray<string>,
+  busy: boolean
+) =>
+  h.div.class("flex flex-wrap items-center gap-1.5").children(
+    Button(h, {
+      props: { disabled: busy },
+      onPress: AppMessage.SelectedSalesMonthFilter({ monthKey: "" }),
+    })
+      .class(periodPillClass(selectedPeriod === ""))
+      .children("Todo"),
+    Button(h, {
+      props: { disabled: busy },
+      onPress: AppMessage.SelectedSalesMonthFilter({
+        monthKey: currentMonthKey,
+      }),
+    })
+      .class(periodPillClass(selectedPeriod === currentMonthKey))
+      .children("Este mes"),
+    Button(h, {
+      props: { disabled: busy },
+      onPress: AppMessage.SelectedSalesMonthFilter({
+        monthKey: LAST_3_MONTHS_FILTER,
+      }),
+    })
+      .class(periodPillClass(selectedPeriod === LAST_3_MONTHS_FILTER))
+      .children("3 meses"),
+    olderMonths.length > 0
+      ? h.select
+          .attr("aria-label", "Elegir otro mes")
+          .prop(
+            "value",
+            olderMonths.includes(selectedPeriod) ? selectedPeriod : ""
+          )
+          .on("change", ({ value }) =>
+            AppMessage.SelectedSalesMonthFilter({ monthKey: value })
+          )
           .class(
-            `min-h-8 rounded-full border px-3 py-1 text-xs font-semibold transition ${
-              model.stockShowZero
-                ? "border-primary/40 bg-accent text-accent-foreground"
-                : "border-border bg-surface text-muted-foreground hover:bg-muted"
-            }`
+            `${ds.input.compact} min-h-8 rounded-full bg-surface px-3 text-xs font-semibold`
           )
           .children(
-            model.stockShowZero ? "Ocultar sin stock" : "Ver también sin stock"
+            h.option.attr("value", "").children("Otro mes..."),
+            ...olderMonths.map((mk) =>
+              h.option
+                .key(`month-opt-${mk}`)
+                .attr("value", mk)
+                .children(formatMonthKeyLabel(mk))
+            )
+          )
+      : null
+  );
+
+const renderStudioStockSection = (
+  h: Html.H<AppMessage>,
+  designs: ReadonlyArray<DesignWithRecipe>,
+  localEntries: ReadonlyArray<DesignWithRecipe>,
+  stockEntries: ReadonlyArray<DesignWithRecipe>,
+  soldQtyByDesign: ReadonlyMap<string, number>,
+  summary: ReturnType<typeof computeSalesOverviewFromRollups>,
+  model: ViewModel
+) =>
+  h.section.class("space-y-5").children(
+    renderLocalConsignmentSection(h, localEntries, summary, model.busy),
+    h.section.class("space-y-3").children(
+      h.div.class("flex flex-wrap items-center justify-between gap-2").children(
+        h.div.children(
+          h.h2
+            .class("text-base font-semibold tracking-tight text-foreground")
+            .children(`En taller (${summary.inStockUnits})`),
+          h.p
+            .class("text-xs text-muted-foreground tabular-nums")
+            .children(
+              summary.inStockUnits > 0
+                ? `${formatMoneyMicros(summary.inStockValueMicros)} listas para vender o llevar al local`
+                : "Piezas terminadas listas en tu taller."
+            )
+        ),
+        Button(h, {
+          props: { disabled: model.busy || designs.length === 0 },
+          onPress: AppMessage.OpenedFinishedStockAdjustModal({
+            designId: designs[0]?.design.id ?? null,
+          }),
+        })
+          .class(`${ds.btn.secondary} min-h-9 px-3 text-xs`)
+          .children("+ Ajustar stock")
+      ),
+      h.div.class("flex flex-wrap items-center gap-2").children(
+        h.div.class("min-w-44 flex-1").children(
+          renderSearchField(h, {
+            value: model.stockSearch,
+            placeholder: "Buscar modelo en taller...",
+            ariaLabel: "Buscar modelo en taller",
+            onUpdate: (value) => AppMessage.UpdatedStockSearch({ value }),
+          })
+        ),
+        h.label
+          .class(
+            "inline-flex min-h-10 cursor-pointer items-center gap-2 rounded-xl border border-border bg-surface px-3 text-xs font-medium text-muted-foreground select-none hover:text-foreground"
+          )
+          .children(
+            h.input
+              .attr("type", "checkbox")
+              .prop("checked", model.stockShowZero)
+              .on("change", () => AppMessage.ToggledStockShowZero())
+              .class("h-4 w-4 accent-primary"),
+            "Ver sin stock"
           )
       ),
-      renderSearchField(h, {
-        value: model.stockSearch,
-        ariaLabel: "Buscar modelo en stock",
-        placeholder: "Buscar modelo...",
-        onUpdate: (value) => AppMessage.UpdatedStockSearch({ value }),
-      }),
       renderStockEmptyOrList(h, designs, stockEntries, soldQtyByDesign, model)
-    );
+    )
+  );
 
-  const salesSection = renderSalesHistorySection(
+export function renderStockView(h: Html.H<AppMessage>, model: ViewModel) {
+  const {
+    designs,
+    sales,
+    salesMonthlyRollups,
+    salesDesignTotals,
+    salesDailyProfitSeries,
+    expensesMonthlyRollups,
+    materialPurchasesMonthlyRollups,
+    commissions,
+    serverNowIso,
+  } = model.workspace;
+
+  const currentMonthKey = toArgentinaMonthKey(serverNowIso);
+  const availableMonths =
+    listAvailableSaleMonthsFromRollups(salesMonthlyRollups);
+  const selectedPeriod = resolveSelectedPeriod(
+    model.salesMonthFilter,
+    currentMonthKey,
+    availableMonths
+  );
+  const allowedMonths = resolveAllowedMonthSet(
+    selectedPeriod || null,
+    serverNowIso
+  );
+  const singleMonthKey =
+    selectedPeriod && selectedPeriod !== LAST_3_MONTHS_FILTER
+      ? selectedPeriod
+      : null;
+
+  const summary = computeSalesOverviewFromRollups(
+    designs,
+    salesMonthlyRollups,
+    singleMonthKey,
+    {
+      allowedMonths,
+      expensesMonthlyRollups,
+      materialPurchasesMonthlyRollups,
+    }
+  );
+  const curve = computeCumulativeProfitCurve(
+    salesDailyProfitSeries,
+    allowedMonths
+  );
+  const filteredSoldUnits = computeFilteredSoldUnitsFromRollups(
+    salesMonthlyRollups,
+    model.salesChannelFilter,
+    singleMonthKey,
+    allowedMonths
+  );
+
+  const soldByDesign = toDesignSalesMap(salesDesignTotals);
+  const soldQtyByDesign = new Map<string, number>();
+  const coverByDesignId = new Map<string, string | null>();
+  for (const entry of designs) {
+    soldQtyByDesign.set(
+      entry.design.id,
+      soldByDesign.get(entry.design.id)?.soldQty ?? 0
+    );
+    coverByDesignId.set(entry.design.id, entry.photos[0]?.url ?? null);
+  }
+
+  const { localEntries, stockEntries } = filterAndSortStockDesigns(
+    designs,
+    model.stockSearch,
+    model.stockShowZero
+  );
+
+  const isFilteredSalesView =
+    model.salesChannelFilter !== "all" || selectedPeriod.length > 0;
+  const hideSalesRows =
+    model.salesLoadError !== null ||
+    (hasStaleRefresh(model) &&
+      model.salesPageOverride === null &&
+      isFilteredSalesView);
+  const visibleSales = hideSalesRows ? [] : sales;
+
+  const olderMonths = availableMonths.filter((m) => m !== currentMonthKey);
+  const periodLabel = formatPeriodBadge(selectedPeriod, currentMonthKey);
+  const totalStockUnits = summary.inStockUnits + summary.localStockUnits;
+
+  let activeTabPanel = renderSalesHistorySection(
     h,
     model,
     visibleSales,
     filteredSoldUnits,
-    coverByDesignId
+    coverByDesignId,
+    allowedMonths
   );
+  if (model.stockTabMode === "in_stock") {
+    activeTabPanel = renderStudioStockSection(
+      h,
+      designs,
+      localEntries,
+      stockEntries,
+      soldQtyByDesign,
+      summary,
+      model
+    );
+  } else if (model.stockTabMode === "commissions") {
+    activeTabPanel = renderCommissionsSection(h, commissions, model.busy);
+  }
 
   return h.div.class("space-y-5").children(
     h.div.class("flex flex-wrap items-center justify-between gap-3").children(
-      h.h1
-        .class("text-xl font-semibold tracking-tight text-foreground")
-        .children("Stock y ventas"),
+      h.div.children(
+        h.h1
+          .class("text-xl font-bold tracking-tight sm:text-2xl")
+          .children("Stock y ventas"),
+        h.p
+          .class("text-xs text-muted-foreground sm:text-sm")
+          .children("Tu ganancia neta, piezas en el local y encargos directos.")
+      ),
       h.div.class("flex flex-wrap items-center gap-2").children(
-        availableMonths.length > 0
-          ? h.select
-              .attr("aria-label", "Filtrar ventas por mes")
-              .prop("value", selectedMonth ?? "")
-              .on("change", ({ value }) =>
-                AppMessage.SelectedSalesMonthFilter({ monthKey: value })
-              )
-              .class(
-                "min-h-9 rounded-xl border border-border bg-surface px-3 text-xs font-semibold text-foreground"
-              )
-              .children(
-                h.option.attr("value", "").children("Todo el historial"),
-                ...availableMonths.map((mk) =>
-                  h.option
-                    .key(mk)
-                    .attr("value", mk)
-                    .children(formatMonthKeyLabel(mk))
-                )
-              )
-          : null,
-        designs.length > 0
-          ? Button(h, {
-              props: { disabled: model.busy },
-              onPress: AppMessage.OpenedFinishedStockAdjustModal({
-                designId: designs[0]?.design.id ?? null,
-              }),
-            })
-              .class(`${ds.btn.secondary} min-h-9 px-3.5 text-xs`)
-              .children("+ Ajustar stock")
-          : null
+        Button(h, {
+          props: { disabled: model.busy },
+          onPress: AppMessage.OpenedExpenseModal(),
+        })
+          .class(`${ds.btn.secondary} min-h-9 px-3 text-xs`)
+          .children("+ Gasto"),
+        Button(h, {
+          props: { disabled: model.busy },
+          onPress: AppMessage.OpenedCommissionModal({}),
+        })
+          .class(`${ds.btn.primaryPill} min-h-9 px-3.5 text-xs`)
+          .children("+ Encargo")
       )
     ),
 
-    renderStockKpiStrip(h, summary, selectedMonth),
+    renderPeriodFilterBar(
+      h,
+      selectedPeriod,
+      currentMonthKey,
+      olderMonths,
+      model.busy
+    ),
+
+    renderHeroNetProfitCard(h, summary, curve, periodLabel),
 
     h.div
       .attr("role", "tablist")
-      .attr("aria-label", "Ver stock o ventas")
-      .class(`${ds.segmented.track2} lg:hidden`)
+      .attr("aria-label", "Sección de stock y ventas")
+      .class(`${ds.segmented.track} grid-cols-3`)
       .children(
         Button(h, {
           props: { disabled: model.busy },
@@ -810,7 +1672,18 @@ export function renderStockView(h: Html.H<AppMessage>, model: ViewModel) {
             model.stockTabMode === "in_stock" ? "true" : "false"
           )
           .class(ds.segmented.item(model.stockTabMode === "in_stock"))
-          .children(`En stock (${summary.inStockUnits})`),
+          .children(`Stock (${totalStockUnits})`),
+        Button(h, {
+          props: { disabled: model.busy },
+          onPress: AppMessage.SelectedStockTabMode({ mode: "commissions" }),
+        })
+          .attr("role", "tab")
+          .attr(
+            "aria-selected",
+            model.stockTabMode === "commissions" ? "true" : "false"
+          )
+          .class(ds.segmented.item(model.stockTabMode === "commissions"))
+          .children(`Encargos (${commissions.length})`),
         Button(h, {
           props: { disabled: model.busy },
           onPress: AppMessage.SelectedStockTabMode({ mode: "sold" }),
@@ -824,21 +1697,22 @@ export function renderStockView(h: Html.H<AppMessage>, model: ViewModel) {
           .children(`Vendidas (${summary.soldUnits})`)
       ),
 
-    h.div
-      .class(
-        "space-y-5 lg:grid lg:grid-cols-12 lg:items-start lg:gap-5 lg:space-y-0"
-      )
-      .children(stockSection, salesSection)
+    activeTabPanel
   );
 }
 
 const getSellQtyError = (
   isQtyInvalid: boolean,
   isQtyOverStock: boolean,
-  availableQty: number
+  availableQty: number,
+  isLocal: boolean
 ): string | null => {
   if (isQtyInvalid) return "Ingresá un número entero mayor a 0.";
-  if (isQtyOverStock) return `Solo tenés ${availableQty} en stock.`;
+  if (isQtyOverStock) {
+    return isLocal
+      ? `Solo tenés ${availableQty} en el local.`
+      : `Solo tenés ${availableQty} en stock.`;
+  }
   return null;
 };
 
@@ -898,6 +1772,165 @@ const renderSellChannelSelector = (
     )
   );
 
+const renderSellProfitBox = (
+  h: Html.H<AppMessage>,
+  totalRevenueMicros: number,
+  totalCostMicros: number,
+  profitMicros: number
+) =>
+  h.div
+    .class(
+      "space-y-1 rounded-xl border border-border bg-background px-3.5 py-2.5 text-xs tabular-nums"
+    )
+    .children(
+      h.div
+        .class("flex items-center justify-between")
+        .children(
+          h.span.class("text-muted-foreground").children("Total venta"),
+          h.span
+            .class("font-semibold text-foreground")
+            .children(formatMoneyMicros(totalRevenueMicros))
+        ),
+      h.div
+        .class("flex items-center justify-between")
+        .children(
+          h.span.class("text-muted-foreground").children("Costo materiales"),
+          h.span
+            .class("text-muted-foreground")
+            .children(`−${formatMoneyMicros(totalCostMicros)}`)
+        ),
+      h.div
+        .class(
+          "flex items-center justify-between border-t border-border pt-1.5"
+        )
+        .children(
+          h.span
+            .class("font-semibold text-foreground")
+            .children("Ganancia neta"),
+          h.span
+            .class(
+              `text-sm font-bold ${
+                profitMicros >= 0 ? "text-success" : "text-danger"
+              }`
+            )
+            .children(
+              `${profitMicros >= 0 ? "+" : ""}${formatMoneyMicros(profitMicros)}`
+            )
+        )
+    );
+
+const renderSellModalHeader = (
+  h: Html.H<AppMessage>,
+  entry: DesignWithRecipe,
+  availableQty: number,
+  isLocal: boolean,
+  busy: boolean
+) => {
+  const [coverPhoto] = entry.photos;
+  const qtyWord = availableQty === 1 ? "disponible" : "disponibles";
+  const whereLabel = isLocal ? "en el local" : "en taller";
+  return h.div.class("flex items-start justify-between gap-3").children(
+    h.div
+      .class("flex min-w-0 items-center gap-3")
+      .children(
+        coverPhoto
+          ? h.img
+              .attr("src", coverPhoto.url)
+              .attr("alt", entry.design.name)
+              .class(
+                "h-11 w-11 shrink-0 rounded-xl border border-border object-cover"
+              )
+          : null,
+        h.div
+          .class("min-w-0")
+          .children(
+            h.h2
+              .class("truncate text-base font-semibold text-foreground")
+              .children(
+                isLocal
+                  ? `Se vendió en el local: ${entry.design.name}`
+                  : `Vender ${entry.design.name}`
+              ),
+            h.p
+              .class("text-xs text-muted-foreground tabular-nums")
+              .children(`${availableQty} ${qtyWord} ${whereLabel}`)
+          )
+      ),
+    Button(h, {
+      props: { disabled: busy },
+      onPress: AppMessage.ClosedSellModal(),
+    })
+      .attr("aria-label", "Cerrar")
+      .class(
+        "min-h-9 min-w-9 rounded-full bg-muted text-sm font-semibold text-muted-foreground hover:text-foreground"
+      )
+      .children("×")
+  );
+};
+
+const renderSellQtyStepper = (
+  h: Html.H<AppMessage>,
+  quantityValue: string,
+  enteredQty: number,
+  availableQty: number,
+  maxQty: number,
+  isQtyInvalid: boolean,
+  qtyErrorMessage: string | null,
+  busy: boolean
+) =>
+  h.div.class("space-y-1.5").children(
+    h.div.class("flex items-center justify-between gap-3").children(
+      h.span.class("text-sm font-medium text-foreground").children("Cantidad"),
+      h.div
+        .class(
+          "flex items-center rounded-xl border border-border bg-background"
+        )
+        .children(
+          Button(h, {
+            props: { disabled: busy || enteredQty <= 1 },
+            onPress: AppMessage.SteppedSellQty({ delta: -1 }),
+          })
+            .attr("aria-label", "Restar cantidad")
+            .class(
+              "min-h-10 min-w-10 text-base font-bold hover:bg-muted disabled:opacity-40"
+            )
+            .children("−"),
+          Input(h, {
+            props: { value: quantityValue, disabled: busy },
+            onUpdate: ({ value }) =>
+              AppMessage.UpdatedSellField({
+                field: "quantity",
+                value,
+              }),
+          })
+            .attr("type", "number")
+            .attr("min", "1")
+            .attr("max", String(maxQty))
+            .attr("step", "1")
+            .attr("aria-label", "Cantidad a vender")
+            .class(
+              "min-h-10 w-14 bg-transparent text-center text-base font-semibold tabular-nums"
+            ),
+          Button(h, {
+            props: {
+              disabled: busy || (!isQtyInvalid && enteredQty >= availableQty),
+            },
+            onPress: AppMessage.SteppedSellQty({ delta: 1 }),
+          })
+            .attr("aria-label", "Sumar cantidad")
+            .class(
+              "min-h-10 min-w-10 text-base font-bold hover:bg-muted disabled:opacity-40"
+            )
+            .children("+")
+        )
+    ),
+    qtyErrorMessage
+      ? h.p
+          .class("text-right text-xs font-semibold text-danger")
+          .children(qtyErrorMessage)
+      : null
+  );
+
 export function renderSellModal(h: Html.H<AppMessage>, model: ViewModel) {
   const form = model.sellForm;
   if (!form.open || !form.designId) return null;
@@ -907,7 +1940,10 @@ export function renderSellModal(h: Html.H<AppMessage>, model: ViewModel) {
   );
   if (!entry) return null;
 
-  const availableQty = entry.design.finishedStockQty;
+  const isLocal = form.stockSource === "local";
+  const availableQty = isLocal
+    ? entry.design.localStockQty
+    : entry.design.finishedStockQty;
   const maxQty = Math.max(1, availableQty);
   const qtyOpt = parseStrictPositiveInt(form.quantity);
   const enteredQty = Option.getOrElse(qtyOpt, () => 0);
@@ -916,7 +1952,8 @@ export function renderSellModal(h: Html.H<AppMessage>, model: ViewModel) {
   const qtyErrorMessage = getSellQtyError(
     isQtyInvalid,
     isQtyOverStock,
-    availableQty
+    availableQty,
+    isLocal
   );
 
   const unitPriceOpt = toCostMicrosChecked(form.unitPrice);
@@ -924,13 +1961,23 @@ export function renderSellModal(h: Html.H<AppMessage>, model: ViewModel) {
   const totalRevenueMicros = unitPriceMicros * enteredQty;
   const totalCostMicros = entry.unitCostMicros * enteredQty;
   const profitMicros = totalRevenueMicros - totalCostMicros;
-
-  const [coverPhoto] = entry.photos;
+  const canConfirm =
+    !model.busy &&
+    !hasStaleRefresh(model) &&
+    availableQty > 0 &&
+    !isQtyInvalid &&
+    !isQtyOverStock &&
+    Option.isSome(unitPriceOpt);
 
   return h.div
     .attr("role", "dialog")
     .attr("aria-modal", "true")
-    .attr("aria-label", `Vender ${entry.design.name}`)
+    .attr(
+      "aria-label",
+      isLocal
+        ? `Registrar venta en el local: ${entry.design.name}`
+        : `Vender ${entry.design.name}`
+    )
     .class(
       "fixed inset-0 z-50 flex items-end justify-center bg-black/55 p-0 backdrop-blur-[1px] sm:items-center sm:p-4"
     )
@@ -940,107 +1987,35 @@ export function renderSellModal(h: Html.H<AppMessage>, model: ViewModel) {
           "max-h-[92vh] w-full max-w-md space-y-4 overflow-y-auto rounded-t-3xl border border-border bg-surface p-5 shadow-xl sm:rounded-2xl"
         )
         .children(
-          h.div.class("flex items-start justify-between gap-3").children(
-            h.div
-              .class("flex min-w-0 items-center gap-3")
-              .children(
-                coverPhoto
-                  ? h.img
-                      .attr("src", coverPhoto.url)
-                      .attr("alt", entry.design.name)
-                      .class(
-                        "h-11 w-11 shrink-0 rounded-xl border border-border object-cover"
-                      )
-                  : null,
-                h.div
-                  .class("min-w-0")
-                  .children(
-                    h.h2
-                      .class("truncate text-base font-semibold text-foreground")
-                      .children(`Vender ${entry.design.name}`),
-                    h.p
-                      .class("text-xs text-muted-foreground tabular-nums")
-                      .children(
-                        `${availableQty} ${availableQty === 1 ? "disponible" : "disponibles"} en stock`
-                      )
-                  )
-              ),
-            Button(h, {
-              props: { disabled: model.busy },
-              onPress: AppMessage.ClosedSellModal(),
-            })
-              .attr("aria-label", "Cerrar")
-              .class(
-                "min-h-9 min-w-9 rounded-full bg-muted text-sm font-semibold text-muted-foreground hover:text-foreground"
-              )
-              .children("×")
+          renderSellModalHeader(h, entry, availableQty, isLocal, model.busy),
+
+          renderSellQtyStepper(
+            h,
+            form.quantity,
+            enteredQty,
+            availableQty,
+            maxQty,
+            isQtyInvalid,
+            qtyErrorMessage,
+            model.busy
           ),
 
-          h.div.class("space-y-1.5").children(
-            h.div.class("flex items-center justify-between gap-3").children(
-              h.span
-                .class("text-sm font-medium text-foreground")
-                .children("Cantidad"),
-              h.div
+          isLocal
+            ? h.div
                 .class(
-                  "flex items-center rounded-xl border border-border bg-background"
+                  "rounded-xl border border-border bg-background px-3.5 py-2.5 text-xs text-muted-foreground"
                 )
                 .children(
-                  Button(h, {
-                    props: {
-                      disabled: model.busy || enteredQty <= 1,
-                    },
-                    onPress: AppMessage.SteppedSellQty({ delta: -1 }),
-                  })
-                    .attr("aria-label", "Restar cantidad")
-                    .class(
-                      "min-h-10 min-w-10 text-base font-bold hover:bg-muted disabled:opacity-40"
-                    )
-                    .children("−"),
-                  Input(h, {
-                    props: { value: form.quantity, disabled: model.busy },
-                    onUpdate: ({ value }) =>
-                      AppMessage.UpdatedSellField({
-                        field: "quantity",
-                        value,
-                      }),
-                  })
-                    .attr("type", "number")
-                    .attr("min", "1")
-                    .attr("max", String(maxQty))
-                    .attr("step", "1")
-                    .attr("aria-label", "Cantidad a vender")
-                    .class(
-                      "min-h-10 w-14 bg-transparent text-center text-base font-semibold tabular-nums"
-                    ),
-                  Button(h, {
-                    props: {
-                      disabled:
-                        model.busy ||
-                        (!isQtyInvalid && enteredQty >= availableQty),
-                    },
-                    onPress: AppMessage.SteppedSellQty({ delta: 1 }),
-                  })
-                    .attr("aria-label", "Sumar cantidad")
-                    .class(
-                      "min-h-10 min-w-10 text-base font-bold hover:bg-muted disabled:opacity-40"
-                    )
-                    .children("+")
+                  "Canal: Venta a local (se descuenta de tus piezas en consignación)."
                 )
-            ),
-            qtyErrorMessage
-              ? h.p
-                  .class("text-right text-xs font-semibold text-danger")
-                  .children(qtyErrorMessage)
-              : null
-          ),
-
-          renderSellChannelSelector(h, entry, form.channel, model.busy),
+            : renderSellChannelSelector(h, entry, form.channel, model.busy),
 
           h.label.class("block space-y-1 text-xs font-medium").children(
             h.span
               .class("text-muted-foreground")
-              .children("Precio unitario ($)"),
+              .children(
+                isLocal ? "Monto que cobrás c/u ($)" : "Precio unitario ($)"
+              ),
             Input(h, {
               props: { value: form.unitPrice, disabled: model.busy },
               onUpdate: ({ value }) =>
@@ -1055,65 +2030,82 @@ export function renderSellModal(h: Html.H<AppMessage>, model: ViewModel) {
               )
           ),
 
+          !isLocal && form.channel === "direct"
+            ? h.label.class("block space-y-1 text-xs font-medium").children(
+                h.span
+                  .class("text-muted-foreground")
+                  .children("Clienta (opcional)"),
+                Input(h, {
+                  props: { value: form.clientName, disabled: model.busy },
+                  onUpdate: ({ value }) =>
+                    AppMessage.UpdatedSellField({ field: "clientName", value }),
+                })
+                  .attr("placeholder", "Ej: Martina G.")
+                  .class(`${ds.input.base} min-h-10 w-full px-3 text-sm`)
+              )
+            : null,
+
           h.label.class("block space-y-1 text-xs font-medium").children(
-            h.span
-              .class("text-muted-foreground")
-              .children("Nota o cliente (opcional)"),
+            h.span.class("text-muted-foreground").children("Nota (opcional)"),
             Input(h, {
               props: { value: form.notes, disabled: model.busy },
               onUpdate: ({ value }) =>
                 AppMessage.UpdatedSellField({ field: "notes", value }),
             })
-              .attr("placeholder", "Ej: Feria Palermo — Sofía")
+              .attr("placeholder", "Ej: Feria Palermo, liquidación local...")
               .class(`${ds.input.base} min-h-10 w-full px-3 text-sm`)
           ),
 
-          h.div
-            .class(
-              "flex items-center justify-between gap-2 rounded-xl bg-background px-3.5 py-2.5 text-sm tabular-nums"
-            )
-            .children(
-              h.span
-                .class("font-semibold text-foreground")
-                .children(
-                  isQtyInvalid
-                    ? "Total: —"
-                    : `Total: ${formatMoneyMicros(totalRevenueMicros)}`
-                ),
-              h.span
-                .class(
-                  `font-semibold ${
-                    profitMicros >= 0 ? "text-success" : "text-danger"
-                  }`
-                )
-                .children(
-                  isQtyInvalid
-                    ? "Ganancia: —"
-                    : `Ganancia: ${profitMicros >= 0 ? "+" : ""}${formatMoneyMicros(profitMicros)}`
-                )
-            ),
+          renderSellProfitBox(
+            h,
+            totalRevenueMicros,
+            totalCostMicros,
+            profitMicros
+          ),
 
           renderModalErrorBanner(h, model),
 
-          Button(h, {
-            props: {
-              disabled:
-                model.busy ||
-                hasStaleRefresh(model) ||
-                availableQty <= 0 ||
-                isQtyInvalid ||
-                isQtyOverStock ||
-                Option.isNone(unitPriceOpt),
-            },
-            onPress: AppMessage.SubmittedSale(),
-          })
-            .class(
-              `${ds.btn.primaryPill} min-h-11 w-full text-sm disabled:opacity-45`
-            )
-            .children("Confirmar venta")
+          h.div.class("flex items-center gap-2 pt-1").children(
+            Button(h, {
+              props: { disabled: model.busy },
+              onPress: AppMessage.ClosedSellModal(),
+            })
+              .class(`${ds.btn.secondary} min-h-11 flex-1 text-sm`)
+              .children("Cancelar"),
+            Button(h, {
+              props: { disabled: !canConfirm },
+              onPress: AppMessage.SubmittedSale(),
+            })
+              .class(
+                `${ds.btn.primaryBlock} min-h-11 flex-1 text-sm disabled:opacity-40`
+              )
+              .children(model.busy ? "Guardando..." : "Confirmar venta")
+          )
         )
     );
 }
+
+const renderAdjustQtyHint = (
+  h: Html.H<AppMessage>,
+  isAmountInvalid: boolean,
+  isRemoveOverStock: boolean,
+  currentQty: number,
+  projectedQty: number
+) => {
+  if (isAmountInvalid) {
+    return h.p
+      .class("text-right text-xs font-semibold text-danger")
+      .children("Ingresá un número entero mayor a 0.");
+  }
+  if (isRemoveOverStock) {
+    return h.p
+      .class("text-right text-xs font-semibold text-danger")
+      .children(`Solo tenés ${currentQty} en taller.`);
+  }
+  return h.p
+    .class("text-right text-xs text-muted-foreground tabular-nums")
+    .children(`Quedarían ${projectedQty} en taller.`);
+};
 
 export function renderFinishedStockAdjustModal(
   h: Html.H<AppMessage>,
@@ -1123,16 +2115,32 @@ export function renderFinishedStockAdjustModal(
   if (!form.open) return null;
 
   const { designs } = model.workspace;
+  if (designs.length === 0) return null;
+
   const selectedDesign =
     designs.find((d) => d.design.id === form.designId) ?? designs[0] ?? null;
   const currentQty = selectedDesign
     ? selectedDesign.design.finishedStockQty
     : 0;
   const amountOpt = parseStrictPositiveInt(form.amount);
-  const isAmountInvalid = Option.isNone(amountOpt);
   const enteredAmount = Option.getOrElse(amountOpt, () => 0);
-  const delta = form.direction === "add" ? enteredAmount : -enteredAmount;
-  const projectedQty = currentQty + delta;
+  const isAmountInvalid = Option.isNone(amountOpt);
+  const isRemoveOverStock =
+    !isAmountInvalid &&
+    form.direction === "remove" &&
+    enteredAmount > currentQty;
+  let projectedQty = currentQty;
+  if (!isAmountInvalid) {
+    projectedQty =
+      form.direction === "add"
+        ? currentQty + enteredAmount
+        : Math.max(0, currentQty - enteredAmount);
+  }
+  const canSave =
+    !model.busy &&
+    !hasStaleRefresh(model) &&
+    !isAmountInvalid &&
+    !isRemoveOverStock;
 
   return h.div
     .attr("role", "dialog")
@@ -1151,7 +2159,7 @@ export function renderFinishedStockAdjustModal(
             h.div.children(
               h.h2
                 .class("text-base font-semibold text-foreground")
-                .children("Ajustar stock terminado"),
+                .children("Ajustar stock en taller"),
               h.p
                 .class("text-xs text-muted-foreground")
                 .children(
@@ -1189,7 +2197,7 @@ export function renderFinishedStockAdjustModal(
                     .key(d.design.id)
                     .attr("value", d.design.id)
                     .children(
-                      `${d.design.name} (${d.design.finishedStockQty} en stock)`
+                      `${d.design.name} (${d.design.finishedStockQty} en taller)`
                     )
                 )
               )
@@ -1260,7 +2268,7 @@ export function renderFinishedStockAdjustModal(
                     .attr("type", "number")
                     .attr("min", "1")
                     .attr("step", "1")
-                    .attr("aria-label", "Cantidad a ajustar")
+                    .attr("aria-label", "Cantidad del ajuste")
                     .class(
                       "min-h-10 w-14 bg-transparent text-center text-base font-semibold tabular-nums"
                     ),
@@ -1277,17 +2285,17 @@ export function renderFinishedStockAdjustModal(
                     .children("+")
                 )
             ),
-            isAmountInvalid
-              ? h.p
-                  .class("text-right text-xs font-semibold text-danger")
-                  .children("Ingresá un número entero mayor a 0.")
-              : null
+            renderAdjustQtyHint(
+              h,
+              isAmountInvalid,
+              isRemoveOverStock,
+              currentQty,
+              projectedQty
+            )
           ),
 
           h.label.class("block space-y-1 text-xs font-medium").children(
-            h.span
-              .class("text-muted-foreground")
-              .children("Motivo o nota (opcional)"),
+            h.span.class("text-muted-foreground").children("Nota (opcional)"),
             Input(h, {
               props: { value: form.notes, disabled: model.busy },
               onUpdate: ({ value }) =>
@@ -1296,51 +2304,28 @@ export function renderFinishedStockAdjustModal(
                   value,
                 }),
             })
-              .attr(
-                "placeholder",
-                "Ej: Stock inicial ya armado, regalo, recuento"
-              )
+              .attr("placeholder", "Ej: Stock inicial, regalo, conteo...")
               .class(`${ds.input.base} min-h-10 w-full px-3 text-sm`)
           ),
 
-          h.div
-            .class(
-              "flex items-center justify-between gap-2 rounded-xl bg-background px-3.5 py-2.5 text-xs tabular-nums"
-            )
-            .children(
-              h.span
-                .class("text-muted-foreground")
-                .children(`Stock actual: ${currentQty}`),
-              h.span
-                .class(
-                  `font-semibold ${
-                    projectedQty < 0 ? "text-danger" : "text-foreground"
-                  }`
-                )
-                .children(
-                  isAmountInvalid
-                    ? "Quedará en: —"
-                    : `Quedará en: ${projectedQty}`
-                )
-            ),
-
           renderModalErrorBanner(h, model),
 
-          Button(h, {
-            props: {
-              disabled:
-                model.busy ||
-                hasStaleRefresh(model) ||
-                !selectedDesign ||
-                isAmountInvalid ||
-                projectedQty < 0,
-            },
-            onPress: AppMessage.SubmittedFinishedStockAdjust(),
-          })
-            .class(
-              `${ds.btn.primaryPill} min-h-11 w-full text-sm disabled:opacity-45`
-            )
-            .children("Guardar ajuste")
+          h.div.class("flex items-center gap-2 pt-1").children(
+            Button(h, {
+              props: { disabled: model.busy },
+              onPress: AppMessage.ClosedFinishedStockAdjustModal(),
+            })
+              .class(`${ds.btn.secondary} min-h-11 flex-1 text-sm`)
+              .children("Cancelar"),
+            Button(h, {
+              props: { disabled: !canSave },
+              onPress: AppMessage.SubmittedFinishedStockAdjust(),
+            })
+              .class(
+                `${ds.btn.primaryBlock} min-h-11 flex-1 text-sm disabled:opacity-40`
+              )
+              .children(model.busy ? "Guardando..." : "Guardar ajuste")
+          )
         )
     );
 }

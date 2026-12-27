@@ -62,6 +62,8 @@ const MOVEMENT_LABELS: Record<StockMovementKind, string> = {
   adjustment: "Ajuste manual",
   build: "Usado en pieza",
   build_void: "Devuelto (Deshecho)",
+  commission_build: "Usado en encargo",
+  commission_cancel: "Devuelto (Encargo cancelado)",
 };
 
 const buildSupplierOptions = (

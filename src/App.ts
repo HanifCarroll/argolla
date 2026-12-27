@@ -4,7 +4,11 @@ import { Html, HtmlHead } from "@effect/ui/html";
 import { Option, Schema } from "effect";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 
-import { listAvailableSaleMonthsFromRollups } from "./domain/sales.ts";
+import {
+  LAST_3_MONTHS_FILTER,
+  listAvailableSaleMonthsFromRollups,
+  toArgentinaMonthKey,
+} from "./domain/sales.ts";
 import {
   CUSTOM_DESIGN_CATEGORY_VALUE,
   CUSTOM_SUPPLIER_VALUE,
@@ -13,6 +17,7 @@ import {
   MAX_DESIGN_PHOTOS,
   type MaterialCategory,
   type MaterialUnit,
+  type ShopExpenseCategory,
   toQtyMillis,
 } from "./domain/types.ts";
 import { AppRoute } from "./routes.ts";
@@ -39,8 +44,15 @@ import {
   UpdateDesignCommand,
   UpdateMaterialCommand,
   AdjustFinishedStockCommand,
+  BuildCommissionCommand,
+  CancelCommissionCommand,
+  CreateCommissionCommand,
+  CreateExpenseCommand,
+  DeliverCommissionCommand,
   RecordSaleCommand,
+  TransferLocalStockCommand,
   VoidBuildCommand,
+  VoidExpenseCommand,
   VoidSaleCommand,
   type AddDesignTypeCommandResult,
   type AddSupplierCommandResult,
@@ -73,9 +85,13 @@ import {
   EMPTY_PURCHASE_FORM,
   EMPTY_RECIPE_EDITOR,
   formatMaterialOptionLabel,
+  EMPTY_COMMISSION_FORM,
+  EMPTY_EXPENSE_FORM,
   EMPTY_FINISHED_STOCK_ADJUST_FORM,
+  EMPTY_LOCAL_TRANSFER_FORM,
   EMPTY_SELL_FORM,
   computeMaterialUnitCostMicros,
+  effectiveDraftRecipeLines,
   formatInputMoney,
   formatInputQty,
   parsePositiveDecimal,
@@ -87,7 +103,10 @@ import {
   type ViewModel,
 } from "./ui/model.ts";
 import {
+  renderCommissionModal,
+  renderExpenseModal,
   renderFinishedStockAdjustModal,
+  renderLocalTransferModal,
   renderSellModal,
   renderStockView,
 } from "./ui/StockView.ts";
@@ -158,7 +177,13 @@ const mapBatchPlan = (res: BatchPlanCommandResult): AppMessage =>
 
 const mapMutation = (
   res: SimpleMutationResult,
-  resetScope: "all" | "sell" | "finishedStockAdjust" = "all"
+  resetScope:
+    | "all"
+    | "sell"
+    | "finishedStockAdjust"
+    | "localTransfer"
+    | "commission"
+    | "expense" = "all"
 ): AppMessage =>
   AppMessage.CompletedMutation({
     ok: res.ok,
@@ -705,6 +730,9 @@ export const App = Html.component({
       salesRequestSeq: 0,
       sellForm: EMPTY_SELL_FORM,
       finishedStockAdjustForm: EMPTY_FINISHED_STOCK_ADJUST_FORM,
+      localTransferForm: EMPTY_LOCAL_TRANSFER_FORM,
+      commissionForm: EMPTY_COMMISSION_FORM,
+      expenseForm: EMPTY_EXPENSE_FORM,
     };
 
     return baseModel;
@@ -721,9 +749,15 @@ export const App = Html.component({
       $.run(RefreshWorkspaceCommand.make({}).pipe(Command.asNoop)),
 
     SyncedWorkspaceQuery: ($, { availableSaleMonths }) => {
+      const currentMonthKey = toArgentinaMonthKey(
+        currentWorkspace($.queries.workspace, $.model).serverNowIso
+      );
       const reconciledMonth =
-        $.model.salesMonthFilter &&
-        availableSaleMonths.includes($.model.salesMonthFilter)
+        $.model.salesMonthFilter === LAST_3_MONTHS_FILTER ||
+        ($.model.salesMonthFilter &&
+          $.model.salesMonthFilter === currentMonthKey) ||
+        ($.model.salesMonthFilter &&
+          availableSaleMonths.includes($.model.salesMonthFilter))
           ? $.model.salesMonthFilter
           : "";
       const activeMonth = reconciledMonth || null;
@@ -2527,16 +2561,20 @@ export const App = Html.component({
       });
     },
 
-    OpenedSellModal: ($, { designId }) => {
+    OpenedSellModal: ($, { designId, stockSource }) => {
       const entry = currentWorkspace($.queries.workspace, $.model).designs.find(
         (d) => d.design.id === designId
       );
       if (!entry) return $.model;
-      const defaultChannel =
-        entry.design.retailPriceMicros !== null ||
-        entry.design.wholesalePriceMicros === null
-          ? ("direct" as const)
-          : ("wholesale" as const);
+      const source: "studio" | "local" = stockSource ?? "studio";
+      let defaultChannel: "direct" | "wholesale" = "wholesale";
+      if (
+        source !== "local" &&
+        (entry.design.retailPriceMicros !== null ||
+          entry.design.wholesalePriceMicros === null)
+      ) {
+        defaultChannel = "direct";
+      }
       const defaultPriceMicros =
         defaultChannel === "direct"
           ? entry.design.retailPriceMicros
@@ -2546,8 +2584,10 @@ export const App = Html.component({
         sellForm: {
           open: true,
           designId,
+          stockSource: source,
           quantity: "1",
           channel: defaultChannel,
+          clientName: "",
           unitPrice: formatInputMoney(defaultPriceMicros),
           notes: "",
         },
@@ -2562,7 +2602,11 @@ export const App = Html.component({
       const entry = currentWorkspace($.queries.workspace, $.model).designs.find(
         (d) => d.design.id === form.designId
       );
-      const maxQty = Math.max(1, entry?.design.finishedStockQty ?? 1);
+      const available =
+        form.stockSource === "local"
+          ? (entry?.design.localStockQty ?? 1)
+          : (entry?.design.finishedStockQty ?? 1);
+      const maxQty = Math.max(1, available);
       const current = Math.trunc(Number(form.quantity));
       const base = Number.isFinite(current) && current >= 1 ? current : 1;
       const next = Math.max(1, Math.min(maxQty, base + delta));
@@ -2612,12 +2656,20 @@ export const App = Html.component({
       const entry = currentWorkspace($.queries.workspace, $.model).designs.find(
         (d) => d.design.id === form.designId
       );
-      if (entry && qtyOpt.value > entry.design.finishedStockQty) {
-        return $.evolve({
-          statusBanner: failBanner(
-            `Solo tenés ${entry.design.finishedStockQty} en stock.`
-          ),
-        });
+      if (entry) {
+        const available =
+          form.stockSource === "local"
+            ? entry.design.localStockQty
+            : entry.design.finishedStockQty;
+        if (qtyOpt.value > available) {
+          return $.evolve({
+            statusBanner: failBanner(
+              form.stockSource === "local"
+                ? `Solo tenés ${available} en el local.`
+                : `Solo tenés ${available} en stock.`
+            ),
+          });
+        }
       }
       const priceOpt = toCostMicrosChecked(form.unitPrice);
       if (Option.isNone(priceOpt)) {
@@ -2629,7 +2681,9 @@ export const App = Html.component({
         RecordSaleCommand.make({
           designId: form.designId,
           quantitySold: qtyOpt.value,
-          channel: form.channel,
+          channel: form.stockSource === "local" ? "wholesale" : form.channel,
+          stockSource: form.stockSource,
+          clientName: form.clientName.trim(),
           unitPriceMicros: priceOpt.value,
           notes: form.notes.trim(),
         }).pipe(Command.map((res) => mapMutation(res, "sell")))
@@ -2642,6 +2696,445 @@ export const App = Html.component({
         : $.evolve({ busy: true, statusBanner: Option.none() }).run(
             VoidSaleCommand.make({ saleId }).pipe(
               Command.map((res) => mapMutation(res, "sell"))
+            )
+          ),
+
+    OpenedLocalTransferModal: ($, { direction, designId }) => {
+      const initialQuantities: Record<string, string> = {};
+      if (designId) {
+        initialQuantities[designId] = "1";
+      }
+      return $.evolve({
+        statusBanner: Option.none(),
+        localTransferForm: {
+          open: true,
+          direction,
+          quantities: initialQuantities,
+          notes: "",
+        },
+      });
+    },
+
+    ClosedLocalTransferModal: ($) =>
+      $.evolve({
+        localTransferForm: EMPTY_LOCAL_TRANSFER_FORM,
+        statusBanner: Option.none(),
+      }),
+
+    UpdatedLocalTransferQty: ($, { designId, value }) =>
+      $.evolve({
+        localTransferForm: {
+          ...$.model.localTransferForm,
+          quantities: {
+            ...$.model.localTransferForm.quantities,
+            [designId]: value,
+          },
+        },
+      }),
+
+    SteppedLocalTransferQty: ($, { designId, delta }) => {
+      const form = $.model.localTransferForm;
+      const entry = currentWorkspace($.queries.workspace, $.model).designs.find(
+        (d) => d.design.id === designId
+      );
+      const maxQty =
+        form.direction === "to_local"
+          ? (entry?.design.finishedStockQty ?? 0)
+          : (entry?.design.localStockQty ?? 0);
+      const current = Math.trunc(Number(form.quantities[designId] ?? "0"));
+      const base = Number.isFinite(current) && current > 0 ? current : 0;
+      const next = Math.max(0, Math.min(maxQty, base + delta));
+      return $.evolve({
+        localTransferForm: {
+          ...form,
+          quantities: {
+            ...form.quantities,
+            [designId]: next === 0 ? "" : String(next),
+          },
+        },
+      });
+    },
+
+    UpdatedLocalTransferNotes: ($, { value }) =>
+      $.evolve({
+        localTransferForm: {
+          ...$.model.localTransferForm,
+          notes: value,
+        },
+      }),
+
+    SubmittedLocalTransfer: ($) => {
+      if ($.model.busy) return $.model;
+      const form = $.model.localTransferForm;
+      const items: Array<{
+        readonly designId: string;
+        readonly quantity: number;
+      }> = [];
+      for (const [designId, raw] of Object.entries(form.quantities)) {
+        const trimmed = raw.trim();
+        if (trimmed === "" || trimmed === "0") continue;
+        const qtyOpt = parseStrictPositiveInt(trimmed);
+        if (Option.isNone(qtyOpt)) {
+          return $.evolve({
+            statusBanner: failBanner(
+              "Ingresá cantidades enteras válidas para mover."
+            ),
+          });
+        }
+        items.push({ designId, quantity: qtyOpt.value });
+      }
+      if (items.length === 0) {
+        return $.evolve({
+          statusBanner: failBanner("Elegí al menos una pieza para mover."),
+        });
+      }
+      return $.evolve({ busy: true, statusBanner: Option.none() }).run(
+        TransferLocalStockCommand.make({
+          direction: form.direction,
+          items,
+          notes: form.notes.trim(),
+        }).pipe(Command.map((res) => mapMutation(res, "localTransfer")))
+      );
+    },
+
+    OpenedCommissionModal: ($, { kind }) => {
+      const { designs } = currentWorkspace($.queries.workspace, $.model);
+      const defaultKind =
+        kind ??
+        (designs.length > 0 ? ("catalog" as const) : ("custom" as const));
+      const firstDesign = designs[0] ?? null;
+      return $.evolve({
+        statusBanner: Option.none(),
+        commissionForm: {
+          ...EMPTY_COMMISSION_FORM,
+          open: true,
+          kind: defaultKind,
+          designId: firstDesign?.design.id ?? "",
+          unitPrice:
+            defaultKind === "catalog" && firstDesign
+              ? formatInputMoney(firstDesign.design.retailPriceMicros)
+              : "",
+        },
+      });
+    },
+
+    ClosedCommissionModal: ($) =>
+      $.evolve({
+        commissionForm: EMPTY_COMMISSION_FORM,
+        statusBanner: Option.none(),
+      }),
+
+    SelectedCommissionKind: ($, { kind }) => {
+      const form = $.model.commissionForm;
+      const { designs } = currentWorkspace($.queries.workspace, $.model);
+      const chosenDesign =
+        designs.find((d) => d.design.id === form.designId) ??
+        designs[0] ??
+        null;
+      return $.evolve({
+        commissionForm: {
+          ...form,
+          kind,
+          designId: chosenDesign?.design.id ?? "",
+          unitPrice:
+            kind === "catalog" && chosenDesign
+              ? formatInputMoney(chosenDesign.design.retailPriceMicros)
+              : form.unitPrice,
+        },
+      });
+    },
+
+    UpdatedCommissionField: ($, { field, value }) => {
+      const form = $.model.commissionForm;
+      if (field === "designId") {
+        const entry = currentWorkspace(
+          $.queries.workspace,
+          $.model
+        ).designs.find((d) => d.design.id === value);
+        return $.evolve({
+          commissionForm: {
+            ...form,
+            designId: value,
+            unitPrice: entry
+              ? formatInputMoney(entry.design.retailPriceMicros)
+              : form.unitPrice,
+          },
+        });
+      }
+      if (field === "addMaterialQuery") {
+        return $.evolve({
+          commissionForm: {
+            ...form,
+            addMaterialQuery: value,
+            addMaterialId: "",
+            addMaterialOpen: true,
+          },
+        });
+      }
+      return $.evolve({
+        commissionForm: { ...form, [field]: value },
+      });
+    },
+
+    OpenedCommissionMaterialPicker: ($) =>
+      $.evolve({
+        commissionForm: {
+          ...$.model.commissionForm,
+          addMaterialOpen: true,
+        },
+      }),
+
+    SelectedCommissionMaterialOption: ($, { materialId }) => {
+      const mat = currentWorkspace($.queries.workspace, $.model).materials.find(
+        (m) => m.id === materialId
+      );
+      return $.evolve({
+        commissionForm: {
+          ...$.model.commissionForm,
+          addMaterialId: materialId,
+          addMaterialQuery: mat ? formatMaterialOptionLabel(mat) : "",
+          addMaterialOpen: false,
+        },
+      });
+    },
+
+    AddedCommissionMaterialLine: ($) => {
+      const form = $.model.commissionForm;
+      const materialId = form.addMaterialId.trim();
+      const qtyOpt = toQtyMillisChecked(form.addQty);
+      if (!materialId || Option.isNone(qtyOpt)) return $.model;
+      if (form.materials.some((line) => line.materialId === materialId)) {
+        return $.model;
+      }
+      return $.evolve({
+        commissionForm: {
+          ...form,
+          materials: [
+            ...form.materials,
+            { materialId, qty: form.addQty.trim(), notes: "" },
+          ],
+          addMaterialId: "",
+          addMaterialQuery: "",
+          addMaterialOpen: false,
+          addQty: "",
+        },
+      });
+    },
+
+    UpdatedCommissionMaterialQty: ($, { materialId, value }) =>
+      $.evolve({
+        commissionForm: {
+          ...$.model.commissionForm,
+          materials: $.model.commissionForm.materials.map((line) =>
+            line.materialId === materialId ? { ...line, qty: value } : line
+          ),
+        },
+      }),
+
+    RemovedCommissionMaterialLine: ($, { materialId }) =>
+      $.evolve({
+        commissionForm: {
+          ...$.model.commissionForm,
+          materials: $.model.commissionForm.materials.filter(
+            (line) => line.materialId !== materialId
+          ),
+        },
+      }),
+
+    SubmittedCommission: ($) => {
+      if ($.model.busy) return $.model;
+      const form = $.model.commissionForm;
+      const clientName = form.clientName.trim();
+      if (clientName.length === 0) {
+        return $.evolve({
+          statusBanner: failBanner("Escribí el nombre de la clienta."),
+        });
+      }
+      const qtyOpt = parseStrictPositiveInt(form.quantity);
+      if (Option.isNone(qtyOpt)) {
+        return $.evolve({
+          statusBanner: failBanner("La cantidad debe ser un entero mayor a 0."),
+        });
+      }
+      const priceOpt = toCostMicrosChecked(form.unitPrice);
+      if (Option.isNone(priceOpt)) {
+        return $.evolve({
+          statusBanner: failBanner("Ingresá un precio unitario válido."),
+        });
+      }
+
+      if (form.kind === "catalog") {
+        const designId =
+          form.designId ||
+          currentWorkspace($.queries.workspace, $.model).designs[0]?.design
+            .id ||
+          "";
+        if (!designId) {
+          return $.evolve({
+            statusBanner: failBanner("Elegí un modelo del catálogo."),
+          });
+        }
+        return $.evolve({ busy: true, statusBanner: Option.none() }).run(
+          CreateCommissionCommand.make({
+            clientName,
+            kind: "catalog",
+            designId,
+            quantity: qtyOpt.value,
+            unitPriceMicros: priceOpt.value,
+            notes: form.notes.trim(),
+          }).pipe(Command.map((res) => mapMutation(res, "commission")))
+        );
+      }
+
+      const title = form.title.trim();
+      if (title.length === 0) {
+        return $.evolve({
+          statusBanner: failBanner("Escribí qué pieza encargó."),
+        });
+      }
+
+      const effectiveLines = effectiveDraftRecipeLines(
+        form.materials,
+        form.addMaterialId,
+        form.addQty
+      );
+      const parsedMaterials: Array<{
+        readonly materialId: string;
+        readonly qtyMillis: number;
+      }> = [];
+      for (const line of effectiveLines) {
+        const lineQtyOpt = toQtyMillisChecked(line.qty);
+        if (Option.isNone(lineQtyOpt)) {
+          return $.evolve({
+            statusBanner: failBanner(
+              "Revisá las cantidades de los insumos elegidos."
+            ),
+          });
+        }
+        parsedMaterials.push({
+          materialId: line.materialId,
+          qtyMillis: lineQtyOpt.value,
+        });
+      }
+
+      const manualCostRaw = form.manualCost.trim();
+      let manualCostMicros = 0;
+      if (parsedMaterials.length === 0 && manualCostRaw.length > 0) {
+        const manualOpt = toCostMicrosChecked(manualCostRaw);
+        if (Option.isNone(manualOpt)) {
+          return $.evolve({
+            statusBanner: failBanner("Ingresá un costo estimado válido."),
+          });
+        }
+        manualCostMicros = manualOpt.value;
+      }
+
+      return $.evolve({ busy: true, statusBanner: Option.none() }).run(
+        CreateCommissionCommand.make({
+          clientName,
+          kind: "custom",
+          title,
+          quantity: qtyOpt.value,
+          unitPriceMicros: priceOpt.value,
+          manualCostMicros,
+          materials: parsedMaterials,
+          notes: form.notes.trim(),
+        }).pipe(Command.map((res) => mapMutation(res, "commission")))
+      );
+    },
+
+    RequestedBuildCommission: ($, { commissionId }) =>
+      $.model.busy
+        ? $.model
+        : $.evolve({ busy: true, statusBanner: Option.none() }).run(
+            BuildCommissionCommand.make({ commissionId }).pipe(
+              Command.map((res) => mapMutation(res, "commission"))
+            )
+          ),
+
+    RequestedDeliverCommission: ($, { commissionId }) =>
+      $.model.busy
+        ? $.model
+        : $.evolve({ busy: true, statusBanner: Option.none() }).run(
+            DeliverCommissionCommand.make({ commissionId }).pipe(
+              Command.map((res) => mapMutation(res, "commission"))
+            )
+          ),
+
+    RequestedCancelCommission: ($, { commissionId }) =>
+      $.model.busy
+        ? $.model
+        : $.evolve({ busy: true, statusBanner: Option.none() }).run(
+            CancelCommissionCommand.make({ commissionId }).pipe(
+              Command.map((res) => mapMutation(res, "commission"))
+            )
+          ),
+
+    OpenedExpenseModal: ($) =>
+      $.evolve({
+        statusBanner: Option.none(),
+        expenseForm: { ...EMPTY_EXPENSE_FORM, open: true },
+      }),
+
+    ClosedExpenseModal: ($) =>
+      $.evolve({
+        expenseForm: EMPTY_EXPENSE_FORM,
+        statusBanner: Option.none(),
+      }),
+
+    UpdatedExpenseField: ($, { field, value }) => {
+      if (field === "category") {
+        const valid: ReadonlyArray<ShopExpenseCategory> = [
+          "packaging",
+          "shipping",
+          "local_fee",
+          "other",
+        ];
+        const category: ShopExpenseCategory = valid.includes(
+          value as ShopExpenseCategory
+        )
+          ? (value as ShopExpenseCategory)
+          : "other";
+        return $.evolve({
+          expenseForm: { ...$.model.expenseForm, category },
+        });
+      }
+      return $.evolve({
+        expenseForm: { ...$.model.expenseForm, [field]: value },
+      });
+    },
+
+    SubmittedExpense: ($) => {
+      if ($.model.busy) return $.model;
+      const form = $.model.expenseForm;
+      const title = form.title.trim();
+      if (title.length === 0) {
+        return $.evolve({
+          statusBanner: failBanner("Escribí una descripción del gasto."),
+        });
+      }
+      const amountOpt = toCostMicrosChecked(form.amount);
+      if (Option.isNone(amountOpt) || amountOpt.value <= 0) {
+        return $.evolve({
+          statusBanner: failBanner("Ingresá un monto mayor a cero."),
+        });
+      }
+      return $.evolve({ busy: true, statusBanner: Option.none() }).run(
+        CreateExpenseCommand.make({
+          title,
+          amountMicros: amountOpt.value,
+          category: form.category,
+          notes: form.notes.trim(),
+        }).pipe(Command.map((res) => mapMutation(res, "expense")))
+      );
+    },
+
+    RequestedVoidExpense: ($, { expenseId }) =>
+      $.model.busy
+        ? $.model
+        : $.evolve({ busy: true, statusBanner: Option.none() }).run(
+            VoidExpenseCommand.make({ expenseId }).pipe(
+              Command.map((res) => mapMutation(res, "expense"))
             )
           ),
 
@@ -2723,33 +3216,60 @@ export const App = Html.component({
 
     CompletedMutation: ($, { ok, message, resetScope }) => {
       const scope = resetScope ?? "all";
-      const resetAll = ok && scope === "all";
+      const statusBanner = ok ? okBanner(message) : failBanner(message);
+      if (!ok) {
+        return $.evolve({ busy: false, statusBanner });
+      }
+      if (scope === "sell") {
+        return $.evolve({
+          busy: false,
+          sellForm: EMPTY_SELL_FORM,
+          statusBanner,
+        });
+      }
+      if (scope === "finishedStockAdjust") {
+        return $.evolve({
+          busy: false,
+          finishedStockAdjustForm: EMPTY_FINISHED_STOCK_ADJUST_FORM,
+          statusBanner,
+        });
+      }
+      if (scope === "localTransfer") {
+        return $.evolve({
+          busy: false,
+          localTransferForm: EMPTY_LOCAL_TRANSFER_FORM,
+          statusBanner,
+        });
+      }
+      if (scope === "commission") {
+        return $.evolve({
+          busy: false,
+          commissionForm: EMPTY_COMMISSION_FORM,
+          statusBanner,
+        });
+      }
+      if (scope === "expense") {
+        return $.evolve({
+          busy: false,
+          expenseForm: EMPTY_EXPENSE_FORM,
+          statusBanner,
+        });
+      }
       return $.evolve({
         busy: false,
-        materialForm: resetAll ? EMPTY_MATERIAL_FORM : $.model.materialForm,
-        materialEditForm: resetAll
-          ? EMPTY_MATERIAL_EDIT_FORM
-          : $.model.materialEditForm,
-        confirmDeleteMaterialId: resetAll
-          ? null
-          : $.model.confirmDeleteMaterialId,
-        purchaseForm: resetAll ? EMPTY_PURCHASE_FORM : $.model.purchaseForm,
-        adjustmentForm: resetAll
-          ? EMPTY_ADJUSTMENT_FORM
-          : $.model.adjustmentForm,
-        designEditForm: resetAll
-          ? EMPTY_DESIGN_EDIT_FORM
-          : $.model.designEditForm,
-        recipeEditor: resetAll ? EMPTY_RECIPE_EDITOR : $.model.recipeEditor,
-        sellForm:
-          ok && (scope === "all" || scope === "sell")
-            ? EMPTY_SELL_FORM
-            : $.model.sellForm,
-        finishedStockAdjustForm:
-          ok && (scope === "all" || scope === "finishedStockAdjust")
-            ? EMPTY_FINISHED_STOCK_ADJUST_FORM
-            : $.model.finishedStockAdjustForm,
-        statusBanner: ok ? okBanner(message) : failBanner(message),
+        materialForm: EMPTY_MATERIAL_FORM,
+        materialEditForm: EMPTY_MATERIAL_EDIT_FORM,
+        confirmDeleteMaterialId: null,
+        purchaseForm: EMPTY_PURCHASE_FORM,
+        adjustmentForm: EMPTY_ADJUSTMENT_FORM,
+        designEditForm: EMPTY_DESIGN_EDIT_FORM,
+        recipeEditor: EMPTY_RECIPE_EDITOR,
+        sellForm: EMPTY_SELL_FORM,
+        finishedStockAdjustForm: EMPTY_FINISHED_STOCK_ADJUST_FORM,
+        localTransferForm: EMPTY_LOCAL_TRANSFER_FORM,
+        commissionForm: EMPTY_COMMISSION_FORM,
+        expenseForm: EMPTY_EXPENSE_FORM,
+        statusBanner,
       });
     },
   },
@@ -3012,7 +3532,16 @@ export const App = Html.component({
             modalViewModel === null ? null : renderSellModal(h, modalViewModel),
             modalViewModel === null
               ? null
-              : renderFinishedStockAdjustModal(h, modalViewModel)
+              : renderFinishedStockAdjustModal(h, modalViewModel),
+            modalViewModel === null
+              ? null
+              : renderLocalTransferModal(h, modalViewModel),
+            modalViewModel === null
+              ? null
+              : renderCommissionModal(h, modalViewModel),
+            modalViewModel === null
+              ? null
+              : renderExpenseModal(h, modalViewModel)
           ),
 
         isLogin
