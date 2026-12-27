@@ -1,6 +1,7 @@
 import type {
   DesignSalesTotal,
   DesignWithRecipe,
+  ExpensesDailyPoint,
   ExpensesMonthlyRollup,
   MaterialPurchasesMonthlyRollup,
   SaleChannel,
@@ -178,10 +179,16 @@ export const formatArgentinePercent = (pct: number): string =>
   `${String(pct).replace(".", ",")}%`;
 
 export const listAvailableSaleMonthsFromRollups = (
-  rollups: ReadonlyArray<SalesMonthlyRollup>
+  rollups: ReadonlyArray<SalesMonthlyRollup>,
+  expenseRollups: ReadonlyArray<ExpensesMonthlyRollup> = []
 ): ReadonlyArray<string> => {
   const months = new Set<string>();
   for (const row of rollups) {
+    if (row.monthKey.length === 7) {
+      months.add(row.monthKey);
+    }
+  }
+  for (const row of expenseRollups) {
     if (row.monthKey.length === 7) {
       months.add(row.monthKey);
     }
@@ -444,22 +451,34 @@ export const computeSalesOverviewFromRollups = (
 
 export const computeCumulativeProfitCurve = (
   dailyPoints: ReadonlyArray<SalesDailyProfitPoint>,
-  allowedMonths: ReadonlySet<string> | null = null
+  allowedMonths: ReadonlySet<string> | null = null,
+  dailyExpenses: ReadonlyArray<ExpensesDailyPoint> = []
 ): ReadonlyArray<CumulativeProfitPoint> => {
-  const filtered = dailyPoints
-    .filter((pt) => (allowedMonths ? allowedMonths.has(pt.monthKey) : true))
-    .toSorted((a, b) => a.dayKey.localeCompare(b.dayKey));
+  const byDay = new Map<string, number>();
 
-  let running = 0;
-  return filtered.map((pt) => {
-    const dayProfitMicros =
+  for (const pt of dailyPoints) {
+    if (allowedMonths && !allowedMonths.has(pt.monthKey)) continue;
+    const salesProfit =
       pt.directRevenueMicros -
       pt.directCostMicros +
       (pt.wholesaleRevenueMicros - pt.wholesaleCostMicros);
+    byDay.set(pt.dayKey, (byDay.get(pt.dayKey) ?? 0) + salesProfit);
+  }
+
+  for (const exp of dailyExpenses) {
+    if (allowedMonths && !allowedMonths.has(exp.monthKey)) continue;
+    byDay.set(exp.dayKey, (byDay.get(exp.dayKey) ?? 0) - exp.totalAmountMicros);
+  }
+
+  const sortedDays = [...byDay.keys()].toSorted((a, b) => a.localeCompare(b));
+
+  let running = 0;
+  return sortedDays.map((dayKey) => {
+    const dayProfitMicros = byDay.get(dayKey) ?? 0;
     running += dayProfitMicros;
     return {
-      dayKey: pt.dayKey,
-      shortLabel: formatShortDayKey(pt.dayKey),
+      dayKey,
+      shortLabel: formatShortDayKey(dayKey),
       dayProfitMicros,
       cumulativeProfitMicros: running,
     };

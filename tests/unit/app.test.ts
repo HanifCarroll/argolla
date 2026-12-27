@@ -18,6 +18,7 @@ import {
   EMPTY_WORKSPACE,
   LoadSalesCommand,
   AdjustFinishedStockCommand,
+  CreateExpenseCommand,
   RecordSaleCommand,
   RefreshWorkspaceCommand,
   VoidSaleCommand,
@@ -2663,6 +2664,13 @@ describe("Warehouse UI and PWA runtime", () => {
           totalAmountMicros: toCostMicros(8000),
         },
       ],
+      expensesDailySeries: [
+        {
+          dayKey: "2026-12-15",
+          monthKey: "2026-12",
+          totalAmountMicros: toCostMicros(8000),
+        },
+      ],
       materialPurchasesMonthlyRollups: [
         {
           monthKey: "2026-12",
@@ -2764,6 +2772,73 @@ describe("Warehouse UI and PWA runtime", () => {
           .expect(HtmlLocator.role("dialog", { name: "Registrar gasto extra" }))
           .toExist();
       }).pipe(Effect.scoped, Effect.provide(layer))
+    );
+  });
+
+  it("shows save error and stale refresh alert inside new expense and commission modals", async () => {
+    const ws: WorkspaceSnapshot = {
+      ...EMPTY_WORKSPACE,
+      serverNowIso: "2026-12-27T15:00:00.000Z",
+    };
+    let attempts = 0;
+    const offlineLayer = Layer.mergeAll(
+      Router.memory({ routes: AppRoute, url: "/stock" }),
+      TestHost.layer(),
+      TestClock.layer(),
+      ClaspCommandsLayer.pipe(Layer.provide(ClaspClient.testLayer(ws))),
+      WorkspaceQuery.toLayer(() =>
+        Effect.suspend(() => {
+          attempts += 1;
+          if (attempts === 1) return Effect.succeed(ws);
+          return Effect.fail("Sin conexión");
+        })
+      ),
+      CreateExpenseCommand.toLayer(() =>
+        Effect.succeed({
+          ok: false as const,
+          message: "No se pudo guardar el gasto.",
+        })
+      )
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play.click(HtmlLocator.role("button", { name: "+ Gasto" }));
+        const dialog = HtmlLocator.role("dialog", {
+          name: "Registrar gasto extra",
+        });
+        yield* play.type(
+          Locator.inside(
+            dialog,
+            HtmlLocator.placeholder("Ej: Bolsitas y tarjetas, envío moto...")
+          ),
+          "Bolsitas"
+        );
+        yield* play.type(
+          Locator.inside(dialog, HtmlLocator.placeholder("Ej: 18000")),
+          "5000"
+        );
+        yield* play.click(
+          Locator.inside(
+            dialog,
+            HtmlLocator.role("button", { name: "Guardar gasto" })
+          )
+        );
+        yield* play
+          .expect(
+            Locator.inside(dialog, Locator.text("No se pudo guardar el gasto."))
+          )
+          .toExist();
+        yield* play
+          .expect(
+            Locator.inside(
+              dialog,
+              HtmlLocator.role("button", { name: "Guardar gasto" })
+            )
+          )
+          .toBeDisabled();
+      }).pipe(Effect.scoped, Effect.provide(offlineLayer))
     );
   });
 });

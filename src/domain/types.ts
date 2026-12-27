@@ -391,6 +391,13 @@ export const ExpensesMonthlyRollupSchema = Schema.Struct({
 });
 export type ExpensesMonthlyRollup = typeof ExpensesMonthlyRollupSchema.Type;
 
+export const ExpensesDailyPointSchema = Schema.Struct({
+  dayKey: Schema.String,
+  monthKey: Schema.String,
+  totalAmountMicros: Schema.Finite,
+});
+export type ExpensesDailyPoint = typeof ExpensesDailyPointSchema.Type;
+
 export const MaterialPurchasesMonthlyRollupSchema = Schema.Struct({
   monthKey: Schema.String,
   purchaseCount: Schema.Finite,

@@ -16,6 +16,7 @@ import {
   MaterialUnitSchema,
   CommissionKindSchema,
   CommissionRecordSchema,
+  ExpensesDailyPointSchema,
   ExpensesMonthlyRollupSchema,
   LocalTransferDirectionSchema,
   MaterialPurchasesMonthlyRollupSchema,
@@ -70,6 +71,7 @@ export const WorkspaceSnapshotSchema = Schema.Struct({
   salesDesignTotals: Schema.Array(DesignSalesTotalSchema),
   salesDailyProfitSeries: Schema.Array(SalesDailyProfitPointSchema),
   expensesMonthlyRollups: Schema.Array(ExpensesMonthlyRollupSchema),
+  expensesDailySeries: Schema.Array(ExpensesDailyPointSchema),
   materialPurchasesMonthlyRollups: Schema.Array(
     MaterialPurchasesMonthlyRollupSchema
   ),
@@ -604,6 +606,7 @@ export const EMPTY_WORKSPACE: WorkspaceSnapshot = {
   salesDesignTotals: [],
   salesDailyProfitSeries: [],
   expensesMonthlyRollups: [],
+  expensesDailySeries: [],
   materialPurchasesMonthlyRollups: [],
   commissions: [],
   expenses: [],

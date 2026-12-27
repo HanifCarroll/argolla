@@ -496,8 +496,46 @@ describe("domain forecasting, costing, and sales summaries", () => {
       ],
       allowed3m
     );
+    const curveWithExpenses = computeCumulativeProfitCurve(
+      [
+        {
+          dayKey: "2026-12-10",
+          monthKey: "2026-12",
+          soldQty: 2,
+          directRevenueMicros: toCostMicros(60_000),
+          directCostMicros: toCostMicros(12_000),
+          wholesaleRevenueMicros: 0,
+          wholesaleCostMicros: 0,
+        },
+        {
+          dayKey: "2026-12-18",
+          monthKey: "2026-12",
+          soldQty: 3,
+          directRevenueMicros: toCostMicros(30_000),
+          directCostMicros: toCostMicros(6000),
+          wholesaleRevenueMicros: toCostMicros(36_000),
+          wholesaleCostMicros: toCostMicros(12_000),
+        },
+      ],
+      allowed3m,
+      [
+        {
+          dayKey: "2026-12-14",
+          monthKey: "2026-12",
+          totalAmountMicros: toCostMicros(10_000),
+        },
+      ]
+    );
     expect(curve).toHaveLength(2);
-    expect(curve[0]?.cumulativeProfitMicros).toBe(toCostMicros(48_000));
-    expect(curve[1]?.cumulativeProfitMicros).toBe(toCostMicros(96_000));
+    expect(curveWithExpenses).toHaveLength(3);
+    expect(curveWithExpenses[0]?.cumulativeProfitMicros).toBe(
+      toCostMicros(48_000)
+    );
+    expect(curveWithExpenses[1]?.cumulativeProfitMicros).toBe(
+      toCostMicros(38_000)
+    );
+    expect(curveWithExpenses.at(-1)?.cumulativeProfitMicros).toBe(
+      summary.netProfitMicros
+    );
   });
 });

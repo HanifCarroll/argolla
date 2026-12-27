@@ -35,6 +35,7 @@ import {
   type SalesChannelFilter,
   type ViewModel,
 } from "./model.ts";
+import { hasStaleRefresh, renderModalErrorBanner } from "./SalesModals.ts";
 
 export {
   renderCommissionModal,
@@ -76,57 +77,6 @@ const formatPeriodBadge = (
     return formatMonthKeyLabel(periodKey);
   }
   return formatMonthKeyLabel(periodKey);
-};
-
-const hasStaleRefresh = (model: ViewModel): boolean =>
-  Boolean(model.staleRefreshError);
-
-const renderModalErrorBanner = (h: Html.H<AppMessage>, model: ViewModel) => {
-  const saveError = Option.match(model.statusBanner, {
-    onNone: () => null,
-    onSome: (banner) =>
-      banner.tone === "error"
-        ? h.div
-            .attr("role", "alert")
-            .class(
-              "rounded-xl border border-danger/40 bg-danger/10 px-3.5 py-2.5 text-xs font-semibold text-danger"
-            )
-            .children(banner.message)
-        : null,
-  });
-
-  const staleError = hasStaleRefresh(model)
-    ? h.div
-        .attr("role", "alert")
-        .class(
-          "flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-danger/40 bg-danger/10 px-3.5 py-2.5 text-xs text-danger"
-        )
-        .children(
-          h.div
-            .class("min-w-0 space-y-0.5")
-            .children(
-              h.p
-                .class("font-semibold")
-                .children(
-                  "No pudimos actualizar los datos de tu taller. Reintentá antes de guardar."
-                ),
-              h.p.class("opacity-90").children(model.staleRefreshError)
-            ),
-          Button(h, {
-            props: { disabled: Boolean(model.staleRefreshWaiting) },
-            onPress: AppMessage.RequestedLoadWorkspace(),
-          })
-            .class(
-              "min-h-8 shrink-0 rounded-lg border border-danger/40 bg-surface px-3 py-1 text-xs font-semibold text-danger hover:bg-danger/5 disabled:opacity-60"
-            )
-            .children(
-              model.staleRefreshWaiting ? "Reintentando..." : "Reintentar"
-            )
-        )
-    : null;
-
-  if (saveError === null && staleError === null) return null;
-  return h.div.class("space-y-2").children(saveError, staleError);
 };
 
 const renderStockBadge = (h: Html.H<AppMessage>, qty: number) =>
@@ -232,7 +182,7 @@ const renderCumulativeProfitChart = (
       .children(
         h.span
           .class("font-medium text-muted-foreground")
-          .children("Evolución de ganancia"),
+          .children("Evolución ganancia neta"),
         h.span
           .class(`font-semibold ${toneClass}`)
           .children(`${isPositive ? "+" : ""}${formatMoneyMicros(finalProfit)}`)
@@ -1526,14 +1476,17 @@ export function renderStockView(h: Html.H<AppMessage>, model: ViewModel) {
     salesDesignTotals,
     salesDailyProfitSeries,
     expensesMonthlyRollups,
+    expensesDailySeries,
     materialPurchasesMonthlyRollups,
     commissions,
     serverNowIso,
   } = model.workspace;
 
   const currentMonthKey = toArgentinaMonthKey(serverNowIso);
-  const availableMonths =
-    listAvailableSaleMonthsFromRollups(salesMonthlyRollups);
+  const availableMonths = listAvailableSaleMonthsFromRollups(
+    salesMonthlyRollups,
+    expensesMonthlyRollups
+  );
   const selectedPeriod = resolveSelectedPeriod(
     model.salesMonthFilter,
     currentMonthKey,
@@ -1560,7 +1513,8 @@ export function renderStockView(h: Html.H<AppMessage>, model: ViewModel) {
   );
   const curve = computeCumulativeProfitCurve(
     salesDailyProfitSeries,
-    allowedMonths
+    allowedMonths,
+    expensesDailySeries
   );
   const filteredSoldUnits = computeFilteredSoldUnitsFromRollups(
     salesMonthlyRollups,

@@ -24,6 +24,60 @@ import {
   type ViewModel,
 } from "./model.ts";
 
+export const hasStaleRefresh = (model: ViewModel): boolean =>
+  Boolean(model.staleRefreshError);
+
+export const renderModalErrorBanner = (
+  h: Html.H<AppMessage>,
+  model: ViewModel
+) => {
+  const saveError = Option.match(model.statusBanner, {
+    onNone: () => null,
+    onSome: (banner) =>
+      banner.tone === "error"
+        ? h.div
+            .attr("role", "alert")
+            .class(
+              "rounded-xl border border-danger/40 bg-danger/10 px-3.5 py-2.5 text-xs font-semibold text-danger"
+            )
+            .children(banner.message)
+        : null,
+  });
+
+  const staleError = hasStaleRefresh(model)
+    ? h.div
+        .attr("role", "alert")
+        .class(
+          "flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-danger/40 bg-danger/10 px-3.5 py-2.5 text-xs text-danger"
+        )
+        .children(
+          h.div
+            .class("min-w-0 space-y-0.5")
+            .children(
+              h.p
+                .class("font-semibold")
+                .children(
+                  "No pudimos actualizar los datos de tu taller. Reintentá antes de guardar."
+                ),
+              h.p.class("opacity-90").children(model.staleRefreshError)
+            ),
+          Button(h, {
+            props: { disabled: Boolean(model.staleRefreshWaiting) },
+            onPress: AppMessage.RequestedLoadWorkspace(),
+          })
+            .class(
+              "min-h-8 shrink-0 rounded-lg border border-danger/40 bg-surface px-3 py-1 text-xs font-semibold text-danger hover:bg-danger/5 disabled:opacity-60"
+            )
+            .children(
+              model.staleRefreshWaiting ? "Reintentando..." : "Reintentar"
+            )
+        )
+    : null;
+
+  if (saveError === null && staleError === null) return null;
+  return h.div.class("space-y-2").children(saveError, staleError);
+};
+
 const EXPENSE_CATEGORIES: ReadonlyArray<ShopExpenseCategory> = [
   "packaging",
   "shipping",
@@ -287,6 +341,8 @@ export function renderLocalTransferModal(
                 )
             : null,
 
+          renderModalErrorBanner(h, model),
+
           h.div.class("flex items-center gap-2 pt-1").children(
             Button(h, {
               props: { disabled: model.busy },
@@ -296,7 +352,11 @@ export function renderLocalTransferModal(
               .children("Cancelar"),
             Button(h, {
               props: {
-                disabled: model.busy || totalSelectedUnits <= 0 || hasOverLimit,
+                disabled:
+                  model.busy ||
+                  hasStaleRefresh(model) ||
+                  totalSelectedUnits <= 0 ||
+                  hasOverLimit,
               },
               onPress: AppMessage.SubmittedLocalTransfer(),
             })
@@ -334,7 +394,7 @@ const renderCustomCommissionMaterialPicker = (
         .children(
           h.span
             .class("text-xs font-semibold text-foreground")
-            .children("Insumos a usar (opcional)"),
+            .children("Insumos del encargo (total, opcional)"),
           h.span
             .class("text-[11px] font-medium text-muted-foreground tabular-nums")
             .children(
@@ -476,7 +536,9 @@ const renderCustomCommissionMaterialPicker = (
         ? h.label.class("block space-y-1 pt-1 text-xs font-medium").children(
             h.span
               .class("text-muted-foreground")
-              .children("O costo estimado de insumos ($) si no los detallás"),
+              .children(
+                "O costo total estimado de insumos ($) si no los detallás"
+              ),
             Input(h, {
               props: { value: form.manualCost, disabled: busy },
               onUpdate: ({ value }) =>
@@ -553,6 +615,7 @@ export function renderCommissionModal(h: Html.H<AppMessage>, model: ViewModel) {
   const estimatedProfitMicros = totalPriceMicros - estimatedCostMicros;
   const canSubmit =
     !model.busy &&
+    !hasStaleRefresh(model) &&
     form.clientName.trim().length > 0 &&
     (form.kind === "catalog" || form.title.trim().length > 0) &&
     Option.isSome(qtyOpt) &&
@@ -773,6 +836,8 @@ export function renderCommissionModal(h: Html.H<AppMessage>, model: ViewModel) {
                 )
             ),
 
+          renderModalErrorBanner(h, model),
+
           h.div.class("flex items-center gap-2 pt-1").children(
             Button(h, {
               props: { disabled: model.busy },
@@ -893,6 +958,8 @@ export function renderExpenseModal(h: Html.H<AppMessage>, model: ViewModel) {
               .class(`${ds.input.base} min-h-10 w-full px-3 text-sm`)
           ),
 
+          renderModalErrorBanner(h, model),
+
           h.div.class("flex items-center gap-2 pt-1").children(
             Button(h, {
               props: { disabled: model.busy },
@@ -903,7 +970,10 @@ export function renderExpenseModal(h: Html.H<AppMessage>, model: ViewModel) {
             Button(h, {
               props: {
                 disabled:
-                  model.busy || form.title.trim().length === 0 || !amountValid,
+                  model.busy ||
+                  hasStaleRefresh(model) ||
+                  form.title.trim().length === 0 ||
+                  !amountValid,
               },
               onPress: AppMessage.SubmittedExpense(),
             })

@@ -19,6 +19,7 @@ import {
   computeDesignForecast,
   type BatchTarget,
 } from "../domain/forecast.ts";
+import { listRecentMonthKeys } from "../domain/sales.ts";
 import {
   ALLOWED_DESIGN_PHOTO_MIME_TYPES,
   BUILT_IN_DESIGN_CATEGORY_LABELS,
@@ -51,6 +52,7 @@ import {
   type DesignPhoto,
   type DesignSalesTotal,
   type DesignWithRecipe,
+  type ExpensesDailyPoint,
   type ExpensesMonthlyRollup,
   type FinishedStockAdjustment,
   type LocalStockTransfer,
@@ -356,6 +358,7 @@ export interface SalesAggregatesResult {
   readonly designTotals: ReadonlyArray<DesignSalesTotal>;
   readonly dailyProfitSeries: ReadonlyArray<SalesDailyProfitPoint>;
   readonly expensesMonthlyRollups: ReadonlyArray<ExpensesMonthlyRollup>;
+  readonly expensesDailySeries: ReadonlyArray<ExpensesDailyPoint>;
   readonly materialPurchasesMonthlyRollups: ReadonlyArray<MaterialPurchasesMonthlyRollup>;
   readonly serverNowIso: string;
 }
@@ -743,6 +746,24 @@ interface ExpensesMonthlyRollupRow {
   readonly month_key: string;
   readonly expense_count: number;
   readonly total_amount_micros: number;
+}
+
+interface ExpensesDailyRow {
+  readonly day_key: string;
+  readonly month_key: string;
+  readonly total_amount_micros: number;
+}
+
+interface LocalStockTransferRow {
+  readonly id: string;
+  readonly design_id: string;
+  readonly design_name: string;
+  readonly direction: string;
+  readonly quantity: number;
+  readonly studio_balance_after: number;
+  readonly local_balance_after: number;
+  readonly notes: string;
+  readonly created_at: string;
 }
 
 interface MaterialPurchasesMonthlyRollupRow {
@@ -3207,45 +3228,51 @@ const makeD1Service = (
       const cursorId = options.cursorId?.trim() ?? "";
       const hasCursor = cursorSoldAt.length > 0 && cursorId.length > 0;
 
-      return withD1Client(getDb, (sql) =>
-        Effect.gen(function* () {
-          const conditions = [sql`1 = 1`];
-          if (monthKey === "__3m__") {
-            conditions.push(
-              sql`substr(datetime(sold_at, '-3 hours'), 1, 7) >= substr(datetime('now', '-3 hours', '-2 months'), 1, 7)`
-            );
-          } else if (monthKey.length === 7) {
-            conditions.push(
-              sql`substr(datetime(sold_at, '-3 hours'), 1, 7) = ${monthKey}`
-            );
-          }
-          if (channel !== null) {
-            conditions.push(sql`channel = ${channel}`);
-          }
-          if (hasCursor) {
-            conditions.push(
-              sql`(sold_at < ${cursorSoldAt} OR (sold_at = ${cursorSoldAt} AND id < ${cursorId}))`
-            );
-          }
+      return Effect.gen(function* () {
+        const currentIso = monthKey === "__3m__" ? yield* nowIso : "";
+        const recentMonths =
+          monthKey === "__3m__" ? listRecentMonthKeys(currentIso, 3) : [];
+        return yield* withD1Client(getDb, (sql) =>
+          Effect.gen(function* () {
+            const conditions = [sql`1 = 1`];
+            if (monthKey === "__3m__" && recentMonths.length > 0) {
+              const [m0, m1, m2] = recentMonths;
+              conditions.push(
+                sql`substr(datetime(sold_at, '-3 hours'), 1, 7) IN (${m0 ?? ""}, ${m1 ?? ""}, ${m2 ?? ""})`
+              );
+            } else if (monthKey.length === 7) {
+              conditions.push(
+                sql`substr(datetime(sold_at, '-3 hours'), 1, 7) = ${monthKey}`
+              );
+            }
+            if (channel !== null) {
+              conditions.push(sql`channel = ${channel}`);
+            }
+            if (hasCursor) {
+              conditions.push(
+                sql`(sold_at < ${cursorSoldAt} OR (sold_at = ${cursorSoldAt} AND id < ${cursorId}))`
+              );
+            }
 
-          const rows = yield* sql<SaleRow>`
-            SELECT id, design_id, design_name, quantity_sold, channel,
-                   stock_source, commission_id, client_name, is_custom,
-                   unit_price_micros, total_revenue_micros, unit_cost_micros, total_cost_micros,
-                   status, notes, sold_at, voided_at
-            FROM design_sales
-            WHERE ${sql.and(conditions)}
-            ORDER BY sold_at DESC, id DESC
-            LIMIT ${fetchLimit}
-          `;
-          const hasMore = rows.length > capped;
-          const sliced = hasMore ? rows.slice(0, capped) : rows;
-          return {
-            sales: sliced.map(mapSaleRow),
-            hasMore,
-          };
-        })
-      );
+            const rows = yield* sql<SaleRow>`
+              SELECT id, design_id, design_name, quantity_sold, channel,
+                     stock_source, commission_id, client_name, is_custom,
+                     unit_price_micros, total_revenue_micros, unit_cost_micros, total_cost_micros,
+                     status, notes, sold_at, voided_at
+              FROM design_sales
+              WHERE ${sql.and(conditions)}
+              ORDER BY sold_at DESC, id DESC
+              LIMIT ${fetchLimit}
+            `;
+            const hasMore = rows.length > capped;
+            const sliced = hasMore ? rows.slice(0, capped) : rows;
+            return {
+              sales: sliced.map(mapSaleRow),
+              hasMore,
+            };
+          })
+        );
+      });
     },
 
     getSalesAggregates: Effect.gen(function* () {
@@ -3257,6 +3284,7 @@ const makeD1Service = (
             designRows,
             dailyRows,
             expenseRows,
+            expenseDailyRows,
             purchaseRows,
           ] = yield* Effect.all([
             sql<SalesMonthlyRollupRow>`
@@ -3292,7 +3320,7 @@ const makeD1Service = (
               FROM design_sales
               WHERE status = ${"active"}
               GROUP BY day_key, month_key
-              ORDER BY day_key ASC
+              ORDER BY day_key DESC
               LIMIT 365
             `,
             sql<ExpensesMonthlyRollupRow>`
@@ -3303,6 +3331,16 @@ const makeD1Service = (
               WHERE status = ${"active"}
               GROUP BY month_key
               ORDER BY month_key DESC
+            `,
+            sql<ExpensesDailyRow>`
+              SELECT substr(datetime(incurred_at, '-3 hours'), 1, 10) AS day_key,
+                     substr(datetime(incurred_at, '-3 hours'), 1, 7) AS month_key,
+                     COALESCE(SUM(amount_micros), 0) AS total_amount_micros
+              FROM shop_expenses
+              WHERE status = ${"active"}
+              GROUP BY day_key, month_key
+              ORDER BY day_key DESC
+              LIMIT 365
             `,
             sql<MaterialPurchasesMonthlyRollupRow>`
               SELECT substr(datetime(recorded_at, '-3 hours'), 1, 7) AS month_key,
@@ -3353,6 +3391,13 @@ const makeD1Service = (
               totalAmountMicros: row.total_amount_micros,
             }));
 
+          const expensesDailySeries: Array<ExpensesDailyPoint> =
+            expenseDailyRows.map((row) => ({
+              dayKey: row.day_key,
+              monthKey: row.month_key,
+              totalAmountMicros: row.total_amount_micros,
+            }));
+
           const materialPurchasesMonthlyRollups: Array<MaterialPurchasesMonthlyRollup> =
             purchaseRows.map((row) => ({
               monthKey: row.month_key,
@@ -3365,6 +3410,7 @@ const makeD1Service = (
             designTotals,
             dailyProfitSeries,
             expensesMonthlyRollups,
+            expensesDailySeries,
             materialPurchasesMonthlyRollups,
             serverNowIso,
           };
@@ -3873,11 +3919,17 @@ const makeD1Service = (
                 INSERT INTO local_stock_transfers (
                   id, design_id, design_name, direction, quantity,
                   studio_balance_after, local_balance_after, notes, created_at
+                ) VALUES (
+                  ${transferId},
+                  (SELECT id FROM designs WHERE id = ${designWrap.design.id} AND archived_at IS NULL),
+                  ${designWrap.design.name},
+                  ${input.direction},
+                  ${quantity},
+                  COALESCE((SELECT finished_stock_qty FROM designs WHERE id = ${designWrap.design.id} AND archived_at IS NULL), 0),
+                  COALESCE((SELECT local_stock_qty FROM designs WHERE id = ${designWrap.design.id} AND archived_at IS NULL), 0),
+                  ${notes},
+                  ${createdAt}
                 )
-                SELECT ${transferId}, id, name, ${input.direction}, ${quantity},
-                       finished_stock_qty, local_stock_qty, ${notes}, ${createdAt}
-                FROM designs
-                WHERE id = ${designWrap.design.id} AND archived_at IS NULL
               `,
             ])
           )
@@ -3888,15 +3940,23 @@ const makeD1Service = (
               err
             ): Effect.Effect<
               never,
-              InsufficientFinishedStockError | DbError
+              InsufficientFinishedStockError | NotFoundError | DbError
             > => {
+              const [first] = prepared;
+              if (err.message.includes("NOT NULL constraint")) {
+                return Effect.fail(
+                  new NotFoundError({
+                    entity: "Design",
+                    id: first?.designWrap.design.id ?? "",
+                  })
+                );
+              }
               if (!(
                 err.message.includes("ConstraintError") ||
                 err.message.includes("CHECK constraint")
               )) {
                 return Effect.fail(err);
               }
-              const [first] = prepared;
               return Effect.fail(
                 new InsufficientFinishedStockError({
                   message:
@@ -3910,19 +3970,35 @@ const makeD1Service = (
           )
         );
 
-        const transfers: Array<LocalStockTransfer> = prepared.map(
-          ({ designWrap, quantity, transferId }) => ({
-            id: transferId,
-            designId: designWrap.design.id,
-            designName: designWrap.design.name,
-            direction: input.direction,
-            quantity,
-            studioBalanceAfter:
-              designWrap.design.finishedStockQty + deltaStudio * quantity,
-            localBalanceAfter:
-              designWrap.design.localStockQty + deltaLocal * quantity,
-            notes,
-            createdAt,
+        const transferIds = prepared.map((p) => p.transferId);
+        const transfers = yield* withD1Client(getDb, (sql) =>
+          Effect.gen(function* () {
+            const list: Array<LocalStockTransfer> = [];
+            for (const tid of transferIds) {
+              const rows = yield* sql<LocalStockTransferRow>`
+                SELECT id, design_id, design_name, direction, quantity,
+                       studio_balance_after, local_balance_after, notes, created_at
+                FROM local_stock_transfers
+                WHERE id = ${tid}
+                LIMIT 1
+              `;
+              const [row] = rows;
+              if (row) {
+                list.push({
+                  id: row.id,
+                  designId: row.design_id,
+                  designName: row.design_name,
+                  direction:
+                    row.direction === "from_local" ? "from_local" : "to_local",
+                  quantity: row.quantity,
+                  studioBalanceAfter: row.studio_balance_after,
+                  localBalanceAfter: row.local_balance_after,
+                  notes: row.notes,
+                  createdAt: row.created_at,
+                });
+              }
+            }
+            return list;
           })
         );
 
@@ -3961,11 +4037,20 @@ const makeD1Service = (
 
           if (rows.length === 0) return [];
 
-          const matRows = yield* sql<CommissionMaterialRow>`
-            SELECT commission_id, material_id, material_name, unit, qty_millis, unit_cost_micros
-            FROM commission_materials
-            ORDER BY commission_id ASC, material_name ASC
-          `;
+          const matRows = includeClosed
+            ? yield* sql<CommissionMaterialRow>`
+                SELECT commission_id, material_id, material_name, unit, qty_millis, unit_cost_micros
+                FROM commission_materials
+                ORDER BY commission_id ASC, material_name ASC
+              `
+            : yield* sql<CommissionMaterialRow>`
+                SELECT commission_id, material_id, material_name, unit, qty_millis, unit_cost_micros
+                FROM commission_materials
+                WHERE commission_id IN (
+                  SELECT id FROM commissions WHERE status IN (${"pending"}, ${"ready"})
+                )
+                ORDER BY commission_id ASC, material_name ASC
+              `;
           const matsByCommission = new Map<string, Array<CommissionMaterial>>();
           for (const mr of matRows) {
             const mapped = mapCommissionMaterialRow(mr);
@@ -3996,13 +4081,13 @@ const makeD1Service = (
           MAX_NOTES_LEN
         );
         const quantity = input.quantity ?? 1;
-        if (!Number.isInteger(quantity) || quantity <= 0) {
+        if (!Number.isSafeInteger(quantity) || quantity <= 0) {
           return yield* new ValidationError({
             message: "La cantidad del encargo debe ser un entero mayor a cero.",
           });
         }
         if (
-          !Number.isInteger(input.unitPriceMicros) ||
+          !Number.isSafeInteger(input.unitPriceMicros) ||
           input.unitPriceMicros < 0
         ) {
           return yield* new ValidationError({
@@ -4010,9 +4095,15 @@ const makeD1Service = (
           });
         }
 
+        const totalPriceMicros = input.unitPriceMicros * quantity;
+        if (!Number.isSafeInteger(totalPriceMicros)) {
+          return yield* new ValidationError({
+            message: "El precio total excede el límite permitido.",
+          });
+        }
+
         const commissionId = yield* makeId("com");
         const createdAt = yield* nowIso;
-        const totalPriceMicros = input.unitPriceMicros * quantity;
 
         if (input.kind === "catalog") {
           const designId = input.designId?.trim() ?? "";
@@ -4182,13 +4273,18 @@ const makeD1Service = (
           const designWrap = yield* getDesignWithRecipeEffect(
             comm.designId
           ).pipe(Effect.catchTag("NotFoundError", () => Effect.succeed(null)));
-          if (designWrap) {
-            for (const line of designWrap.recipe) {
-              requiredLines.push({
-                materialId: line.materialId,
-                qtyMillis: line.qtyPerUnitMillis * comm.quantity,
-              });
-            }
+          if (!designWrap || designWrap.recipe.length === 0) {
+            return yield* new CommissionStateError({
+              id: commissionId,
+              message:
+                "Este modelo todavía no tiene materiales cargados. Agregá sus materiales antes de armarlo.",
+            });
+          }
+          for (const line of designWrap.recipe) {
+            requiredLines.push({
+              materialId: line.materialId,
+              qtyMillis: line.qtyPerUnitMillis * comm.quantity,
+            });
           }
         } else {
           for (const m of comm.materials) {
@@ -4208,12 +4304,25 @@ const makeD1Service = (
             (sql) =>
               sql`
               UPDATE commissions
-              SET status = ${"ready"},
+              SET status = CASE WHEN status = ${"pending"} THEN ${"ready"} ELSE NULL END,
                   materials_deducted = ${0},
                   built_cost_micros = ${builtCostMicros},
                   ready_at = ${readyAt}
-              WHERE id = ${commissionId} AND status = ${"pending"}
+              WHERE id = ${commissionId}
             `
+          ).pipe(
+            Effect.catchTag(
+              "DbQueryError",
+              (err): Effect.Effect<never, CommissionStateError | DbError> =>
+                err.message.includes("NOT NULL constraint")
+                  ? Effect.fail(
+                      new CommissionStateError({
+                        id: commissionId,
+                        message: "Este encargo ya no está pendiente de armado.",
+                      })
+                    )
+                  : Effect.fail(err)
+            )
           );
           return {
             ...comm,
@@ -4280,11 +4389,11 @@ const makeD1Service = (
           sql.batch([
             sql`
               UPDATE commissions
-              SET status = ${"ready"},
+              SET status = CASE WHEN status = ${"pending"} THEN ${"ready"} ELSE NULL END,
                   materials_deducted = ${1},
                   built_cost_micros = ${builtCostMicros},
                   ready_at = ${readyAt}
-              WHERE id = ${commissionId} AND status = ${"pending"}
+              WHERE id = ${commissionId}
             `,
             sql`
               DELETE FROM commission_materials
@@ -4295,8 +4404,12 @@ const makeD1Service = (
                 INSERT INTO commission_materials (
                   commission_id, material_id, material_name, unit, qty_millis, unit_cost_micros
                 ) VALUES (
-                  ${commissionId}, ${material.id}, ${material.name},
-                  ${material.unit}, ${qtyMillis}, ${material.currentUnitCostMicros}
+                  ${commissionId},
+                  (SELECT id FROM materials WHERE id = ${material.id} AND archived_at IS NULL),
+                  ${material.name},
+                  ${material.unit},
+                  ${qtyMillis},
+                  ${material.currentUnitCostMicros}
                 )
               `,
               sql`
@@ -4314,26 +4427,55 @@ const makeD1Service = (
                        ${material.currentUnitCostMicros}, ${commissionId},
                        ${`Encargo: ${comm.title} (${comm.clientName})`}, ${readyAt}
                 FROM materials
-                WHERE id = ${material.id}
+                WHERE id = ${material.id} AND archived_at IS NULL
               `,
             ]),
           ])
         ).pipe(
           Effect.catchTag(
             "DbQueryError",
-            (err): Effect.Effect<never, InsufficientStockError | DbError> => {
-              if (!(
+            (
+              err
+            ): Effect.Effect<
+              never,
+              CommissionStateError | InsufficientStockError | DbError
+            > => {
+              if (
+                err.message.includes("commissions.status") ||
+                err.message.includes("UniqueViolation") ||
+                err.message.includes("UNIQUE constraint")
+              ) {
+                return Effect.fail(
+                  new CommissionStateError({
+                    id: commissionId,
+                    message: "Este encargo ya no está pendiente de armado.",
+                  })
+                );
+              }
+              if (
+                err.message.includes("NOT NULL constraint") &&
+                !err.message.includes("commission_materials.material_id")
+              ) {
+                return Effect.fail(
+                  new CommissionStateError({
+                    id: commissionId,
+                    message: "Este encargo ya no está pendiente de armado.",
+                  })
+                );
+              }
+              if (
+                err.message.includes("commission_materials.material_id") ||
                 err.message.includes("ConstraintError") ||
                 err.message.includes("CHECK constraint")
-              )) {
-                return Effect.fail(err);
+              ) {
+                return Effect.fail(
+                  new InsufficientStockError({
+                    message: `El stock de insumos cambió al armar «${comm.title}».`,
+                    shortages: [],
+                  })
+                );
               }
-              return Effect.fail(
-                new InsufficientStockError({
-                  message: `El stock de insumos cambió al armar «${comm.title}».`,
-                  shortages: [],
-                })
-              );
+              return Effect.fail(err);
             }
           )
         );
@@ -4403,7 +4545,7 @@ const makeD1Service = (
         }
 
         const unitPriceMicros = input.unitPriceMicros ?? comm.unitPriceMicros;
-        if (!Number.isInteger(unitPriceMicros) || unitPriceMicros < 0) {
+        if (!Number.isSafeInteger(unitPriceMicros) || unitPriceMicros < 0) {
           return yield* new ValidationError({
             message: "El precio final debe ser mayor o igual a cero.",
           });
@@ -4417,9 +4559,15 @@ const makeD1Service = (
                 MAX_NOTES_LEN
               );
 
+        const totalRevenueMicros = unitPriceMicros * comm.quantity;
+        if (!Number.isSafeInteger(totalRevenueMicros)) {
+          return yield* new ValidationError({
+            message: "El monto total excede el límite permitido.",
+          });
+        }
+
         const saleId = yield* makeId("sal");
         const deliveredAt = yield* nowIso;
-        const totalRevenueMicros = unitPriceMicros * comm.quantity;
         const totalCostMicros =
           comm.builtCostMicros ?? comm.estimatedCostMicros;
         const unitCostMicros = Math.round(totalCostMicros / comm.quantity);
@@ -4430,13 +4578,13 @@ const makeD1Service = (
           sql.batch([
             sql`
               UPDATE commissions
-              SET status = ${"delivered"},
+              SET status = CASE WHEN status = ${"ready"} THEN ${"delivered"} ELSE NULL END,
                   unit_price_micros = ${unitPriceMicros},
                   total_price_micros = ${totalRevenueMicros},
                   sale_id = ${saleId},
                   delivered_at = ${deliveredAt},
                   notes = ${notes}
-              WHERE id = ${commissionId} AND status = ${"ready"}
+              WHERE id = ${commissionId}
             `,
             sql`
               INSERT INTO design_sales (
@@ -4465,6 +4613,21 @@ const makeD1Service = (
               )
             `,
           ])
+        ).pipe(
+          Effect.catchTag(
+            "DbQueryError",
+            (err): Effect.Effect<never, CommissionStateError | DbError> =>
+              err.message.includes("NOT NULL constraint") ||
+              err.message.includes("UniqueViolation") ||
+              err.message.includes("UNIQUE constraint")
+                ? Effect.fail(
+                    new CommissionStateError({
+                      id: commissionId,
+                      message: "Este encargo ya fue entregado o cancelado.",
+                    })
+                  )
+                : Effect.fail(err)
+          )
         );
 
         const updatedCommission: CommissionRecord = {
@@ -4558,8 +4721,9 @@ const makeD1Service = (
             sql.batch([
               sql`
                 UPDATE commissions
-                SET status = ${"cancelled"}, cancelled_at = ${cancelledAt}
-                WHERE id = ${commissionId} AND status = ${"ready"}
+                SET status = CASE WHEN status = ${"ready"} AND materials_deducted = ${1} THEN ${"cancelled"} ELSE NULL END,
+                    cancelled_at = ${cancelledAt}
+                WHERE id = ${commissionId}
               `,
               ...restoreItems.flatMap(({ material, moveId }) => [
                 sql`
@@ -4587,12 +4751,13 @@ const makeD1Service = (
               (
                 err
               ): Effect.Effect<never, CommissionStateError | DbQueryError> =>
+                err.message.includes("NOT NULL constraint") ||
                 err.message.includes("UniqueViolation") ||
                 err.message.includes("UNIQUE constraint")
                   ? Effect.fail(
                       new CommissionStateError({
                         id: commissionId,
-                        message: "Este encargo ya fue cancelado.",
+                        message: "Este encargo ya no se puede cancelar.",
                       })
                     )
                   : Effect.fail(err)
@@ -4604,9 +4769,26 @@ const makeD1Service = (
             (sql) =>
               sql`
               UPDATE commissions
-              SET status = ${"cancelled"}, cancelled_at = ${cancelledAt}
-              WHERE id = ${commissionId} AND status IN (${"pending"}, ${"ready"})
+              SET status = CASE WHEN status = ${comm.status} AND materials_deducted = ${0} THEN ${"cancelled"} ELSE NULL END,
+                  cancelled_at = ${cancelledAt}
+              WHERE id = ${commissionId}
             `
+          ).pipe(
+            Effect.catchTag(
+              "DbQueryError",
+              (
+                err
+              ): Effect.Effect<never, CommissionStateError | DbQueryError> =>
+                err.message.includes("NOT NULL constraint")
+                  ? Effect.fail(
+                      new CommissionStateError({
+                        id: commissionId,
+                        message:
+                          "El estado del encargo cambió. Actualizá e intentá de nuevo.",
+                      })
+                    )
+                  : Effect.fail(err)
+            )
           );
         }
 
@@ -4617,7 +4799,7 @@ const makeD1Service = (
         };
       }),
 
-    listExpenses: (limit = 50) =>
+    listExpenses: (limit = 200) =>
       withD1Client(getDb, (sql) =>
         Effect.gen(function* () {
           const capped = Math.max(1, Math.min(200, Math.floor(limit)));
@@ -4639,7 +4821,10 @@ const makeD1Service = (
           "Descripción del gasto",
           MAX_NAME_LEN
         );
-        if (!Number.isInteger(input.amountMicros) || input.amountMicros <= 0) {
+        if (
+          !Number.isSafeInteger(input.amountMicros) ||
+          input.amountMicros <= 0
+        ) {
           return yield* new ValidationError({
             message: "El monto del gasto debe ser mayor a cero.",
           });
@@ -4697,6 +4882,9 @@ const makeD1Service = (
           return yield* new NotFoundError({ entity: "Expense", id: expenseId });
         }
         const expense = expOpt.value;
+        if (expense.status !== "active") {
+          return expense;
+        }
         const voidedAt = yield* nowIso;
 
         yield* withD1Client(
@@ -4705,7 +4893,7 @@ const makeD1Service = (
             sql`
             UPDATE shop_expenses
             SET status = ${"voided"}, voided_at = ${voidedAt}
-            WHERE id = ${expenseId}
+            WHERE id = ${expenseId} AND status = ${"active"}
           `
         );
 

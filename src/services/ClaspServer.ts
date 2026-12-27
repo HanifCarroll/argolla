@@ -37,7 +37,7 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
             db.listSales({ limit: 50 }),
             db.getSalesAggregates,
             db.listCommissions(),
-            db.listExpenses(50),
+            db.listExpenses(200),
           ]).pipe(Effect.mapError(toActionError));
 
           const snapshot: WorkspaceSnapshot = {
@@ -56,6 +56,7 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
             salesDesignTotals: [...salesAggregates.designTotals],
             salesDailyProfitSeries: [...salesAggregates.dailyProfitSeries],
             expensesMonthlyRollups: [...salesAggregates.expensesMonthlyRollups],
+            expensesDailySeries: [...salesAggregates.expensesDailySeries],
             materialPurchasesMonthlyRollups: [
               ...salesAggregates.materialPurchasesMonthlyRollups,
             ],

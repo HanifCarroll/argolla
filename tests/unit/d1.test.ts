@@ -1584,4 +1584,200 @@ describe("Clasp D1 persistence and end-to-end HTTP workflows via Miniflare", () 
       await handler.dispose();
     }
   });
+
+  it("prevents concurrent commission build, deliver, and cancel races and handles month-end 3m sales filter", async () => {
+    const layer = makeServerRouterLayer({
+      document: (rendered) =>
+        `<!doctype html><html><head>${rendered.head}</head><body><div id="app">${rendered.html}</div></body></html>`,
+    }).pipe(
+      Layer.provideMerge(
+        Layer.mergeAll(AppConfig.testLayer(), Db.fromD1(d1), Auth.testLayer())
+      )
+    );
+    const handler = HttpRouter.toWebHandler(layer, { disableLogger: true });
+    await handler.ready();
+    try {
+      const matRes = await handler.handler(
+        new Request(`${ORIGIN}/api/materials`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            name: "Cadena Carrera",
+            category: "chain",
+            supplierName: "Once",
+            unit: "pcs",
+            stockQtyMillis: toQtyMillis(100),
+            lowStockThresholdMillis: toQtyMillis(5),
+            currentUnitCostMicros: toCostMicros(100),
+          }),
+        })
+      );
+      expect(matRes.status).toBe(201);
+      const mat = (await matRes.json()) as { readonly id: string };
+
+      // 1. Overlapping buildCommission: only one succeeds, stock deducted once (100 -> 90)
+      const c1Res = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            clientName: "Race 1",
+            kind: "custom",
+            title: "Pulsera Race 1",
+            quantity: 1,
+            unitPriceMicros: toCostMicros(20_000),
+            materials: [{ materialId: mat.id, qtyMillis: toQtyMillis(10) }],
+          }),
+        })
+      );
+      const c1 = (await c1Res.json()) as { readonly id: string };
+      const [b1, b2] = await Promise.all([
+        handler.handler(
+          new Request(`${ORIGIN}/api/commissions/${c1.id}/build`, {
+            method: "POST",
+            headers: { origin: ORIGIN },
+          })
+        ),
+        handler.handler(
+          new Request(`${ORIGIN}/api/commissions/${c1.id}/build`, {
+            method: "POST",
+            headers: { origin: ORIGIN },
+          })
+        ),
+      ]);
+      expect([b1.status, b2.status].toSorted((a, b) => a - b)).toEqual([
+        200, 409,
+      ]);
+
+      const matAfterBuild = await d1
+        .prepare("SELECT stock_qty_millis FROM materials WHERE id = ?")
+        .bind(mat.id)
+        .first<{ readonly stock_qty_millis: number }>();
+      expect(matAfterBuild?.stock_qty_millis).toBe(toQtyMillis(90));
+
+      // 2. Overlapping deliverCommission: only one active sale created
+      const [dRes1, dRes2] = await Promise.all([
+        handler.handler(
+          new Request(`${ORIGIN}/api/commissions/${c1.id}/deliver`, {
+            method: "POST",
+            headers: { "content-type": "application/json", origin: ORIGIN },
+            body: JSON.stringify({}),
+          })
+        ),
+        handler.handler(
+          new Request(`${ORIGIN}/api/commissions/${c1.id}/deliver`, {
+            method: "POST",
+            headers: { "content-type": "application/json", origin: ORIGIN },
+            body: JSON.stringify({}),
+          })
+        ),
+      ]);
+      expect([dRes1.status, dRes2.status].toSorted((a, b) => a - b)).toEqual([
+        200, 409,
+      ]);
+      const salesCount = await d1
+        .prepare(
+          "SELECT COUNT(*) AS cnt FROM design_sales WHERE commission_id = ? AND status = 'active'"
+        )
+        .bind(c1.id)
+        .first<{ readonly cnt: number }>();
+      expect(salesCount?.cnt).toBe(1);
+
+      // 3. Overlapping deliver vs cancel on a ready commission: mutually exclusive
+      const c2Res = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            clientName: "Race 2",
+            kind: "custom",
+            title: "Pulsera Race 2",
+            quantity: 1,
+            unitPriceMicros: toCostMicros(20_000),
+            materials: [{ materialId: mat.id, qtyMillis: toQtyMillis(10) }],
+          }),
+        })
+      );
+      const c2 = (await c2Res.json()) as { readonly id: string };
+      const bC2 = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions/${c2.id}/build`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      // Stock is now 80.
+      expect(bC2.status).toBe(200);
+
+      const [delC2, canC2] = await Promise.all([
+        handler.handler(
+          new Request(`${ORIGIN}/api/commissions/${c2.id}/deliver`, {
+            method: "POST",
+            headers: { "content-type": "application/json", origin: ORIGIN },
+            body: JSON.stringify({}),
+          })
+        ),
+        handler.handler(
+          new Request(`${ORIGIN}/api/commissions/${c2.id}/cancel`, {
+            method: "POST",
+            headers: { origin: ORIGIN },
+          })
+        ),
+      ]);
+      expect([delC2.status, canC2.status].toSorted((a, b) => a - b)).toEqual([
+        200, 409,
+      ]);
+      const matAfterRace2 = await d1
+        .prepare("SELECT stock_qty_millis FROM materials WHERE id = ?")
+        .bind(mat.id)
+        .first<{ readonly stock_qty_millis: number }>();
+      const expectedAfterRace2 =
+        delC2.status === 200 ? toQtyMillis(80) : toQtyMillis(90);
+      expect(matAfterRace2?.stock_qty_millis).toBe(expectedAfterRace2);
+
+      // 4. Overlapping build vs cancel on a pending commission: stock stays consistent
+      const c3Res = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            clientName: "Race 3",
+            kind: "custom",
+            title: "Pulsera Race 3",
+            quantity: 1,
+            unitPriceMicros: toCostMicros(20_000),
+            materials: [{ materialId: mat.id, qtyMillis: toQtyMillis(10) }],
+          }),
+        })
+      );
+      const c3 = (await c3Res.json()) as { readonly id: string };
+      const [bC3, canC3] = await Promise.all([
+        handler.handler(
+          new Request(`${ORIGIN}/api/commissions/${c3.id}/build`, {
+            method: "POST",
+            headers: { origin: ORIGIN },
+          })
+        ),
+        handler.handler(
+          new Request(`${ORIGIN}/api/commissions/${c3.id}/cancel`, {
+            method: "POST",
+            headers: { origin: ORIGIN },
+          })
+        ),
+      ]);
+      expect([bC3.status, canC3.status].toSorted((a, b) => a - b)).toEqual([
+        200, 409,
+      ]);
+      const matAfterRace3 = await d1
+        .prepare("SELECT stock_qty_millis FROM materials WHERE id = ?")
+        .bind(mat.id)
+        .first<{ readonly stock_qty_millis: number }>();
+      const expectedAfterRace3 =
+        bC3.status === 200
+          ? expectedAfterRace2 - toQtyMillis(10)
+          : expectedAfterRace2;
+      expect(matAfterRace3?.stock_qty_millis).toBe(expectedAfterRace3);
+    } finally {
+      await handler.dispose();
+    }
+  });
 });

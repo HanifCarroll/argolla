@@ -148,7 +148,7 @@ const SystemHandlers = HttpApiBuilder.group(AppApi, "system", (handlers) =>
           db.listSales({ limit: 50 }),
           db.getSalesAggregates,
           db.listCommissions(),
-          db.listExpenses(50),
+          db.listExpenses(200),
         ]);
 
         return {
@@ -167,6 +167,7 @@ const SystemHandlers = HttpApiBuilder.group(AppApi, "system", (handlers) =>
           salesDesignTotals: [...salesAggregates.designTotals],
           salesDailyProfitSeries: [...salesAggregates.dailyProfitSeries],
           expensesMonthlyRollups: [...salesAggregates.expensesMonthlyRollups],
+          expensesDailySeries: [...salesAggregates.expensesDailySeries],
           materialPurchasesMonthlyRollups: [
             ...salesAggregates.materialPurchasesMonthlyRollups,
           ],
@@ -426,7 +427,7 @@ const SalesHandlers = HttpApiBuilder.group(AppApi, "sales", (handlers) =>
     .handle("listExpenses", () =>
       Effect.gen(function* () {
         const db = yield* Db;
-        const expenses = yield* db.listExpenses(50);
+        const expenses = yield* db.listExpenses(200);
         return { expenses: [...expenses] };
       })
     )

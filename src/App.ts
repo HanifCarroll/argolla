@@ -675,7 +675,8 @@ export const App = Html.component({
                   Option.some(
                     AppMessage.SyncedWorkspaceQuery({
                       availableSaleMonths: listAvailableSaleMonthsFromRollups(
-                        value.salesMonthlyRollups
+                        value.salesMonthlyRollups,
+                        value.expensesMonthlyRollups
                       ),
                     })
                   ),
@@ -2527,7 +2528,11 @@ export const App = Html.component({
           () => "No se pudieron cargar las ventas filtradas."
         );
         const isDialogOpen =
-          $.model.sellForm.open || $.model.finishedStockAdjustForm.open;
+          $.model.sellForm.open ||
+          $.model.finishedStockAdjustForm.open ||
+          $.model.localTransferForm.open ||
+          $.model.commissionForm.open ||
+          $.model.expenseForm.open;
         return $.evolve({
           salesLoading: false,
           salesLoadError: message,
@@ -2683,7 +2688,10 @@ export const App = Html.component({
           quantitySold: qtyOpt.value,
           channel: form.stockSource === "local" ? "wholesale" : form.channel,
           stockSource: form.stockSource,
-          clientName: form.clientName.trim(),
+          clientName:
+            form.stockSource === "local" || form.channel !== "direct"
+              ? ""
+              : form.clientName.trim(),
           unitPriceMicros: priceOpt.value,
           notes: form.notes.trim(),
         }).pipe(Command.map((res) => mapMutation(res, "sell")))

@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS commissions (
   unit_price_micros INTEGER NOT NULL CHECK(unit_price_micros >= 0),
   total_price_micros INTEGER NOT NULL CHECK(total_price_micros >= 0),
   estimated_cost_micros INTEGER NOT NULL DEFAULT 0 CHECK(estimated_cost_micros >= 0),
-  built_cost_micros INTEGER,
+  built_cost_micros INTEGER CHECK(built_cost_micros IS NULL OR built_cost_micros >= 0),
   materials_deducted INTEGER NOT NULL DEFAULT 0 CHECK(materials_deducted IN (0, 1)),
   status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'ready', 'delivered', 'cancelled')),
   sale_id TEXT,
@@ -73,12 +73,17 @@ CREATE INDEX IF NOT EXISTS idx_local_transfers_design
 CREATE INDEX IF NOT EXISTS idx_commissions_status_created
   ON commissions(status, created_at DESC);
 
-CREATE INDEX IF NOT EXISTS idx_commission_materials_commission
-  ON commission_materials(commission_id);
-
 CREATE INDEX IF NOT EXISTS idx_shop_expenses_status_incurred
   ON shop_expenses(status, incurred_at DESC);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_stock_movements_commission_build_once
+  ON stock_movements(reference_id, material_id)
+  WHERE kind = 'commission_build';
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_stock_movements_commission_cancel_once
   ON stock_movements(reference_id, material_id)
   WHERE kind = 'commission_cancel';
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_design_sales_active_commission_once
+  ON design_sales(commission_id)
+  WHERE commission_id IS NOT NULL AND status = 'active';
