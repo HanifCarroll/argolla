@@ -19,7 +19,7 @@ import {
 import { AppRoute } from "../routes.ts";
 import {
   DraftDesignPhotoSchema,
-  WorkspaceSnapshotSchema,
+  type WorkspaceSnapshot,
 } from "../services/ClaspClient.ts";
 
 export const MaterialGroupModeSchema = Schema.Literals([
@@ -177,12 +177,20 @@ export const FinishedStockAdjustFormStateSchema = Schema.Struct({
 export type FinishedStockAdjustFormState =
   typeof FinishedStockAdjustFormStateSchema.Type;
 
+export const SalesPageOverrideSchema = Schema.Struct({
+  sales: Schema.Array(SaleRecordSchema),
+  hasMore: Schema.Boolean,
+});
+export type SalesPageOverride = typeof SalesPageOverrideSchema.Type;
+
 export const AppModel = Schema.Struct({
   route: AppRoute,
   darkMode: Schema.Boolean,
-  loading: Schema.Boolean,
   busy: Schema.Boolean,
-  workspace: WorkspaceSnapshotSchema,
+  salesPageOverride: Schema.NullOr(SalesPageOverrideSchema),
+  optimisticSuppliers: Schema.NullOr(Schema.Array(Schema.String)),
+  optimisticDesignTypes: Schema.NullOr(Schema.Array(Schema.String)),
+  optimisticDesign: Schema.NullOr(DesignWithRecipeSchema),
   statusBanner: Schema.Option(
     Schema.Struct({
       tone: Schema.Literals(["success", "error"]),
@@ -225,6 +233,7 @@ export const AppModel = Schema.Struct({
   finishedStockAdjustForm: FinishedStockAdjustFormStateSchema,
 });
 export type AppModel = typeof AppModel.Type;
+export type ViewModel = AppModel & { readonly workspace: WorkspaceSnapshot };
 
 export const AppMessage = UiSchema.TaggedEnum({
   ChangedRoute: { route: AppRoute },
@@ -232,10 +241,8 @@ export const AppMessage = UiSchema.TaggedEnum({
   DismissedBanner: {},
 
   RequestedLoadWorkspace: {},
-  CompletedLoadWorkspace: {
-    ok: Schema.Boolean,
-    snapshot: Schema.NullOr(WorkspaceSnapshotSchema),
-    error: Schema.Option(Schema.String),
+  SyncedWorkspaceQuery: {
+    availableSaleMonths: Schema.Array(Schema.String),
   },
 
   UpdatedBuildQty: { designId: Schema.String, value: Schema.String },

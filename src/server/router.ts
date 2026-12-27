@@ -733,7 +733,7 @@ const SecurityAndAuthMiddlewareLive = HttpRouter.middleware(
 export function makeServerRouterLayer(options: AppServerOptions) {
   const PagesLayer = htmlLayerHttp(App, {
     routes: AppRoute,
-    budget: "300 millis",
+    budget: "1 second",
     document: options.document,
     ...(options.base === undefined ? {} : { base: options.base }),
     status: (route, rendered) => {

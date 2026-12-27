@@ -25,7 +25,7 @@ import {
   normalizeSearchText,
   parseStrictPositiveInt,
   toCostMicrosChecked,
-  type AppModel,
+  type ViewModel,
   type SalesChannelFilter,
 } from "./model.ts";
 
@@ -55,7 +55,7 @@ const formatMonthKeyLabel = (monthKey: string): string => {
   return `${monthName} ${year}`.trim();
 };
 
-const renderModalErrorBanner = (h: Html.H<AppMessage>, model: AppModel) =>
+const renderModalErrorBanner = (h: Html.H<AppMessage>, model: ViewModel) =>
   Option.match(model.statusBanner, {
     onNone: () => null,
     onSome: (banner) =>
@@ -270,7 +270,7 @@ const renderStockEmptyOrList = (
   designs: ReadonlyArray<DesignWithRecipe>,
   stockEntries: ReadonlyArray<DesignWithRecipe>,
   soldQtyByDesign: ReadonlyMap<string, number>,
-  model: AppModel
+  model: ViewModel
 ) => {
   if (designs.length === 0) {
     return h.div
@@ -482,7 +482,7 @@ const groupSalesByDate = (
 
 const renderSalesHistorySection = (
   h: Html.H<AppMessage>,
-  model: AppModel,
+  model: ViewModel,
   visibleSales: ReadonlyArray<SaleRecord>,
   filteredSoldUnits: number,
   coverByDesignId: ReadonlyMap<string, string | null>
@@ -588,7 +588,7 @@ const renderSalesHistorySection = (
     );
 };
 
-export function renderStockView(h: Html.H<AppMessage>, model: AppModel) {
+export function renderStockView(h: Html.H<AppMessage>, model: ViewModel) {
   const { designs, sales, salesMonthlyRollups, salesDesignTotals } =
     model.workspace;
   const availableMonths =
@@ -832,7 +832,7 @@ const renderSellChannelSelector = (
     )
   );
 
-export function renderSellModal(h: Html.H<AppMessage>, model: AppModel) {
+export function renderSellModal(h: Html.H<AppMessage>, model: ViewModel) {
   const form = model.sellForm;
   if (!form.open || !form.designId) return null;
 
@@ -1050,7 +1050,7 @@ export function renderSellModal(h: Html.H<AppMessage>, model: AppModel) {
 
 export function renderFinishedStockAdjustModal(
   h: Html.H<AppMessage>,
-  model: AppModel
+  model: ViewModel
 ) {
   const form = model.finishedStockAdjustForm;
   if (!form.open) return null;

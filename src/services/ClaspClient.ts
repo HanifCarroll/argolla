@@ -1,4 +1,4 @@
-import { Command } from "@effect/ui";
+import { Command, Query } from "@effect/ui";
 import { Context, Effect, Layer, Schema } from "effect";
 
 import {
@@ -56,18 +56,6 @@ export const WorkspaceSnapshotSchema = Schema.Struct({
   salesDesignTotals: Schema.Array(DesignSalesTotalSchema),
 });
 export type WorkspaceSnapshot = typeof WorkspaceSnapshotSchema.Type;
-
-export const WorkspaceCommandResultSchema = Schema.Union([
-  Schema.Struct({
-    ok: Schema.Literal(true),
-    snapshot: WorkspaceSnapshotSchema,
-  }),
-  Schema.Struct({
-    ok: Schema.Literal(false),
-    message: Schema.String,
-  }),
-]);
-export type WorkspaceCommandResult = typeof WorkspaceCommandResultSchema.Type;
 
 export const MaterialHistoryResultSchema = Schema.Union([
   Schema.Struct({
@@ -1328,20 +1316,35 @@ export class ClaspClient extends Context.Service<
   };
 }
 
-export class LoadWorkspaceCommand extends Command.Service<LoadWorkspaceCommand>()(
-  "argolla/LoadWorkspace",
-  { args: {}, success: WorkspaceCommandResultSchema }
+export class WorkspaceQuery extends Query.Service<WorkspaceQuery>()(
+  "argolla/Workspace",
+  {
+    args: {},
+    success: WorkspaceSnapshotSchema,
+    error: Schema.String,
+    staleTime: "30 seconds",
+  }
 ) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const client = yield* ClaspClient;
       return () =>
-        Effect.match(client.loadWorkspace, {
-          onSuccess: (snapshot) => ({ ok: true as const, snapshot }),
-          onFailure: (err) => ({ ok: false as const, message: err.message }),
-        });
+        client.loadWorkspace.pipe(
+          Effect.mapError((failure) => failure.message)
+        );
     })
   );
+}
+
+export class RefreshWorkspaceCommand extends Command.Service<RefreshWorkspaceCommand>()(
+  "argolla/RefreshWorkspace",
+  {
+    args: {},
+    success: Schema.Void,
+    invalidates: () => [WorkspaceQuery],
+  }
+) {
+  static readonly layer = this.toLayer(() => Effect.void);
 }
 
 export class LoadMaterialHistoryCommand extends Command.Service<LoadMaterialHistoryCommand>()(
@@ -1385,6 +1388,7 @@ export class CreateMaterialCommand extends Command.Service<CreateMaterialCommand
       copyPhotoFromMaterialId: Schema.NullOr(Schema.String),
     },
     success: SimpleMutationResultSchema,
+    invalidates: () => [WorkspaceQuery],
   }
 ) {
   static readonly layer = this.toLayer(
@@ -1419,6 +1423,7 @@ export class UpdateMaterialCommand extends Command.Service<UpdateMaterialCommand
       photo: Schema.NullOr(DesignPhotoUploadSchema),
     },
     success: SimpleMutationResultSchema,
+    invalidates: () => [WorkspaceQuery],
   }
 ) {
   static readonly layer = this.toLayer(
@@ -1462,6 +1467,7 @@ export class DeleteMaterialCommand extends Command.Service<DeleteMaterialCommand
   {
     args: { materialId: Schema.String },
     success: SimpleMutationResultSchema,
+    invalidates: () => [WorkspaceQuery],
   }
 ) {
   static readonly layer = this.toLayer(
@@ -1484,6 +1490,7 @@ export class AddSupplierCommand extends Command.Service<AddSupplierCommand>()(
   {
     args: { name: Schema.String },
     success: AddSupplierCommandResultSchema,
+    invalidates: () => [WorkspaceQuery],
   }
 ) {
   static readonly layer = this.toLayer(
@@ -1514,6 +1521,7 @@ export class RecordPurchaseCommand extends Command.Service<RecordPurchaseCommand
       notes: Schema.String,
     },
     success: SimpleMutationResultSchema,
+    invalidates: () => [WorkspaceQuery],
   }
 ) {
   static readonly layer = this.toLayer(
@@ -1540,6 +1548,7 @@ export class RecordAdjustmentCommand extends Command.Service<RecordAdjustmentCom
       notes: Schema.String,
     },
     success: SimpleMutationResultSchema,
+    invalidates: () => [WorkspaceQuery],
   }
 ) {
   static readonly layer = this.toLayer(
@@ -1577,6 +1586,7 @@ export class CreateDesignCommand extends Command.Service<CreateDesignCommand>()(
       photos: Schema.Array(DesignPhotoUploadSchema),
     },
     success: CreateDesignCommandResultSchema,
+    invalidates: () => [WorkspaceQuery],
   }
 ) {
   static readonly layer = this.toLayer(
@@ -1608,6 +1618,7 @@ export class UpdateDesignCommand extends Command.Service<UpdateDesignCommand>()(
       notes: Schema.String,
     },
     success: SimpleMutationResultSchema,
+    invalidates: () => [WorkspaceQuery],
   }
 ) {
   static readonly layer = this.toLayer(
@@ -1639,6 +1650,7 @@ export class SaveRecipeCommand extends Command.Service<SaveRecipeCommand>()(
       ),
     },
     success: SimpleMutationResultSchema,
+    invalidates: () => [WorkspaceQuery],
   }
 ) {
   static readonly layer = this.toLayer(
@@ -1691,6 +1703,7 @@ export class LogBuildCommand extends Command.Service<LogBuildCommand>()(
       notes: Schema.String,
     },
     success: SimpleMutationResultSchema,
+    invalidates: () => [WorkspaceQuery],
   }
 ) {
   static readonly layer = this.toLayer(
@@ -1713,6 +1726,7 @@ export class VoidBuildCommand extends Command.Service<VoidBuildCommand>()(
   {
     args: { buildId: Schema.String },
     success: SimpleMutationResultSchema,
+    invalidates: () => [WorkspaceQuery],
   }
 ) {
   static readonly layer = this.toLayer(
@@ -1784,6 +1798,7 @@ export class AddDesignPhotosCommand extends Command.Service<AddDesignPhotosComma
       photos: Schema.Array(DesignPhotoUploadSchema),
     },
     success: SimpleMutationResultSchema,
+    invalidates: () => [WorkspaceQuery],
   }
 ) {
   static readonly layer = this.toLayer(
@@ -1809,6 +1824,7 @@ export class DeleteDesignPhotoCommand extends Command.Service<DeleteDesignPhotoC
       photoId: Schema.String,
     },
     success: SimpleMutationResultSchema,
+    invalidates: () => [WorkspaceQuery],
   }
 ) {
   static readonly layer = this.toLayer(
@@ -1833,6 +1849,7 @@ export class AddDesignTypeCommand extends Command.Service<AddDesignTypeCommand>(
       name: Schema.String,
     },
     success: AddDesignTypeCommandResultSchema,
+    invalidates: () => [WorkspaceQuery],
   }
 ) {
   static readonly layer = this.toLayer(
@@ -1909,6 +1926,7 @@ export class RecordSaleCommand extends Command.Service<RecordSaleCommand>()(
       notes: Schema.String,
     },
     success: SimpleMutationResultSchema,
+    invalidates: () => [WorkspaceQuery],
   }
 ) {
   static readonly layer = this.toLayer(
@@ -1933,6 +1951,7 @@ export class VoidSaleCommand extends Command.Service<VoidSaleCommand>()(
       saleId: Schema.String,
     },
     success: SimpleMutationResultSchema,
+    invalidates: () => [WorkspaceQuery],
   }
 ) {
   static readonly layer = this.toLayer(
@@ -1959,6 +1978,7 @@ export class AdjustFinishedStockCommand extends Command.Service<AdjustFinishedSt
       notes: Schema.String,
     },
     success: SimpleMutationResultSchema,
+    invalidates: () => [WorkspaceQuery],
   }
 ) {
   static readonly layer = this.toLayer(
@@ -1981,6 +2001,7 @@ export class SignOutCommand extends Command.Service<SignOutCommand>()(
   {
     args: {},
     success: SimpleMutationResultSchema,
+    invalidates: () => [WorkspaceQuery],
   }
 ) {
   static readonly layer = this.toLayer(
@@ -1996,7 +2017,8 @@ export class SignOutCommand extends Command.Service<SignOutCommand>()(
 }
 
 export const ClaspCommandsLayer = Layer.mergeAll(
-  LoadWorkspaceCommand.layer,
+  WorkspaceQuery.layer,
+  RefreshWorkspaceCommand.layer,
   LoadMaterialHistoryCommand.layer,
   CreateMaterialCommand.layer,
   UpdateMaterialCommand.layer,

@@ -2,9 +2,9 @@ import type { Html } from "@effect/ui/html";
 
 import { AppRoute } from "../routes.ts";
 import { makeGoogleGIcon } from "./icons.ts";
-import type { AppMessage, AppModel } from "./model.ts";
+import type { AppMessage, ViewModel } from "./model.ts";
 
-export function renderLoginView(h: Html.H<AppMessage>, model: AppModel) {
+export function renderLoginView(h: Html.H<AppMessage>, model: ViewModel) {
   const { user } = model.workspace;
 
   return h.section

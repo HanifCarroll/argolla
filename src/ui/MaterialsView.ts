@@ -32,7 +32,7 @@ import {
   AppMessage,
   computeMaterialUnitCostMicros,
   parsePositiveDecimal,
-  type AppModel,
+  type ViewModel,
   type MaterialGroupMode,
 } from "./model.ts";
 import { renderSelectOptions } from "./shared.ts";
@@ -223,7 +223,7 @@ const renderMaterialPhotoField = (
 
 const renderMaterialCostSection = (
   h: Html.H<AppMessage>,
-  model: AppModel,
+  model: ViewModel,
   unitLabel: string,
   fieldBg: string
 ) => {
@@ -315,7 +315,7 @@ const renderMaterialCostSection = (
 
 const renderMaterialCreateForm = (
   h: Html.H<AppMessage>,
-  model: AppModel,
+  model: ViewModel,
   isInlineDuplicate: boolean
 ) => {
   const f = model.materialForm;
@@ -521,7 +521,7 @@ const renderMaterialCreateForm = (
 const renderMaterialEditPanel = (
   h: Html.H<AppMessage>,
   m: Material,
-  model: AppModel
+  model: ViewModel
 ) => {
   const f = model.materialEditForm;
   const editUnitLabel = formatUnitShort(f.unit);
@@ -701,7 +701,7 @@ const renderMaterialEditPanel = (
 const renderPurchasePanel = (
   h: Html.H<AppMessage>,
   unitLabel: string,
-  model: AppModel
+  model: ViewModel
 ) => {
   const purchaseQty = parsePositiveDecimal(model.purchaseForm.quantity);
   const purchaseTotal = parsePositiveDecimal(model.purchaseForm.totalCost);
@@ -780,7 +780,7 @@ const renderPurchasePanel = (
 const renderAdjustmentPanel = (
   h: Html.H<AppMessage>,
   unitLabel: string,
-  model: AppModel
+  model: ViewModel
 ) =>
   h.div
     .class(
@@ -859,7 +859,7 @@ const renderHistoryPanel = (
   h: Html.H<AppMessage>,
   m: Material,
   unitLabel: string,
-  model: AppModel
+  model: ViewModel
 ) =>
   h.div
     .class(
@@ -947,7 +947,7 @@ const formatMaterialMeta = (m: Material, mode: MaterialGroupMode): string => {
 const renderMaterialActionsDrawer = (
   h: Html.H<AppMessage>,
   m: Material,
-  model: AppModel,
+  model: ViewModel,
   unitLabel: string,
   stockText: string
 ) => {
@@ -1063,7 +1063,7 @@ const renderMaterialActionsDrawer = (
   );
 };
 
-const hasOpenMaterialSubpanel = (m: Material, model: AppModel): boolean =>
+const hasOpenMaterialSubpanel = (m: Material, model: ViewModel): boolean =>
   model.purchaseForm.materialId === m.id ||
   model.adjustmentForm.materialId === m.id ||
   model.materialEditForm.materialId === m.id ||
@@ -1074,7 +1074,7 @@ const hasOpenMaterialSubpanel = (m: Material, model: AppModel): boolean =>
 const renderMaterialRow = (
   h: Html.H<AppMessage>,
   m: Material,
-  model: AppModel
+  model: ViewModel
 ) => {
   const isLow = isMaterialLowStock(m);
   const isActionsOpen =
@@ -1171,7 +1171,7 @@ const renderMaterialGroupCard = (
   h: Html.H<AppMessage>,
   group: MaterialGroup,
   index: number,
-  model: AppModel
+  model: ViewModel
 ) => {
   const isOpen = isMaterialGroupExpanded({
     mode: model.materialGroupMode,
@@ -1232,7 +1232,7 @@ const renderMaterialGroupCard = (
     );
 };
 
-export function renderMaterialsView(h: Html.H<AppMessage>, model: AppModel) {
+export function renderMaterialsView(h: Html.H<AppMessage>, model: ViewModel) {
   const totalLowStock = countLowStockMaterials(model.workspace.materials);
   const filtered = filterMaterials(
     model.workspace.materials,

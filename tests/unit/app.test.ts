@@ -15,7 +15,10 @@ import { EFFECT_UI_CSP } from "../../src/server/security.ts";
 import {
   ClaspClient,
   ClaspCommandsLayer,
+  EMPTY_WORKSPACE,
   LoadSalesCommand,
+  RefreshWorkspaceCommand,
+  WorkspaceQuery,
 } from "../../src/services/ClaspClient.ts";
 import {
   filterDesigns,
@@ -107,7 +110,10 @@ describe("Warehouse UI and PWA runtime", () => {
   it("tracks theme, stepper, total-cost mode with Argentine comma, adjust direction, and routes in Story", async () => {
     await Effect.runPromise(
       Effect.sync(() => {
-        const story = Story.start(App, { route: AppRoute.Home() });
+        const story = Story.start(App, { route: AppRoute.Home() }).loaded(
+          "workspace",
+          EMPTY_WORKSPACE
+        );
         expect(story.model.darkMode).toBeFalsy();
         story.send(AppMessage.ToggledTheme({ darkMode: true }));
         expect(story.model.darkMode).toBeTruthy();
@@ -257,8 +263,10 @@ describe("Warehouse UI and PWA runtime", () => {
       expect(item.rendered.html).toContain("hidden border-b border-border");
       expect(item.rendered.html).toContain("sm:block");
       expect(item.rendered.html).toContain("env(safe-area-inset-top)");
+      expect(item.rendered.html).not.toContain("Empezá en 3 pasos simples");
       expect(item.rendered.adopted.length).toBeGreaterThan(0);
     }
+    expect(ssrChecks[0]?.rendered.html).toContain("Collar Perla Clásico");
   });
 
   it("does not intercept Google Sign-In link with BrowserRouter NotFound", async () => {
@@ -332,7 +340,10 @@ describe("Warehouse UI and PWA runtime", () => {
   it("supports multiple photos and persistent custom types on Nuevo modelo", async () => {
     await Effect.runPromise(
       Effect.sync(() => {
-        const story = Story.start(App, { route: AppRoute.Designs() });
+        const story = Story.start(App, { route: AppRoute.Designs() }).loaded(
+          "workspace",
+          EMPTY_WORKSPACE
+        );
         story.send(AppMessage.ToggledNewDesignForm());
         expect(story.model.designForm.open).toBeTruthy();
 
@@ -403,7 +414,7 @@ describe("Warehouse UI and PWA runtime", () => {
           })
         );
 
-        expect(story.model.workspace.customDesignTypes).toEqual(["Choker"]);
+        expect(story.model.optimisticDesignTypes).toEqual(["Choker"]);
         expect(story.model.designForm.category).toBe("Choker");
         expect(story.model.designForm.open).toBeTruthy();
         expect(story.model.designForm.name).toBe("Choker Luna");
@@ -466,7 +477,10 @@ describe("Warehouse UI and PWA runtime", () => {
   it("tracks three prices and notes on new and edited designs", async () => {
     await Effect.runPromise(
       Effect.sync(() => {
-        const story = Story.start(App, { route: AppRoute.Designs() });
+        const story = Story.start(App, { route: AppRoute.Designs() }).loaded(
+          "workspace",
+          EMPTY_WORKSPACE
+        );
         story.send(AppMessage.ToggledNewDesignForm());
         story.send(
           AppMessage.UpdatedNewDesignField({
@@ -554,7 +568,10 @@ describe("Warehouse UI and PWA runtime", () => {
   it("supports material editing, duplicating, photos, notes, and strand unit", async () => {
     await Effect.runPromise(
       Effect.sync(() => {
-        const story = Story.start(App, { route: AppRoute.Materials() });
+        const story = Story.start(App, { route: AppRoute.Materials() }).loaded(
+          "workspace",
+          EMPTY_WORKSPACE
+        );
         story.send(AppMessage.ToggledNewMaterialForm());
         story.send(
           AppMessage.UpdatedNewMaterialField({
@@ -644,30 +661,14 @@ describe("Warehouse UI and PWA runtime", () => {
   it("keeps recipe add inputs blank and supports supplier dropdown and material deletion UI", async () => {
     await Effect.runPromise(
       Effect.sync(() => {
-        const story = Story.start(App, { route: AppRoute.Designs() });
-        story.send(
-          AppMessage.CompletedLoadWorkspace({
-            ok: true,
-            snapshot: {
-              user: null,
-              serverNowIso: "2026-12-26T15:00:00.000Z",
-              materials: [pearl],
-              designs: [],
-              customDesignTypes: [],
-              suppliers: ["Once Perlas"],
-              forecasts: [],
-              lowStockMaterials: [],
-              recentBuilds: [],
-              sales: [],
-
-              salesHasMore: false,
-
-              salesMonthlyRollups: [],
-
-              salesDesignTotals: [],
-            },
-            error: Option.none(),
-          })
+        const story = Story.start(App, { route: AppRoute.Designs() }).loaded(
+          "workspace",
+          {
+            ...EMPTY_WORKSPACE,
+            serverNowIso: "2026-12-26T15:00:00.000Z",
+            materials: [pearl],
+            suppliers: ["Once Perlas"],
+          }
         );
         story.send(AppMessage.OpenedRecipeEditor({ designId: "des-1" }));
         expect(story.model.recipeEditor.addMaterialId).toBe("");
@@ -921,30 +922,16 @@ describe("Warehouse UI and PWA runtime", () => {
 
     await Effect.runPromise(
       Effect.sync(() => {
-        const story = Story.start(App, { route: AppRoute.Designs() });
-        story.send(
-          AppMessage.CompletedLoadWorkspace({
-            ok: true,
-            snapshot: {
-              user: null,
-              serverNowIso: "2026-12-26T15:00:00.000Z",
-              materials: [pearl, strandMaterial],
-              designs: [designWithPhoto],
-              customDesignTypes: [],
-              suppliers: ["Once Perlas"],
-              forecasts: [sampleForecast],
-              lowStockMaterials: [],
-              recentBuilds: [],
-              sales: [],
-
-              salesHasMore: false,
-
-              salesMonthlyRollups: [],
-
-              salesDesignTotals: [],
-            },
-            error: Option.none(),
-          })
+        const story = Story.start(App, { route: AppRoute.Designs() }).loaded(
+          "workspace",
+          {
+            ...EMPTY_WORKSPACE,
+            serverNowIso: "2026-12-26T15:00:00.000Z",
+            materials: [pearl, strandMaterial],
+            designs: [designWithPhoto],
+            suppliers: ["Once Perlas"],
+            forecasts: [sampleForecast],
+          }
         );
 
         story.send(AppMessage.DuplicatedDesign({ designId: "des-1" }));
@@ -1216,7 +1203,10 @@ describe("Warehouse UI and PWA runtime", () => {
     // Flow C: half-filled pending insumo input warns instead of silently dropping on save
     await Effect.runPromise(
       Effect.sync(() => {
-        const story = Story.start(App, { route: AppRoute.Designs() });
+        const story = Story.start(App, { route: AppRoute.Designs() }).loaded(
+          "workspace",
+          EMPTY_WORKSPACE
+        );
         story.send(AppMessage.ToggledNewDesignForm());
         story.send(
           AppMessage.UpdatedNewDesignField({
@@ -1512,51 +1502,44 @@ describe("Warehouse UI and PWA runtime", () => {
     await Effect.runPromise(
       Effect.scoped(
         Effect.gen(function* () {
-          const story = yield* Story.make(App, { route: AppRoute.Stock() });
-          story.send(
-            AppMessage.CompletedLoadWorkspace({
-              ok: true,
-              snapshot: {
-                user: null,
-                serverNowIso: "2026-12-26T15:00:00.000Z",
-                materials: [],
-                designs: [
-                  {
-                    design: {
-                      id: "des-stock-1",
-                      name: "Collar Perla Barroca",
-                      sku: "CP-01",
-                      category: "necklace",
-                      wholesalePriceMicros: toCostMicros(16_000),
-                      retailPriceMicros: toCostMicros(24_000),
-                      finishedStockQty: 4,
-                      notes: "",
-                      createdAt: "2026-12-26T00:00:00.000Z",
-                      updatedAt: "2026-12-26T00:00:00.000Z",
-                      archivedAt: null,
-                    },
-                    recipe: [],
-                    photos: [],
-                    unitCostMicros: toCostMicros(8400),
-                    canBuild: 6,
-                  },
-                ],
-                customDesignTypes: [],
-                suppliers: [],
-                forecasts: [],
-                lowStockMaterials: [],
-                recentBuilds: [],
-                sales: [],
-
-                salesHasMore: false,
-
-                salesMonthlyRollups: [],
-
-                salesDesignTotals: [],
+          const stockSnapshot = {
+            ...EMPTY_WORKSPACE,
+            serverNowIso: "2026-12-26T15:00:00.000Z",
+            salesMonthlyRollups: [
+              {
+                monthKey: "2026-10",
+                channel: "wholesale" as const,
+                saleCount: 1,
+                unitsSold: 1,
+                revenueMicros: toCostMicros(16_000),
+                costMicros: toCostMicros(8400),
               },
-              error: Option.none(),
-            })
-          );
+            ],
+            designs: [
+              {
+                design: {
+                  id: "des-stock-1",
+                  name: "Collar Perla Barroca",
+                  sku: "CP-01",
+                  category: "necklace",
+                  wholesalePriceMicros: toCostMicros(16_000),
+                  retailPriceMicros: toCostMicros(24_000),
+                  finishedStockQty: 4,
+                  notes: "",
+                  createdAt: "2026-12-26T00:00:00.000Z",
+                  updatedAt: "2026-12-26T00:00:00.000Z",
+                  archivedAt: null,
+                },
+                recipe: [],
+                photos: [],
+                unitCostMicros: toCostMicros(8400),
+                canBuild: 6,
+              },
+            ],
+          };
+          const story = (yield* Story.make(App, {
+            route: AppRoute.Stock(),
+          })).loaded("workspace", stockSnapshot);
 
           story.send(AppMessage.OpenedSellModal({ designId: "des-stock-1" }));
           expect(story.model.sellForm.open).toBeTruthy();
@@ -1651,9 +1634,9 @@ describe("Warehouse UI and PWA runtime", () => {
             append: false,
           });
           expect(story.model.salesLoading).toBeFalsy();
-          expect(story.model.workspace.sales.map((s) => s.id)).toEqual([
-            "sal-wh-1",
-          ]);
+          expect(story.model.salesPageOverride?.sales.map((s) => s.id)).toEqual(
+            ["sal-wh-1"]
+          );
 
           // Stale out-of-order response with older requestSeq is ignored
           story.send(
@@ -1666,10 +1649,10 @@ describe("Warehouse UI and PWA runtime", () => {
               error: Option.none(),
             })
           );
-          expect(story.model.workspace.sales.map((s) => s.id)).toEqual([
-            "sal-wh-1",
-          ]);
-          expect(story.model.workspace.salesHasMore).toBeTruthy();
+          expect(story.model.salesPageOverride?.sales.map((s) => s.id)).toEqual(
+            ["sal-wh-1"]
+          );
+          expect(story.model.salesPageOverride?.hasMore).toBeTruthy();
 
           // Load more appends next page
           story.send(AppMessage.RequestedLoadMoreSales());
@@ -1696,13 +1679,12 @@ describe("Warehouse UI and PWA runtime", () => {
             hasMore: false,
             append: true,
           });
-          expect(story.model.workspace.sales.map((s) => s.id)).toEqual([
-            "sal-wh-1",
-            "sal-wh-2",
-          ]);
-          expect(story.model.workspace.salesHasMore).toBeFalsy();
+          expect(story.model.salesPageOverride?.sales.map((s) => s.id)).toEqual(
+            ["sal-wh-1", "sal-wh-2"]
+          );
+          expect(story.model.salesPageOverride?.hasMore).toBeFalsy();
 
-          // Stale selected month filter is cleared when reload rollups no longer contain it
+          // Stale selected month filter is cleared when workspace query refreshes without it
           story.send(
             AppMessage.SelectedSalesMonthFilter({ monthKey: "2026-10" })
           );
@@ -1713,16 +1695,10 @@ describe("Warehouse UI and PWA runtime", () => {
             hasMore: false,
             append: false,
           });
-          story.send(
-            AppMessage.CompletedLoadWorkspace({
-              ok: true,
-              snapshot: {
-                ...story.model.workspace,
-                salesMonthlyRollups: [],
-              },
-              error: Option.none(),
-            })
-          );
+          story.loaded("workspace", {
+            ...stockSnapshot,
+            salesMonthlyRollups: [],
+          });
           expect(story.model.salesMonthFilter).toBe("");
           story.resolve(LoadSalesCommand, {
             ok: true,
@@ -1750,6 +1726,108 @@ describe("Warehouse UI and PWA runtime", () => {
             Layer.mergeAll(
               Router.memory({ routes: AppRoute, url: "/stock" }),
               ClaspCommandsLayer.pipe(Layer.provide(ClaspClient.testLayer()))
+            )
+          )
+        )
+      )
+    );
+  });
+
+  it("renders a loading skeleton instead of onboarding or empty states when SSR misses budget, and shows onboarding only for genuinely empty workspaces", async () => {
+    const emptyCommands = ClaspCommandsLayer.pipe(
+      Layer.provide(ClaspClient.testLayer())
+    );
+    const slowCommands = Layer.merge(
+      emptyCommands,
+      WorkspaceQuery.toLayer(() => Effect.never)
+    );
+
+    // Budget miss on every workspace route shows calm loading skeleton, never onboarding or empty copy
+    const budgetMissedRenders = await Promise.all(
+      ["/", "/materials", "/designs", "/stock"].map(
+        async (url) =>
+          await Effect.runPromise(
+            ssr(App, Router.props(AppRoute), { budget: "0 millis" }).pipe(
+              Effect.scoped,
+              Effect.provide(
+                Layer.mergeAll(
+                  Router.memory({ routes: AppRoute, url }),
+                  TestHost.layer(),
+                  TestClock.layer(),
+                  slowCommands
+                )
+              )
+            )
+          )
+      )
+    );
+    for (const rendered of budgetMissedRenders) {
+      expect(rendered.html).toContain('role="status"');
+      expect(rendered.html).toContain("Cargando tu taller...");
+      expect(rendered.html).not.toContain("Empezá en 3 pasos simples");
+      expect(rendered.html).not.toContain("Todavía no cargaste insumos");
+      expect(rendered.html).not.toContain("Todavía no hay modelos");
+      expect(rendered.html).not.toContain("Todavía no cargaste ningún modelo");
+    }
+
+    // Genuinely empty workspace still renders the 3-step onboarding card once loaded
+    const emptyRendered = await Effect.runPromise(
+      ssr(App, Router.props(AppRoute), { budget: "300 millis" }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            emptyCommands
+          )
+        )
+      )
+    );
+    expect(emptyRendered.html).toContain("Empezá en 3 pasos simples");
+    expect(emptyRendered.html).not.toContain("Cargando tu taller...");
+
+    // Failed initial workspace load renders error state with Reintentar button
+    const failingCommands = Layer.merge(
+      emptyCommands,
+      WorkspaceQuery.toLayer(() =>
+        Effect.fail("D1 temporalmente no disponible")
+      )
+    );
+    const errorRendered = await Effect.runPromise(
+      ssr(App, Router.props(AppRoute), { budget: "300 millis" }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            failingCommands
+          )
+        )
+      )
+    );
+    expect(errorRendered.html).toContain(
+      "No pudimos cargar los datos de tu taller"
+    );
+    expect(errorRendered.html).toContain("D1 temporalmente no disponible");
+    expect(errorRendered.html).toContain("Reintentar");
+    expect(errorRendered.html).not.toContain("Empezá en 3 pasos simples");
+
+    // Clicking Reintentar issues RefreshWorkspaceCommand (invalidating WorkspaceQuery)
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const story = (yield* Story.make(App, {
+            route: AppRoute.Home(),
+          })).loadFailed("workspace", "Error de red");
+          story.send(AppMessage.RequestedLoadWorkspace());
+          story.resolve(RefreshWorkspaceCommand, undefined);
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Router.memory({ routes: AppRoute, url: "/" }),
+              emptyCommands
             )
           )
         )
