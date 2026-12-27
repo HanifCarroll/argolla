@@ -889,6 +889,11 @@ export const App = Html.component({
 
     SyncedWorkspaceQuery: ($, { availableSaleMonths }) => {
       const ws = currentWorkspace($.queries.workspace, $.model);
+      const refreshed = {
+        olderBuilds: [],
+        historyEnd: false,
+        batchPlanResult: null,
+      };
       const currentMonthKey = toArgentinaMonthKey(ws.serverNowIso);
       const reconciledTransferForm = reconcileLocalTransferForm(
         $.model.localTransferForm,
@@ -911,6 +916,7 @@ export const App = Html.component({
         const nextSalesSeq = $.model.salesRequestSeq + 1;
         const nextExpensesSeq = $.model.expensesRequestSeq + 1;
         return $.evolve({
+          ...refreshed,
           salesMonthFilter: reconciledMonth,
           salesPageOverride: null,
           salesLoading: true,
@@ -951,6 +957,7 @@ export const App = Html.component({
       if (activeChannel !== null) {
         const nextSalesSeq = $.model.salesRequestSeq + 1;
         return $.evolve({
+          ...refreshed,
           salesMonthFilter: reconciledMonth,
           salesPageOverride: null,
           salesLoading: true,
@@ -982,6 +989,7 @@ export const App = Html.component({
 
       if (needsWorkspaceSyncReset($.model, transferChanged)) {
         return $.evolve({
+          ...refreshed,
           salesMonthFilter: "",
           salesPageOverride: null,
           salesLoading: false,
@@ -1001,7 +1009,11 @@ export const App = Html.component({
         });
       }
 
-      return $.model;
+      return $.model.olderBuilds.length ||
+        $.model.historyEnd ||
+        $.model.batchPlanResult
+        ? $.evolve(refreshed)
+        : $.model;
     },
 
     FailedWorkspaceRefresh: ($) =>
@@ -1072,11 +1084,17 @@ export const App = Html.component({
         ? $.model
         : $.evolve({ busy: true }).run(
             OlderBuildsCommand.make({ builtAt, id }).pipe(
-              Command.map((rows) => AppMessage.ReceivedOlderBuilds({ rows }))
+              Command.map((rows) =>
+                AppMessage.ReceivedOlderBuilds({ cursorId: id, rows })
+              )
             )
           ),
-    ReceivedOlderBuilds: ($, { rows }) =>
-      rows === null
+    ReceivedOlderBuilds: ($, { cursorId, rows }) => {
+      const last =
+        $.model.olderBuilds.at(-1) ??
+        currentWorkspace($.queries.workspace, $.model).recentBuilds.at(-1);
+      if (last?.id !== cursorId) return $.evolve({ busy: false });
+      return rows === null
         ? $.evolve({
             busy: false,
             statusBanner: failBanner("No pudimos cargar el historial."),
@@ -1085,7 +1103,8 @@ export const App = Html.component({
             busy: false,
             olderBuilds: [...$.model.olderBuilds, ...rows],
             historyEnd: rows.length < 30,
-          }),
+          });
+    },
     ToggledBuildHistory: ($) => $.evolve({ showHistory: !$.model.showHistory }),
     SetLowOnly: ($, { low }) =>
       $.evolve({ lowOnly: low, materialGroupOpen: {} }),

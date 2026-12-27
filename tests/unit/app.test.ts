@@ -196,6 +196,48 @@ describe("Warehouse UI and PWA runtime", () => {
     );
   });
 
+  it("drops stale build pages on workspace refresh and ignores delayed pages", async () => {
+    await Effect.runPromise(
+      Effect.sync(() => {
+        const build = {
+          id: "current",
+          designId: "1",
+          designName: "Collar",
+          quantityBuilt: 1,
+          finishedStockAdded: 1,
+          totalCostMicros: 0,
+          status: "active" as const,
+          notes: "",
+          builtAt: "2026-12-28T01:00:00Z",
+          voidedAt: null,
+          snapshots: [],
+        };
+        const story = Story.start(App, { route: AppRoute.Home() }).loaded(
+          "workspace",
+          { ...EMPTY_WORKSPACE, recentBuilds: [build] }
+        );
+        story.send(
+          AppMessage.ReceivedOlderBuilds({
+            cursorId: "current",
+            rows: [{ ...build, id: "older" }],
+          })
+        );
+        expect(story.model.olderBuilds).toHaveLength(1);
+        story.send(
+          AppMessage.SyncedWorkspaceQuery({ availableSaleMonths: [] })
+        );
+        expect(story.model.historyEnd).toBeFalsy();
+        story.send(
+          AppMessage.ReceivedOlderBuilds({
+            cursorId: "older",
+            rows: [{ ...build, id: "stale" }],
+          })
+        );
+        expect(story.model.olderBuilds).toHaveLength(0);
+      }).pipe(Effect.provide(Router.memory({ routes: AppRoute, url: "/" })))
+    );
+  });
+
   it.each([true, false])(
     "shows available designs first with fallback to shortages (ready=%s)",
     async (ready) => {

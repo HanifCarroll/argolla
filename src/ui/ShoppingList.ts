@@ -8,6 +8,9 @@ export const renderShoppingList = (h: Html.H<AppMessage>, model: ViewModel) => {
   const forecasts = model.workspace.forecasts.filter(
     (f) => f.recipeLineCount > 0
   );
+  const count = model.batchPlanResult?.shortfalls.length ?? 0;
+  const missing =
+    count === 1 ? "Falta comprar 1 insumo" : `Faltan comprar ${count} insumos`;
   return h.section.class("space-y-3").children(
     Button(h, {
       props: { disabled: false },
@@ -32,7 +35,7 @@ export const renderShoppingList = (h: Html.H<AppMessage>, model: ViewModel) => {
           ? h.p
               .class("text-xs text-muted-foreground")
               .children("Primero creá un modelo y sus materiales.")
-          : h.div.class("grid gap-2 sm:grid-cols-2").children(
+          : h.div.class("grid grid-cols-1 gap-2 sm:grid-cols-2").children(
               ...forecasts.map((f) =>
                 h.div
                   .class(
@@ -40,7 +43,7 @@ export const renderShoppingList = (h: Html.H<AppMessage>, model: ViewModel) => {
                   )
                   .children(
                     h.span
-                      .class("truncate text-sm font-medium")
+                      .class("min-w-0 break-words text-sm font-medium")
                       .children(f.designName),
                     Input(h, {
                       props: {
@@ -53,10 +56,11 @@ export const renderShoppingList = (h: Html.H<AppMessage>, model: ViewModel) => {
                           value,
                         }),
                     })
+                      .attr("aria-label", `Cantidad de ${f.designName}`)
                       .attr("type", "number")
                       .attr("min", "0")
                       .class(
-                        "min-h-10 w-20 rounded-lg border border-border bg-background px-2 text-center text-base tabular-nums"
+                        "min-h-11 w-20 shrink-0 rounded-lg border border-border bg-background px-2 text-center text-base tabular-nums"
                       )
                   )
               )
@@ -79,7 +83,7 @@ export const renderShoppingList = (h: Html.H<AppMessage>, model: ViewModel) => {
                   .children(
                     model.batchPlanResult.canFulfillAll
                       ? `¡Ya tenés todo en stock! Costo de materiales: ${formatMoneyMicros(model.batchPlanResult.totalBuildCostMicros)}`
-                      : `Faltan comprar ${model.batchPlanResult.shortfalls.length} insumos · Aprox. ${formatMoneyMicros(model.batchPlanResult.totalEstimatedRestockCostMicros)}`
+                      : `${missing} · Aprox. ${formatMoneyMicros(model.batchPlanResult.totalEstimatedRestockCostMicros)}`
                   ),
                 ...model.batchPlanResult.shortfalls.map((s) =>
                   h.div

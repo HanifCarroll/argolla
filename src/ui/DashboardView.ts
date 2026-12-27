@@ -1,6 +1,7 @@
 import { Button, Input } from "@effect/ui-kit";
 import type { Html } from "@effect/ui/html";
 
+import { toArgentinaDayKey } from "../domain/sales.ts";
 import {
   formatDesignCategoryLabel,
   formatMoneyMicros,
@@ -392,7 +393,7 @@ const renderBuildRow = (
           h.p
             .class("text-xs text-muted-foreground tabular-nums")
             .children(
-              `${formatMoneyMicros(build.totalCostMicros)} en insumos · ${build.builtAt.slice(0, 10)}`
+              `${formatMoneyMicros(build.totalCostMicros)} en insumos · ${toArgentinaDayKey(build.builtAt)}`
             )
         ),
       isVoided

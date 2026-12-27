@@ -324,7 +324,10 @@ export const AppMessage = UiSchema.TaggedEnum({
   SelectedForecasts: { missing: Schema.Boolean },
   ToggledBuildHistory: {},
   RequestedOlderBuilds: { builtAt: Schema.String, id: Schema.String },
-  ReceivedOlderBuilds: { rows: Schema.NullOr(Schema.Array(BuildRecordSchema)) },
+  ReceivedOlderBuilds: {
+    cursorId: Schema.String,
+    rows: Schema.NullOr(Schema.Array(BuildRecordSchema)),
+  },
   SetLowOnly: { low: Schema.Boolean },
   OpenedSupplies: {
     view: Schema.Literals(["planner", "low", "material"]),
