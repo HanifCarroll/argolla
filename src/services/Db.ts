@@ -1975,16 +1975,28 @@ const makeD1Service = (
     listMaterials: (filter) =>
       withD1Client(getDb, (sql) =>
         Effect.gen(function* () {
-          const rows = yield* sql<MaterialRow>`
-            SELECT m.id, m.name, m.category, m.supplier_name, m.supplier_code, m.unit,
-                   m.stock_qty_millis, m.low_stock_threshold_millis, m.current_unit_cost_micros,
-                   m.currency, m.notes, m.created_at, m.updated_at, m.archived_at,
-                   mp.id AS photo_id
-            FROM materials m
-            LEFT JOIN material_photos mp ON mp.material_id = m.id
-            ORDER BY m.name ASC
-            LIMIT ${DEFAULT_LIMIT}
-          `;
+          const rows = filter?.includeArchived
+            ? yield* sql<MaterialRow>`
+                SELECT m.id, m.name, m.category, m.supplier_name, m.supplier_code, m.unit,
+                       m.stock_qty_millis, m.low_stock_threshold_millis, m.current_unit_cost_micros,
+                       m.currency, m.notes, m.created_at, m.updated_at, m.archived_at,
+                       mp.id AS photo_id
+                FROM materials m
+                LEFT JOIN material_photos mp ON mp.material_id = m.id
+                ORDER BY m.name ASC
+                LIMIT ${DEFAULT_LIMIT}
+              `
+            : yield* sql<MaterialRow>`
+                SELECT m.id, m.name, m.category, m.supplier_name, m.supplier_code, m.unit,
+                       m.stock_qty_millis, m.low_stock_threshold_millis, m.current_unit_cost_micros,
+                       m.currency, m.notes, m.created_at, m.updated_at, m.archived_at,
+                       mp.id AS photo_id
+                FROM materials m
+                LEFT JOIN material_photos mp ON mp.material_id = m.id
+                WHERE m.archived_at IS NULL
+                ORDER BY m.name ASC
+                LIMIT ${DEFAULT_LIMIT}
+              `;
           const all = rows.map(mapMaterialRow);
           const q = filter?.query?.trim().toLowerCase() ?? "";
           return all.filter((m) => {
@@ -3137,9 +3149,24 @@ const makeD1Service = (
             LIMIT ${DEFAULT_LIMIT}
           `,
           sql<RecipeLineRow>`
-            SELECT design_id, material_id, qty_per_unit_millis, notes
-            FROM recipe_lines
-            ORDER BY design_id ASC, material_id ASC
+            SELECT rl.design_id, rl.material_id, rl.qty_per_unit_millis, rl.notes
+            FROM recipe_lines rl
+            INNER JOIN designs d ON d.id = rl.design_id AND d.archived_at IS NULL
+            ORDER BY rl.design_id ASC, rl.material_id ASC
+          `,
+          sql<MaterialRow>`
+            SELECT m.id, m.name, m.category, m.supplier_name, m.supplier_code, m.unit,
+                   m.stock_qty_millis, m.low_stock_threshold_millis, m.current_unit_cost_micros,
+                   m.currency, m.notes, m.created_at, m.updated_at, m.archived_at,
+                   mp.id AS photo_id
+            FROM materials m
+            LEFT JOIN material_photos mp ON mp.material_id = m.id
+            WHERE m.archived_at IS NULL
+              AND m.id IN (
+                SELECT DISTINCT rl.material_id
+                FROM recipe_lines rl
+                INNER JOIN designs d ON d.id = rl.design_id AND d.archived_at IS NULL
+              )
           `,
           sql<DesignPhotoMetaRow>`
             SELECT id, design_id, mime_type, sort_order, created_at
@@ -3260,7 +3287,7 @@ const makeD1Service = (
               )
             ),
             cutoff AS (
-              SELECT substr(datetime(anchor_iso, '-1094 days', '-3 hours'), 1, 10) AS day_key
+              SELECT substr(datetime(anchor_iso, '-1094 days', '-3 hours'), 1, 10) AS cutoff_day_key
               FROM anchor
             )
             SELECT substr(datetime(s.sold_at, '-3 hours'), 1, 10) AS day_key,
@@ -3273,7 +3300,7 @@ const makeD1Service = (
             FROM design_sales s
             CROSS JOIN cutoff
             WHERE s.status = ${"active"}
-              AND substr(datetime(s.sold_at, '-3 hours'), 1, 10) >= cutoff.day_key
+              AND substr(datetime(s.sold_at, '-3 hours'), 1, 10) >= cutoff.cutoff_day_key
             GROUP BY day_key, month_key
             ORDER BY day_key DESC
             LIMIT 1096
@@ -3302,7 +3329,7 @@ const makeD1Service = (
               )
             ),
             cutoff AS (
-              SELECT substr(datetime(anchor_iso, '-1094 days', '-3 hours'), 1, 10) AS day_key
+              SELECT substr(datetime(anchor_iso, '-1094 days', '-3 hours'), 1, 10) AS cutoff_day_key
               FROM anchor
             )
             SELECT substr(datetime(e.incurred_at, '-3 hours'), 1, 10) AS day_key,
@@ -3311,7 +3338,7 @@ const makeD1Service = (
             FROM shop_expenses e
             CROSS JOIN cutoff
             WHERE e.status = ${"active"}
-              AND substr(datetime(e.incurred_at, '-3 hours'), 1, 10) >= cutoff.day_key
+              AND substr(datetime(e.incurred_at, '-3 hours'), 1, 10) >= cutoff.cutoff_day_key
             GROUP BY day_key, month_key
             ORDER BY day_key DESC
             LIMIT 1096
@@ -3331,6 +3358,7 @@ const makeD1Service = (
         materialRows,
         designRows,
         recipeRows,
+        recipeMaterialRows,
         photoRows,
         typeRows,
         designCategoryRows,
@@ -3354,10 +3382,18 @@ const makeD1Service = (
       const activeDesigns = designRows.map(mapDesignRow);
       const recipeLines = recipeRows.map(mapRecipeLineRow);
       const designPhotos = photoRows.map(mapDesignPhotoMetaRow);
-      const materialsForRecipes = yield* loadMaterialsForRecipes(
-        activeMaterials,
-        recipeLines
-      );
+      const seenMaterialIds = new Set(activeMaterials.map((m) => m.id));
+      const extraRecipeMaterials: Array<Material> = [];
+      for (const row of recipeMaterialRows) {
+        if (!seenMaterialIds.has(row.id)) {
+          seenMaterialIds.add(row.id);
+          extraRecipeMaterials.push(mapMaterialRow(row));
+        }
+      }
+      const materialsForRecipes: ReadonlyArray<Material> =
+        extraRecipeMaterials.length === 0
+          ? activeMaterials
+          : [...activeMaterials, ...extraRecipeMaterials];
       const { designsWithRecipes, forecasts } = buildDesignForecastsAndLists(
         materialsForRecipes,
         activeDesigns,
@@ -3906,7 +3942,7 @@ const makeD1Service = (
                 )
               ),
               cutoff AS (
-                SELECT substr(datetime(anchor_iso, '-1094 days', '-3 hours'), 1, 10) AS day_key
+                SELECT substr(datetime(anchor_iso, '-1094 days', '-3 hours'), 1, 10) AS cutoff_day_key
                 FROM anchor
               )
               SELECT substr(datetime(s.sold_at, '-3 hours'), 1, 10) AS day_key,
@@ -3919,7 +3955,7 @@ const makeD1Service = (
               FROM design_sales s
               CROSS JOIN cutoff
               WHERE s.status = ${"active"}
-                AND substr(datetime(s.sold_at, '-3 hours'), 1, 10) >= cutoff.day_key
+                AND substr(datetime(s.sold_at, '-3 hours'), 1, 10) >= cutoff.cutoff_day_key
               GROUP BY day_key, month_key
               ORDER BY day_key DESC
               LIMIT 1096
@@ -3948,7 +3984,7 @@ const makeD1Service = (
                 )
               ),
               cutoff AS (
-                SELECT substr(datetime(anchor_iso, '-1094 days', '-3 hours'), 1, 10) AS day_key
+                SELECT substr(datetime(anchor_iso, '-1094 days', '-3 hours'), 1, 10) AS cutoff_day_key
                 FROM anchor
               )
               SELECT substr(datetime(e.incurred_at, '-3 hours'), 1, 10) AS day_key,
@@ -3957,7 +3993,7 @@ const makeD1Service = (
               FROM shop_expenses e
               CROSS JOIN cutoff
               WHERE e.status = ${"active"}
-                AND substr(datetime(e.incurred_at, '-3 hours'), 1, 10) >= cutoff.day_key
+                AND substr(datetime(e.incurred_at, '-3 hours'), 1, 10) >= cutoff.cutoff_day_key
               GROUP BY day_key, month_key
               ORDER BY day_key DESC
               LIMIT 1096

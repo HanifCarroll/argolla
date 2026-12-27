@@ -9,9 +9,9 @@ Quantities on the wire use integer `qtyMillis` (`1000 = 1.000` unit) and costs u
 - `GET /api/health` → `200 { ok, runtime, dbOk, authConfigured }`
 - `GET /api/me` → `200 { email, displayName, expiresAt } | null`
 - `GET /api/workspace` → `200 { user, serverNowIso, materials, designs, customDesignTypes, suppliers, forecasts, lowStockMaterials, recentBuilds, sales, salesHasMore, salesMonthlyRollups, salesDesignTotals, salesDailyProfitSeries, expensesDailySeries, expensesMonthlyRollups, materialPurchasesMonthlyRollups, commissions, expenses, expensesHasMore }`
-- `GET /auth/google` → `302` redirect to Google OAuth consent with PKCE `S256` + `HttpOnly` `clasp_oauth_tx` cookie
+- `GET /auth/google` → `302` redirect to Google OAuth consent with PKCE `S256` + `HttpOnly` `warehouse_oauth_tx` cookie
 - `GET /auth/google/callback` → verifies `state` + PKCE, checks `email_verified && ALLOWED_EMAILS`, creates D1 session, sets 1-year `warehouse_session` cookie, redirects `302` to `/`
-- `POST /auth/logout` → deletes D1 session, clears `warehouse_session` cookie, redirects `302` to `/login` (or `200 { ok: true }` for JSON `Accept`)
+- `POST /auth/logout` → deletes D1 session, clears `warehouse_session` (and legacy `argolla_session`) cookies, redirects `302` to `/login` (or `200 { ok: true }` for JSON `Accept`)
 
 ## Materials & Purchasing
 

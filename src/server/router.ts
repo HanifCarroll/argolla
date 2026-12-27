@@ -17,6 +17,7 @@ import { AppRoute } from "../routes.ts";
 import { AppConfig } from "../services/AppConfig.ts";
 import {
   Auth,
+  LEGACY_SESSION_COOKIE_NAME,
   RequestSessionUser,
   SESSION_COOKIE_NAME,
 } from "../services/Auth.ts";
@@ -707,11 +708,14 @@ const InfraAndAuthRoutesLive = HttpRouter.use((router) =>
           Effect.orDie
         );
         const auth = yield* Auth;
+        const isHttps = new URL(webRequest.url).protocol === "https:";
+        const secureAttr = isHttps ? "; Secure" : "";
         const result = yield* auth.logout(webRequest).pipe(
           Effect.orElseSucceed(() => ({
-            clearCookieHeader: `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`,
+            clearCookieHeader: `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secureAttr}`,
             clearCookieHeaders: [
-              `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`,
+              `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secureAttr}`,
+              `${LEGACY_SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${secureAttr}`,
             ],
           }))
         );
