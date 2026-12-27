@@ -2116,87 +2116,94 @@ const makeD1Service = (
         const category = input.category ?? existing.category;
         const unit = input.unit ?? existing.unit;
         const updatedAt = yield* nowIso;
-        let { archivedAt } = existing;
-        if (input.archived === true) {
-          if (existing.archivedAt === null) {
-            const activeCommissions = yield* withD1Client(
-              getDb,
-              (sql) =>
-                sql<{ readonly title: string; readonly client_name: string }>`
-                SELECT DISTINCT c.title, c.client_name
-                FROM commissions c
-                LEFT JOIN commission_materials cm ON cm.commission_id = c.id
-                LEFT JOIN recipe_lines rl ON rl.design_id = c.design_id
-                WHERE c.status IN (${"pending"}, ${"ready"})
-                  AND (
-                    cm.material_id = ${id}
-                    OR (c.kind = ${"catalog"} AND c.status = ${"pending"} AND rl.material_id = ${id})
-                  )
-                ORDER BY c.created_at DESC
-                LIMIT 5
-              `
-            );
-            if (activeCommissions.length > 0) {
-              const labels = activeCommissions
-                .map((c) => `«${c.title}» (${c.client_name})`)
-                .join(", ");
-              return yield* new ValidationError({
-                message: `No podés archivar este insumo porque está en un encargo activo (${labels}). Cancelá o entregá el encargo primero.`,
-              });
-            }
+        const isArchivingMaterial = input.archived === true;
+        if (isArchivingMaterial) {
+          const activeCommissions = yield* withD1Client(
+            getDb,
+            (sql) =>
+              sql<{ readonly title: string; readonly client_name: string }>`
+              SELECT DISTINCT c.title, c.client_name
+              FROM commissions c
+              LEFT JOIN commission_materials cm ON cm.commission_id = c.id
+              LEFT JOIN recipe_lines rl ON rl.design_id = c.design_id
+              WHERE c.status IN (${"pending"}, ${"ready"})
+                AND (
+                  cm.material_id = ${id}
+                  OR (c.kind = ${"catalog"} AND c.status = ${"pending"} AND rl.material_id = ${id})
+                )
+              ORDER BY c.created_at DESC
+              LIMIT 5
+            `
+          );
+          if (activeCommissions.length > 0) {
+            const labels = activeCommissions
+              .map((c) => `«${c.title}» (${c.client_name})`)
+              .join(", ");
+            return yield* new ValidationError({
+              message: `No podés archivar este insumo porque está en un encargo activo (${labels}). Cancelá o entregá el encargo primero.`,
+            });
           }
-          archivedAt = existing.archivedAt ?? updatedAt;
-        } else if (input.archived === false) {
-          archivedAt = null;
         }
 
-        const isArchivingMaterial =
-          archivedAt !== null && existing.archivedAt === null;
         yield* withD1Client(getDb, (sql) => {
-          const stmts = [
-            isArchivingMaterial
-              ? sql`
-                  UPDATE materials
-                  SET name = CASE
-                        WHEN EXISTS (
-                          SELECT 1
-                          FROM commissions c
-                          LEFT JOIN commission_materials cm ON cm.commission_id = c.id
-                          LEFT JOIN recipe_lines rl ON rl.design_id = c.design_id
-                          WHERE c.status IN (${"pending"}, ${"ready"})
-                            AND (
-                              cm.material_id = materials.id
-                              OR (c.kind = ${"catalog"} AND c.status = ${"pending"} AND rl.material_id = materials.id)
-                            )
-                        ) THEN NULL
-                        ELSE ${name}
-                      END,
-                      category = ${category},
-                      supplier_name = ${supplierName},
-                      supplier_code = ${supplierCode},
-                      unit = ${unit},
-                      low_stock_threshold_millis = ${lowStockThresholdMillis},
-                      current_unit_cost_micros = ${currentUnitCostMicros},
-                      notes = ${notes},
-                      updated_at = ${updatedAt},
-                      archived_at = ${archivedAt}
-                  WHERE id = ${id}
-                `
-              : sql`
-                  UPDATE materials
-                  SET name = ${name},
-                      category = ${category},
-                      supplier_name = ${supplierName},
-                      supplier_code = ${supplierCode},
-                      unit = ${unit},
-                      low_stock_threshold_millis = ${lowStockThresholdMillis},
-                      current_unit_cost_micros = ${currentUnitCostMicros},
-                      notes = ${notes},
-                      updated_at = ${updatedAt},
-                      archived_at = ${archivedAt}
-                  WHERE id = ${id}
-                `,
-          ];
+          let updateMaterialStmt = sql`
+            UPDATE materials
+            SET name = ${name},
+                category = ${category},
+                supplier_name = ${supplierName},
+                supplier_code = ${supplierCode},
+                unit = ${unit},
+                low_stock_threshold_millis = ${lowStockThresholdMillis},
+                current_unit_cost_micros = ${currentUnitCostMicros},
+                notes = ${notes},
+                updated_at = ${updatedAt}
+            WHERE id = ${id}
+          `;
+          if (isArchivingMaterial) {
+            updateMaterialStmt = sql`
+              UPDATE materials
+              SET name = CASE
+                    WHEN EXISTS (
+                      SELECT 1
+                      FROM commissions c
+                      LEFT JOIN commission_materials cm ON cm.commission_id = c.id
+                      LEFT JOIN recipe_lines rl ON rl.design_id = c.design_id
+                      WHERE c.status IN (${"pending"}, ${"ready"})
+                        AND (
+                          cm.material_id = materials.id
+                          OR (c.kind = ${"catalog"} AND c.status = ${"pending"} AND rl.material_id = materials.id)
+                        )
+                    ) THEN NULL
+                    ELSE ${name}
+                  END,
+                  category = ${category},
+                  supplier_name = ${supplierName},
+                  supplier_code = ${supplierCode},
+                  unit = ${unit},
+                  low_stock_threshold_millis = ${lowStockThresholdMillis},
+                  current_unit_cost_micros = ${currentUnitCostMicros},
+                  notes = ${notes},
+                  updated_at = ${updatedAt},
+                  archived_at = COALESCE(archived_at, ${updatedAt})
+              WHERE id = ${id}
+            `;
+          } else if (input.archived === false) {
+            updateMaterialStmt = sql`
+              UPDATE materials
+              SET name = ${name},
+                  category = ${category},
+                  supplier_name = ${supplierName},
+                  supplier_code = ${supplierCode},
+                  unit = ${unit},
+                  low_stock_threshold_millis = ${lowStockThresholdMillis},
+                  current_unit_cost_micros = ${currentUnitCostMicros},
+                  notes = ${notes},
+                  updated_at = ${updatedAt},
+                  archived_at = ${null}
+              WHERE id = ${id}
+            `;
+          }
+          const stmts = [updateMaterialStmt];
           if (saveSupplier) {
             stmts.push(
               sql`
@@ -2243,6 +2250,18 @@ const makeD1Service = (
         } else if (photoAction.kind === "replace") {
           photoUrl = `/api/material-photos/${photoAction.photoId}`;
         }
+
+        const persistedArchRows = yield* withD1Client(
+          getDb,
+          (sql) =>
+            sql<{ readonly archived_at: string | null }>`
+            SELECT archived_at FROM materials WHERE id = ${id} LIMIT 1
+          `
+        );
+        const archivedAt =
+          persistedArchRows[0] === undefined
+            ? existing.archivedAt
+            : persistedArchRows[0].archived_at;
 
         return {
           ...existing,

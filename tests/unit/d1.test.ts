@@ -1979,21 +1979,49 @@ describe("Clasp D1 persistence and end-to-end HTTP workflows via Miniflare", () 
       );
       expect(delTempMatRes.status).toBe(200);
 
-      const voidReopenRes = await handler.handler(
-        new Request(`${ORIGIN}/api/sales/${delivReopen.sale.id}/void`, {
-          method: "POST",
-          headers: { origin: ORIGIN },
-        })
-      );
+      // Interleaving A: overlapping archive + voidSale cannot re-hide a reopened ready commission's material
+      const [voidReopenRes, overlapArchiveRes] = await Promise.all([
+        handler.handler(
+          new Request(`${ORIGIN}/api/sales/${delivReopen.sale.id}/void`, {
+            method: "POST",
+            headers: { origin: ORIGIN },
+          })
+        ),
+        handler.handler(
+          new Request(`${ORIGIN}/api/materials/${matTemp.id}`, {
+            method: "PATCH",
+            headers: { "content-type": "application/json", origin: ORIGIN },
+            body: JSON.stringify({ archived: true }),
+          })
+        ),
+      ]);
       expect(voidReopenRes.status).toBe(200);
+      expect([200, 400]).toContain(overlapArchiveRes.status);
 
-      const cancelReopenRes = await handler.handler(
-        new Request(`${ORIGIN}/api/commissions/${cReopen.id}/cancel`, {
-          method: "POST",
-          headers: { origin: ORIGIN },
-        })
-      );
+      const matAfterOverlap = await d1
+        .prepare("SELECT archived_at FROM materials WHERE id = ?")
+        .bind(matTemp.id)
+        .first<{ readonly archived_at: string | null }>();
+      expect(matAfterOverlap?.archived_at).toBeNull();
+
+      // Interleaving B: notes-only PATCH overlapping cancel preserves restored unarchived state
+      const [cancelReopenRes, notesPatchRes] = await Promise.all([
+        handler.handler(
+          new Request(`${ORIGIN}/api/commissions/${cReopen.id}/cancel`, {
+            method: "POST",
+            headers: { origin: ORIGIN },
+          })
+        ),
+        handler.handler(
+          new Request(`${ORIGIN}/api/materials/${matTemp.id}`, {
+            method: "PATCH",
+            headers: { "content-type": "application/json", origin: ORIGIN },
+            body: JSON.stringify({ notes: "Nota concurrente" }),
+          })
+        ),
+      ]);
       expect(cancelReopenRes.status).toBe(200);
+      expect(notesPatchRes.status).toBe(200);
 
       const matRestored = await d1
         .prepare(

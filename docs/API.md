@@ -62,7 +62,7 @@ Quantities on the wire use integer `qtyMillis` (`1000 = 1.000` unit) and costs u
 - `GET /api/commissions` → `200 { commissions: CommissionRecord[] }` (supports `?includeClosed=true`)
 - `POST /api/commissions` → `201 CommissionRecord` (creates a direct client commission from an existing catalog Design or a one-off `custom` piece with optional materials or manual cost)
   - Payload: `{ clientName, kind ("catalog" | "custom"), designId?, title?, quantity?, unitPriceMicros, manualCostMicros?, materials?: Array<{ materialId, qtyMillis }>, notes? }`
-- `POST /api/commissions/:id/build` → `200 CommissionRecord` (atomically deducts recipe/custom materials, snapshots costs, and moves status `pending` → `ready`, or `409 InsufficientStockError` / `409 CommissionStateError`)
+- `POST /api/commissions/:id/build` → `200 CommissionRecord` (atomically deducts recipe/custom materials, snapshots costs, and moves status `pending` → `ready`, or `400 ValidationError` / `409 InsufficientStockError` / `409 CommissionStateError`)
 - `POST /api/commissions/:id/deliver` → `200 { commission: CommissionRecord, sale: SaleRecord }` (marks commission `delivered` and logs a `direct` sale with `stockSource="commission"`, or `409 CommissionStateError`)
   - Payload: `{ unitPriceMicros?, notes? }`
 - `POST /api/commissions/:id/cancel` → `200 CommissionRecord` (cancels a `pending` or `ready` commission and idempotently restores deducted materials if already built, or `409 CommissionStateError`)
