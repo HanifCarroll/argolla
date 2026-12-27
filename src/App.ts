@@ -467,7 +467,10 @@ const clearSalesErrorBanner = (model: AppModel) =>
   model.salesLoadError === null
     ? model.statusBanner
     : model.statusBanner.pipe(
-        Option.filter((banner) => banner.message !== model.salesLoadError)
+        Option.filter(
+          (banner) =>
+            banner.tone !== "error" || banner.message !== model.salesLoadError
+        )
       );
 
 const resolveWorkspace = (
@@ -713,11 +716,7 @@ export const App = Html.component({
     DismissedBanner: ($) => $.evolve({ statusBanner: Option.none() }),
 
     RequestedLoadWorkspace: ($) =>
-      $.evolve({ statusBanner: Option.none() }).run(
-        RefreshWorkspaceCommand.make({}).pipe(
-          Command.map(() => AppMessage.DismissedBanner())
-        )
-      ),
+      $.run(RefreshWorkspaceCommand.make({}).pipe(Command.asNoop)),
 
     SyncedWorkspaceQuery: ($, { availableSaleMonths }) => {
       const reconciledMonth =
@@ -792,6 +791,9 @@ export const App = Html.component({
           Option.filter((banner) => banner.tone === "error")
         ),
         salesLoading: false,
+        salesLoadError: $.model.salesLoading
+          ? "No se pudieron cargar las ventas filtradas. Reintentá luego de actualizar."
+          : $.model.salesLoadError,
         salesRequestSeq: $.model.salesRequestSeq + 1,
       }),
 
@@ -2488,10 +2490,14 @@ export const App = Html.component({
           error,
           () => "No se pudieron cargar las ventas filtradas."
         );
+        const isDialogOpen =
+          $.model.sellForm.open || $.model.finishedStockAdjustForm.open;
         return $.evolve({
           salesLoading: false,
           salesLoadError: message,
-          statusBanner: failBanner(message),
+          statusBanner: isDialogOpen
+            ? $.model.statusBanner
+            : failBanner(message),
         });
       }
       const existingSales = currentWorkspace(

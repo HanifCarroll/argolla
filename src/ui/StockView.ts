@@ -55,6 +55,9 @@ const formatMonthKeyLabel = (monthKey: string): string => {
   return `${monthName} ${year}`.trim();
 };
 
+const hasStaleRefresh = (model: ViewModel): boolean =>
+  model.staleRefreshError !== null && model.staleRefreshError !== undefined;
+
 const renderModalErrorBanner = (h: Html.H<AppMessage>, model: ViewModel) => {
   const saveError = Option.match(model.statusBanner, {
     onNone: () => null,
@@ -69,7 +72,7 @@ const renderModalErrorBanner = (h: Html.H<AppMessage>, model: ViewModel) => {
         : null,
   });
 
-  const staleError = model.staleRefreshError
+  const staleError = hasStaleRefresh(model)
     ? h.div
         .attr("role", "alert")
         .class(
@@ -583,7 +586,14 @@ const renderSalesHistorySection = (
                 .children("Reintentar")
             )
         : null,
-      groupedSales.length === 0 && model.salesLoadError === null
+      groupedSales.length === 0 &&
+        model.salesLoadError === null &&
+        !(
+          model.staleRefreshError !== null &&
+          model.staleRefreshError !== undefined &&
+          model.salesPageOverride === null &&
+          (model.salesChannelFilter !== "all" || model.salesMonthFilter !== "")
+        )
         ? h.div
             .class(`${ds.card.empty} space-y-2 p-5 text-center`)
             .children(
@@ -1089,7 +1099,7 @@ export function renderSellModal(h: Html.H<AppMessage>, model: ViewModel) {
             props: {
               disabled:
                 model.busy ||
-                Boolean(model.staleRefreshError) ||
+                hasStaleRefresh(model) ||
                 availableQty <= 0 ||
                 isQtyInvalid ||
                 isQtyOverStock ||
@@ -1320,7 +1330,7 @@ export function renderFinishedStockAdjustModal(
             props: {
               disabled:
                 model.busy ||
-                Boolean(model.staleRefreshError) ||
+                hasStaleRefresh(model) ||
                 !selectedDesign ||
                 isAmountInvalid ||
                 projectedQty < 0,

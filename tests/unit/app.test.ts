@@ -2134,7 +2134,9 @@ describe("Warehouse UI and PWA runtime", () => {
         Effect.suspend(() => {
           attempt += 1;
           if (attempt === 1) return Effect.succeed(ws);
-          if (attempt === 2) return Effect.fail("Sin conexión al servidor");
+          if (attempt === 2 || attempt === 3) {
+            return Effect.fail("Sin conexión al servidor");
+          }
           return Effect.succeed(ws);
         })
       ),
@@ -2160,14 +2162,25 @@ describe("Warehouse UI and PWA runtime", () => {
           HtmlLocator.role("button", { name: "Confirmar venta" })
         );
 
+        const dialog = HtmlLocator.role("dialog", {
+          name: "Vender Anillo Sol",
+        });
         // Save error stays visible inside modal alongside the stale-refresh alert
         yield* play
-          .expect(Locator.text("No se pudo guardar la venta sin conexión."))
+          .expect(
+            Locator.inside(
+              dialog,
+              Locator.text("No se pudo guardar la venta sin conexión.")
+            )
+          )
           .toExist();
         yield* play
           .expect(
-            Locator.text(
-              "No pudimos actualizar los datos de tu taller. Reintentá antes de guardar."
+            Locator.inside(
+              dialog,
+              Locator.text(
+                "No pudimos actualizar los datos de tu taller. Reintentá antes de guardar."
+              )
             )
           )
           .toExist();
@@ -2175,9 +2188,6 @@ describe("Warehouse UI and PWA runtime", () => {
         yield* play
           .expect(HtmlLocator.role("button", { name: "Confirmar venta" }))
           .toBeDisabled();
-        const dialog = HtmlLocator.role("dialog", {
-          name: "Vender Anillo Sol",
-        });
         yield* play
           .expect(
             Locator.inside(
@@ -2185,9 +2195,26 @@ describe("Warehouse UI and PWA runtime", () => {
               HtmlLocator.role("button", { name: "Cerrar" })
             )
           )
-          .toExist();
+          .toBeDisabled(false);
 
-        // Retry from inside the open modal recovers and re-enables submission
+        // Clicking Reintentar while still offline (attempt 3 fails) preserves the save error inside the dialog
+        yield* play.click(
+          Locator.inside(
+            dialog,
+            HtmlLocator.role("button", { name: "Reintentar" })
+          )
+        );
+        yield* play
+          .expect(
+            Locator.inside(
+              dialog,
+              Locator.text("No se pudo guardar la venta sin conexión.")
+            )
+          )
+          .toExist();
+        expect(attempt).toBe(3);
+
+        // Next Retry (attempt 4) recovers and clears the stale alert
         yield* play.click(
           Locator.inside(
             dialog,
@@ -2201,7 +2228,7 @@ describe("Warehouse UI and PWA runtime", () => {
             )
           )
           .toBeAbsent();
-        expect(attempt).toBe(3);
+        expect(attempt).toBe(4);
 
         // Closing the sell modal works cleanly
         yield* play.click(
@@ -2428,32 +2455,54 @@ describe("Warehouse UI and PWA runtime", () => {
           );
           expect(Option.isNone(story.model.statusBanner)).toBeTruthy();
 
-          // Delayed sales request started before FailedWorkspaceRefresh is ignored after refresh failure
+          // Interrupted in-flight filtered LoadSalesCommand during FailedWorkspaceRefresh
+          // sets salesLoadError (preventing false empty state) and drops late response
           story.send(
             AppMessage.SelectedSalesChannelFilter({ channel: "direct" })
           );
-          const staleSeq = story.model.salesRequestSeq;
-          story.resolve(LoadSalesCommand, {
-            ok: false,
-            requestSeq: staleSeq,
-            message: "Error previo",
-          });
+          const inFlightSeq = story.model.salesRequestSeq;
+          expect(story.model.salesLoading).toBeTruthy();
+          story.keepPending(LoadSalesCommand);
           story.send(AppMessage.FailedWorkspaceRefresh());
-          expect(story.model.salesRequestSeq).toBeGreaterThan(staleSeq);
-          // Error banner was preserved by FailedWorkspaceRefresh
-          expect(Option.isSome(story.model.statusBanner)).toBeTruthy();
-          // Late response carrying staleSeq is ignored
+          expect(story.model.salesLoading).toBeFalsy();
+          expect(story.model.salesLoadError).not.toBeNull();
+          expect(story.model.salesRequestSeq).toBeGreaterThan(inFlightSeq);
+          story.resolve(LoadSalesCommand, {
+            ok: true,
+            requestSeq: inFlightSeq,
+            sales: [page1Direct],
+            hasMore: false,
+            append: false,
+          });
+          expect(story.model.salesPageOverride).toBeNull();
+          expect(story.model.salesLoadError).not.toBeNull();
+
+          // Background filtered sales failure while a dialog is open preserves the dialog's save error
           story.send(
-            AppMessage.CompletedLoadSales({
-              ok: true,
-              requestSeq: staleSeq,
-              sales: [page1Direct],
-              hasMore: false,
-              append: false,
-              error: Option.none(),
+            AppMessage.OpenedFinishedStockAdjustModal({ designId: null })
+          );
+          story.send(
+            AppMessage.CompletedMutation({
+              ok: false,
+              message: "No se pudo guardar el ajuste.",
+              resetScope: "finishedStockAdjust",
             })
           );
-          expect(story.model.salesPageOverride).toBeNull();
+          story.send(AppMessage.RequestedRetrySales());
+          story.resolve(LoadSalesCommand, {
+            ok: false,
+            requestSeq: story.model.salesRequestSeq,
+            message: "Falló la recarga de ventas en segundo plano",
+          });
+          expect(
+            Option.match(story.model.statusBanner, {
+              onNone: () => "",
+              onSome: (b) => b.message,
+            })
+          ).toBe("No se pudo guardar el ajuste.");
+          expect(story.model.salesLoadError).toBe(
+            "Falló la recarga de ventas en segundo plano"
+          );
         }).pipe(
           Effect.provide(
             Layer.mergeAll(
