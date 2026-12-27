@@ -17,11 +17,12 @@ import { AppConfig } from "../../src/services/AppConfig.ts";
 import {
   Auth,
   GoogleOAuthClient,
+  LEGACY_SESSION_COOKIE_NAME,
   SESSION_COOKIE_NAME,
 } from "../../src/services/Auth.ts";
 import { Db } from "../../src/services/Db.ts";
 
-const PROD_ORIGIN = "https://argolla.hanifcarroll.com";
+const PROD_ORIGIN = "https://warehouse.hanifcarroll.com";
 
 const runMigrations = async (db: D1Database): Promise<void> => {
   const dir = path.resolve(process.cwd(), "migrations");
@@ -66,7 +67,7 @@ describe("Google OAuth allowlist, rolling 1-year sessions, fail-closed auth, and
       workers: [
         {
           config: {
-            name: "argolla-auth-test",
+            name: "warehouse-auth-test",
             compatibilityDate: "2026-08-25",
             manifest: {
               mainModule: "index.js",
@@ -79,7 +80,7 @@ describe("Google OAuth allowlist, rolling 1-year sessions, fail-closed auth, and
               },
             },
             env: {
-              DB: { type: "d1", id: "argolla-auth-db" },
+              DB: { type: "d1", id: "warehouse-auth-db" },
             },
           },
         },
@@ -210,7 +211,7 @@ describe("Google OAuth allowlist, rolling 1-year sessions, fail-closed auth, and
       const state = authRedirect.searchParams.get("state") ?? "";
       const txCookie = extractCookieValue(
         startRes.headers.getSetCookie(),
-        "argolla_oauth_tx"
+        "warehouse_oauth_tx"
       );
       expect(txCookie).toBeTruthy();
 
@@ -219,7 +220,7 @@ describe("Google OAuth allowlist, rolling 1-year sessions, fail-closed auth, and
           `${PROD_ORIGIN}/auth/google/callback?code=abc&state=${encodeURIComponent(state)}`,
           {
             headers: {
-              cookie: `argolla_oauth_tx=${encodeURIComponent(txCookie ?? "")}`,
+              cookie: `warehouse_oauth_tx=${encodeURIComponent(txCookie ?? "")}`,
             },
           }
         )
@@ -249,7 +250,7 @@ describe("Google OAuth allowlist, rolling 1-year sessions, fail-closed auth, and
       const txCookie =
         extractCookieValue(
           startRes.headers.getSetCookie(),
-          "argolla_oauth_tx"
+          "warehouse_oauth_tx"
         ) ?? "";
 
       const cbRes = await handler.handler(
@@ -257,7 +258,7 @@ describe("Google OAuth allowlist, rolling 1-year sessions, fail-closed auth, and
           `${PROD_ORIGIN}/auth/google/callback?code=valid-code&state=${encodeURIComponent(state)}`,
           {
             headers: {
-              cookie: `argolla_oauth_tx=${encodeURIComponent(txCookie)}`,
+              cookie: `warehouse_oauth_tx=${encodeURIComponent(txCookie)}`,
             },
           }
         )
@@ -342,6 +343,74 @@ describe("Google OAuth allowlist, rolling 1-year sessions, fail-closed auth, and
       expect(Duration.toMillis(Duration.days(365))).toBe(
         365 * 24 * 60 * 60 * 1000
       );
+
+      // Legacy argolla_session cookie upgrades to warehouse_session without logging out and clears both on logout
+      const startRes2 = await handler.handler(
+        new Request(`${PROD_ORIGIN}/auth/google`)
+      );
+      const state2 =
+        new URL(startRes2.headers.get("location") ?? "").searchParams.get(
+          "state"
+        ) ?? "";
+      const txCookie2 =
+        extractCookieValue(
+          startRes2.headers.getSetCookie(),
+          "warehouse_oauth_tx"
+        ) ?? "";
+      const cbRes2 = await handler.handler(
+        new Request(
+          `${PROD_ORIGIN}/auth/google/callback?code=valid-code&state=${encodeURIComponent(state2)}`,
+          {
+            headers: {
+              cookie: `warehouse_oauth_tx=${encodeURIComponent(txCookie2)}`,
+            },
+          }
+        )
+      );
+      const legacyToken = extractCookieValue(
+        cbRes2.headers.getSetCookie(),
+        SESSION_COOKIE_NAME
+      );
+      expect(legacyToken).toBeTruthy();
+
+      const legacyMeRes = await handler.handler(
+        new Request(`${PROD_ORIGIN}/api/me`, {
+          headers: {
+            cookie: `${LEGACY_SESSION_COOKIE_NAME}=${encodeURIComponent(legacyToken ?? "")}`,
+          },
+        })
+      );
+      expect(legacyMeRes.status).toBe(200);
+      expect(await legacyMeRes.json()).toMatchObject({
+        email: "maker@example.com",
+      });
+      expect(legacyMeRes.headers.get("set-cookie")).toContain(
+        `${SESSION_COOKIE_NAME}=`
+      );
+
+      const legacyLogoutRes = await handler.handler(
+        new Request(`${PROD_ORIGIN}/auth/logout`, {
+          method: "POST",
+          headers: {
+            origin: PROD_ORIGIN,
+            accept: "application/json",
+            cookie: `${LEGACY_SESSION_COOKIE_NAME}=${encodeURIComponent(legacyToken ?? "")}`,
+          },
+        })
+      );
+      expect(legacyLogoutRes.status).toBe(200);
+      const clearedCookies = legacyLogoutRes.headers.getSetCookie().join(" | ");
+      expect(clearedCookies).toContain(`${SESSION_COOKIE_NAME}=;`);
+      expect(clearedCookies).toContain(`${LEGACY_SESSION_COOKIE_NAME}=;`);
+
+      const afterLegacyLogout = await handler.handler(
+        new Request(`${PROD_ORIGIN}/api/me`, {
+          headers: {
+            cookie: `${LEGACY_SESSION_COOKIE_NAME}=${encodeURIComponent(legacyToken ?? "")}`,
+          },
+        })
+      );
+      expect(afterLegacyLogout.status).toBe(401);
     } finally {
       await handler.dispose();
     }

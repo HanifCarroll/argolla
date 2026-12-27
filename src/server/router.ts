@@ -12,9 +12,14 @@ import {
 import { HttpApiBuilder } from "effect/http-api";
 
 import { App } from "../App.ts";
+import type { SessionUser } from "../domain/types.ts";
 import { AppRoute } from "../routes.ts";
 import { AppConfig } from "../services/AppConfig.ts";
-import { Auth } from "../services/Auth.ts";
+import {
+  Auth,
+  RequestSessionUser,
+  SESSION_COOKIE_NAME,
+} from "../services/Auth.ts";
 import { ClaspCommandsLayer } from "../services/ClaspClient.ts";
 import { ClaspClientServerLayer } from "../services/ClaspServer.ts";
 import { Db } from "../services/Db.ts";
@@ -95,10 +100,10 @@ const SystemHandlers = HttpApiBuilder.group(AppApi, "system", (handlers) =>
       Effect.gen(function* () {
         const db = yield* Db;
         const auth = yield* Auth;
-        const [dbOk, authConfigured] = yield* Effect.all([
-          db.ping.pipe(Effect.orElseSucceed(() => false)),
-          auth.isConfigured,
-        ]);
+        const [dbOk, authConfigured] = yield* Effect.all(
+          [db.ping.pipe(Effect.orElseSucceed(() => false)), auth.isConfigured],
+          { concurrency: "unbounded" }
+        );
 
         return {
           ok: true,
@@ -110,6 +115,10 @@ const SystemHandlers = HttpApiBuilder.group(AppApi, "system", (handlers) =>
     )
     .handle("me", () =>
       Effect.gen(function* () {
+        const cachedUser = yield* RequestSessionUser;
+        if (Option.isSome(cachedUser)) {
+          return cachedUser.value;
+        }
         const request = yield* HttpServerRequest.HttpServerRequest;
         const webRequest = yield* HttpServerRequest.toWeb(request).pipe(
           Effect.orDie
@@ -121,59 +130,51 @@ const SystemHandlers = HttpApiBuilder.group(AppApi, "system", (handlers) =>
     )
     .handle("workspace", () =>
       Effect.gen(function* () {
-        const request = yield* HttpServerRequest.HttpServerRequest;
-        const webRequest = yield* HttpServerRequest.toWeb(request).pipe(
-          Effect.orDie
-        );
-        const auth = yield* Auth;
+        const cachedUser = yield* RequestSessionUser;
         const db = yield* Db;
-        const [
-          checked,
-          materials,
-          designs,
-          customDesignTypes,
-          suppliers,
-          forecast,
-          salesPage,
-          salesAggregates,
-          commissions,
-          expensesPage,
-        ] = yield* Effect.all([
-          auth.authenticateRequest(webRequest),
-          db.listMaterials(),
-          db.listDesigns,
-          db.listDesignTypes,
-          db.listSuppliers,
-          db.getForecastSnapshot,
-          db.listSales({ limit: 50 }),
-          db.getSalesAggregates,
-          db.listCommissions(),
-          db.listExpenses({ limit: 50 }),
-        ]);
+        let user: SessionUser | null;
+        let data;
+
+        if (Option.isSome(cachedUser)) {
+          user = cachedUser.value;
+          data = yield* db.getWorkspaceSnapshot;
+        } else {
+          const request = yield* HttpServerRequest.HttpServerRequest;
+          const webRequest = yield* HttpServerRequest.toWeb(request).pipe(
+            Effect.orDie
+          );
+          const auth = yield* Auth;
+          const [checked, snapshot] = yield* Effect.all(
+            [auth.authenticateRequest(webRequest), db.getWorkspaceSnapshot],
+            { concurrency: "unbounded" }
+          );
+          user = checked._tag === "Authenticated" ? checked.user : null;
+          data = snapshot;
+        }
 
         return {
-          user: checked._tag === "Authenticated" ? checked.user : null,
-          serverNowIso: salesAggregates.serverNowIso,
-          materials: [...materials],
-          designs: [...designs],
-          customDesignTypes: [...customDesignTypes],
-          suppliers: [...suppliers],
-          forecasts: [...forecast.forecasts],
-          lowStockMaterials: [...forecast.lowStockMaterials],
-          recentBuilds: [...forecast.recentBuilds],
-          sales: [...salesPage.sales],
-          salesHasMore: salesPage.hasMore,
-          salesMonthlyRollups: [...salesAggregates.monthlyRollups],
-          salesDesignTotals: [...salesAggregates.designTotals],
-          salesDailyProfitSeries: [...salesAggregates.dailyProfitSeries],
-          expensesMonthlyRollups: [...salesAggregates.expensesMonthlyRollups],
-          expensesDailySeries: [...salesAggregates.expensesDailySeries],
+          user,
+          serverNowIso: data.serverNowIso,
+          materials: [...data.materials],
+          designs: [...data.designs],
+          customDesignTypes: [...data.customDesignTypes],
+          suppliers: [...data.suppliers],
+          forecasts: [...data.forecasts],
+          lowStockMaterials: [...data.lowStockMaterials],
+          recentBuilds: [...data.recentBuilds],
+          sales: [...data.sales],
+          salesHasMore: data.salesHasMore,
+          salesMonthlyRollups: [...data.salesMonthlyRollups],
+          salesDesignTotals: [...data.salesDesignTotals],
+          salesDailyProfitSeries: [...data.salesDailyProfitSeries],
+          expensesMonthlyRollups: [...data.expensesMonthlyRollups],
+          expensesDailySeries: [...data.expensesDailySeries],
           materialPurchasesMonthlyRollups: [
-            ...salesAggregates.materialPurchasesMonthlyRollups,
+            ...data.materialPurchasesMonthlyRollups,
           ],
-          commissions: [...commissions],
-          expenses: [...expensesPage.expenses],
-          expensesHasMore: expensesPage.hasMore,
+          commissions: [...data.commissions],
+          expenses: [...data.expenses],
+          expensesHasMore: data.expensesHasMore,
         };
       })
     )
@@ -708,26 +709,26 @@ const InfraAndAuthRoutesLive = HttpRouter.use((router) =>
         const auth = yield* Auth;
         const result = yield* auth.logout(webRequest).pipe(
           Effect.orElseSucceed(() => ({
-            clearCookieHeader:
-              "clasp_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
+            clearCookieHeader: `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`,
+            clearCookieHeaders: [
+              `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`,
+            ],
           }))
         );
+        const clearCookies = result.clearCookieHeaders ?? [
+          result.clearCookieHeader,
+        ];
         const accept = webRequest.headers.get("accept") ?? "";
         if (accept.includes("application/json")) {
+          const headers = new Headers({ "cache-control": "no-store" });
+          for (const cookie of clearCookies) {
+            headers.append("set-cookie", cookie);
+          }
           return HttpServerResponse.fromWeb(
-            Response.json(
-              { ok: true },
-              {
-                status: 200,
-                headers: {
-                  "set-cookie": result.clearCookieHeader,
-                  "cache-control": "no-store",
-                },
-              }
-            )
+            Response.json({ ok: true }, { status: 200, headers })
           );
         }
-        return redirectWithCookies("/login", [result.clearCookieHeader]);
+        return redirectWithCookies("/login", clearCookies);
       })
     );
   })
@@ -747,6 +748,7 @@ const SecurityAndAuthMiddlewareLive = HttpRouter.middleware(
 
       const url = new URL(webRequest.url);
       let refreshCookieHeader: Option.Option<string> = Option.none();
+      let authenticatedUser: Option.Option<SessionUser> = Option.none();
 
       if (!isPublicAuthExemptPath(url.pathname)) {
         const auth = yield* Auth;
@@ -786,10 +788,13 @@ const SecurityAndAuthMiddlewareLive = HttpRouter.middleware(
           );
         }
 
+        authenticatedUser = Option.some(authResult.user);
         ({ refreshCookieHeader } = authResult);
       }
 
-      let response = yield* httpEffect;
+      let response = yield* httpEffect.pipe(
+        Effect.provideService(RequestSessionUser, authenticatedUser)
+      );
 
       if (
         response.body._tag === "Uint8Array" &&

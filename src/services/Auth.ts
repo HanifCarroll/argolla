@@ -13,8 +13,14 @@ import type { SessionUser } from "../domain/types.ts";
 import { AppConfig, type AppConfigShape } from "./AppConfig.ts";
 import { Db, type DbError } from "./Db.ts";
 
-export const SESSION_COOKIE_NAME = "argolla_session";
-const OAUTH_TX_COOKIE_NAME = "argolla_oauth_tx";
+export const SESSION_COOKIE_NAME = "warehouse_session";
+export const LEGACY_SESSION_COOKIE_NAME = "argolla_session";
+const OAUTH_TX_COOKIE_NAME = "warehouse_oauth_tx";
+
+export const RequestSessionUser = Context.Reference<Option.Option<SessionUser>>(
+  "warehouse/RequestSessionUser",
+  { defaultValue: () => Option.none() }
+);
 const SESSION_TTL_MS = 365 * 24 * 60 * 60 * 1000;
 const SESSION_TTL_SECONDS = 365 * 24 * 60 * 60;
 const SESSION_ROLL_THRESHOLD_MS = 24 * 60 * 60 * 1000;
@@ -174,9 +180,13 @@ export interface AuthService {
     },
     AuthMisconfiguredError | AuthDeniedError | AuthExchangeError | DbError
   >;
-  readonly logout: (
-    request: Request
-  ) => Effect.Effect<{ readonly clearCookieHeader: string }, DbError>;
+  readonly logout: (request: Request) => Effect.Effect<
+    {
+      readonly clearCookieHeader: string;
+      readonly clearCookieHeaders?: ReadonlyArray<string>;
+    },
+    DbError
+  >;
 }
 
 const isLocalhostHost = (hostname: string): boolean =>
@@ -276,13 +286,14 @@ const timingSafeEqual = (a: string, b: string): boolean => {
   return mismatches === 0;
 };
 
-const formatSessionCookie = (
+const formatNamedSessionCookie = (
+  cookieName: string,
   token: string,
   secure: boolean,
   maxAge = SESSION_TTL_SECONDS
 ): string => {
   const parts = [
-    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    `${cookieName}=${encodeURIComponent(token)}`,
     "Path=/",
     "HttpOnly",
     "SameSite=Lax",
@@ -291,6 +302,13 @@ const formatSessionCookie = (
   if (secure) parts.push("Secure");
   return parts.join("; ");
 };
+
+const formatSessionCookie = (
+  token: string,
+  secure: boolean,
+  maxAge = SESSION_TTL_SECONDS
+): string =>
+  formatNamedSessionCookie(SESSION_COOKIE_NAME, token, secure, maxAge);
 
 const formatTxCookie = (
   value: string,
@@ -364,7 +382,11 @@ const makeLiveAuthService = Effect.gen(function* () {
         }
 
         const cookies = parseCookies(request);
-        const rawToken = cookies.get(SESSION_COOKIE_NAME);
+        const primaryToken = cookies.get(SESSION_COOKIE_NAME);
+        const legacyToken = primaryToken
+          ? undefined
+          : cookies.get(LEGACY_SESSION_COOKIE_NAME);
+        const rawToken = primaryToken ?? legacyToken;
         if (!rawToken) {
           return { _tag: "Unauthenticated" as const };
         }
@@ -409,6 +431,13 @@ const makeLiveAuthService = Effect.gen(function* () {
             .touchSession(tokenHash, nowIso, newExpiresIso)
             .pipe(Effect.ignore);
           activeExpiresAt = newExpiresIso;
+          refreshCookieHeader = Option.some(
+            formatSessionCookie(
+              rawToken,
+              isHttpsRequest(request, cfg.siteOrigin)
+            )
+          );
+        } else if (legacyToken !== undefined) {
           refreshCookieHeader = Option.some(
             formatSessionCookie(
               rawToken,
@@ -615,19 +644,31 @@ const makeLiveAuthService = Effect.gen(function* () {
       Effect.gen(function* () {
         const cfg = yield* appConfig.current;
         const cookies = parseCookies(request);
-        const rawToken = cookies.get(SESSION_COOKIE_NAME);
-        if (rawToken) {
+        const tokens = [
+          ...new Set(
+            [
+              cookies.get(SESSION_COOKIE_NAME),
+              cookies.get(LEGACY_SESSION_COOKIE_NAME),
+            ].filter((token): token is string => Boolean(token))
+          ),
+        ];
+        for (const rawToken of tokens) {
           const tokenHash = yield* Effect.promise(
             async () => await sha256Hex(rawToken)
           );
           yield* db.deleteSession(tokenHash);
         }
+        const secure = isHttpsRequest(request, cfg.siteOrigin);
+        const clearPrimary = formatSessionCookie("", secure, 0);
+        const clearLegacy = formatNamedSessionCookie(
+          LEGACY_SESSION_COOKIE_NAME,
+          "",
+          secure,
+          0
+        );
         return {
-          clearCookieHeader: formatSessionCookie(
-            "",
-            isHttpsRequest(request, cfg.siteOrigin),
-            0
-          ),
+          clearCookieHeader: clearPrimary,
+          clearCookieHeaders: [clearPrimary, clearLegacy],
         };
       }),
   } satisfies AuthService;

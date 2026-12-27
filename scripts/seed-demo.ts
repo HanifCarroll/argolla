@@ -135,7 +135,7 @@ if (import.meta.main) {
             },
           },
           env: {
-            DB: { type: "d1", id: "argolla-demo" },
+            DB: { type: "d1", id: "warehouse-demo" },
           },
         },
       },

@@ -1,4 +1,4 @@
-# Product Requirements Document (PRD): Argolla
+# Product Requirements Document (PRD): Warehouse
 
 ## 1. Purpose & Problem Statement
 
@@ -9,7 +9,7 @@ Without a dedicated system:
 - Supplier prices shift over time, silently eroding margins unless unit costs update automatically when supplies are restocked.
 - Once pieces are built, it is easy to lose track of how many finished accessories are currently ready to sell and how much has already been sold across direct and wholesale channels.
 
-**Warehouse** (`argolla`) solves this with a mobile-first, private PWA designed for a non-technical shop owner on Android (with full desktop support), combining exact raw-supply inventory, Recipe costing, finished-goods stock, and direct/wholesale sales tracking.
+**Warehouse** solves this with a mobile-first, private PWA designed for a non-technical shop owner on Android (with full desktop support), combining exact raw-supply inventory, Recipe costing, finished-goods stock, and direct/wholesale sales tracking.
 
 ---
 
@@ -46,7 +46,7 @@ See [GLOSSARY.md](./GLOSSARY.md): **Material**, **Design**, **Recipe**, **Build*
 
 ### FR-3: Designs & Once-Per-Design Recipes
 - A Design represents a finished accessory (`name`, `category`, optional `sku`, optional `retailPrice`, `notes`).
-- The maker builds a sample once and records its **Recipe** (e.g., `42 pcs` Pearl + `38 cm` Box Chain + `1 pcs` Argolla + `2 pcs` Jump Ring).
+- The maker builds a sample once and records its **Recipe** (e.g., `42 pcs` Pearl + `38 cm` Box Chain + `1 pcs` Clasp + `2 pcs` Jump Ring).
 - Adding a Material to a Recipe uses an inline searchable combobox that opens on tap and filters live (accent-insensitive) across Material name, supplier name, supplier code, unit, and notes.
 - Recipes reject duplicate Materials and zero/negative quantities.
 - Live Recipe editor previews the exact **Material Cost per Unit** and **Gross Margin** before saving.
@@ -54,11 +54,11 @@ See [GLOSSARY.md](./GLOSSARY.md): **Material**, **Design**, **Recipe**, **Build*
 - Designs can be duplicated inline (`Duplicar`), pre-filling metadata and editable Recipe lines while leaving photos blank so each variant gets its own photo.
 
 ### FR-4: Live Build-Capacity Forecasting & Batch Planner
-- **Per-Design Forecast:** For every Design with a non-empty Recipe, Argolla computes in real time:
+- **Per-Design Forecast:** For every Design with a non-empty Recipe, Warehouse computes in real time:
   - `canBuild`: `min(floor(material.stockQty / line.quantityPerUnit))` across all Recipe lines.
   - **Bottleneck Material(s):** Which Material(s) limit `canBuild` right now (highlighting `0` buildable Designs or low-runway items).
   - **Unit Cost & Margin:** Sum of `line.quantityPerUnit * material.currentUnitCost` compared to `retailPrice`.
-- **Multi-Design Batch Planner:** The user can enter desired quantities across multiple Designs (e.g., `5 × Perla Necklace` + `8 × Sol Bracelet`) when preparing for a market or restock trip. Argolla aggregates shared Material demand across all selected Designs and outputs a **Supplier Shopping List** grouped by `supplierName` with `supplierCode`, `deficit`, and `estimatedRestockCost`.
+- **Multi-Design Batch Planner:** The user can enter desired quantities across multiple Designs (e.g., `5 × Perla Necklace` + `8 × Sol Bracelet`) when preparing for a market or restock trip. Warehouse aggregates shared Material demand across all selected Designs and outputs a **Supplier Shopping List** grouped by `supplierName` with `supplierCode`, `deficit`, and `estimatedRestockCost`.
 
 ### FR-5: One-Tap Build Deduction & Safe Undo
 - Tapping **Log Build** (default `1` unit, or custom batch quantity `N`) atomically:
@@ -85,7 +85,7 @@ See [GLOSSARY.md](./GLOSSARY.md): **Material**, **Design**, **Recipe**, **Build*
   - Single `"Continue with Google"` button on `/login`.
   - OAuth 2.0 Authorization Code flow with PKCE (`S256`) and `HttpOnly` `state` validation.
   - Server checks `email_verified === true` AND `email.toLowerCase()` is in `ALLOWED_EMAILS`. Non-allowlisted Google accounts receive `403 Access Denied` with no session created.
-  - **1-Year Rolling Session:** D1 `sessions` table stores SHA-256 hash of a 32-byte CSPRNG token (`argolla_session` cookie: `HttpOnly; SameSite=Lax; Path=/; Max-Age=31536000`, `Secure` on HTTPS). Sessions older than 24h since `last_seen_at` automatically extend `expires_at` by another 365 days so regular use never forces re-login.
+  - **1-Year Rolling Session:** D1 `sessions` table stores SHA-256 hash of a 32-byte CSPRNG token (`warehouse_session` cookie: `HttpOnly; SameSite=Lax; Path=/; Max-Age=31536000`, `Secure` on HTTPS). Sessions older than 24h since `last_seen_at` automatically extend `expires_at` by another 365 days so regular use never forces re-login.
   - **Fail Closed:** If `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET`, or `ALLOWED_EMAILS` is missing, the server refuses access (`403`) unless `DEV_ALLOW_INSECURE=true` on explicit `localhost` / `127.0.0.1`.
   - **Private SEO posture:** `/robots.txt` returns `Disallow: /`, `/sitemap.xml` returns `404`, and `workers.dev` / preview URLs are disabled in production.
 ---

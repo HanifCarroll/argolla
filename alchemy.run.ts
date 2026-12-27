@@ -30,6 +30,7 @@ export default Alchemy.Stack(
 
     const web = yield* Cloudflare.Website.EffectUI("Web", {
       name: stageName(stage, APP_RECIPE.slug),
+      placement: { mode: "smart" },
       ...(isProduction
         ? {
             domain: {

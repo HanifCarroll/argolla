@@ -1,5 +1,6 @@
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Option } from "effect";
 
+import { RequestSessionUser } from "./Auth.ts";
 import {
   ClaspActionError,
   ClaspClient,
@@ -18,51 +19,34 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
 
       return {
         loadWorkspace: Effect.gen(function* () {
-          const [
-            materials,
-            designs,
-            customDesignTypes,
-            suppliers,
-            forecast,
-            salesPage,
-            salesAggregates,
-            commissions,
-            expensesPage,
-          ] = yield* Effect.all([
-            db.listMaterials(),
-            db.listDesigns,
-            db.listDesignTypes,
-            db.listSuppliers,
-            db.getForecastSnapshot,
-            db.listSales({ limit: 50 }),
-            db.getSalesAggregates,
-            db.listCommissions(),
-            db.listExpenses({ limit: 50 }),
-          ]).pipe(Effect.mapError(toActionError));
+          const userOpt = yield* RequestSessionUser;
+          const data = yield* db.getWorkspaceSnapshot.pipe(
+            Effect.mapError(toActionError)
+          );
 
           const snapshot: WorkspaceSnapshot = {
-            user: null,
-            serverNowIso: salesAggregates.serverNowIso,
-            materials: [...materials],
-            designs: [...designs],
-            customDesignTypes: [...customDesignTypes],
-            suppliers: [...suppliers],
-            forecasts: [...forecast.forecasts],
-            lowStockMaterials: [...forecast.lowStockMaterials],
-            recentBuilds: [...forecast.recentBuilds],
-            sales: [...salesPage.sales],
-            salesHasMore: salesPage.hasMore,
-            salesMonthlyRollups: [...salesAggregates.monthlyRollups],
-            salesDesignTotals: [...salesAggregates.designTotals],
-            salesDailyProfitSeries: [...salesAggregates.dailyProfitSeries],
-            expensesMonthlyRollups: [...salesAggregates.expensesMonthlyRollups],
-            expensesDailySeries: [...salesAggregates.expensesDailySeries],
+            user: Option.getOrNull(userOpt),
+            serverNowIso: data.serverNowIso,
+            materials: [...data.materials],
+            designs: [...data.designs],
+            customDesignTypes: [...data.customDesignTypes],
+            suppliers: [...data.suppliers],
+            forecasts: [...data.forecasts],
+            lowStockMaterials: [...data.lowStockMaterials],
+            recentBuilds: [...data.recentBuilds],
+            sales: [...data.sales],
+            salesHasMore: data.salesHasMore,
+            salesMonthlyRollups: [...data.salesMonthlyRollups],
+            salesDesignTotals: [...data.salesDesignTotals],
+            salesDailyProfitSeries: [...data.salesDailyProfitSeries],
+            expensesMonthlyRollups: [...data.expensesMonthlyRollups],
+            expensesDailySeries: [...data.expensesDailySeries],
             materialPurchasesMonthlyRollups: [
-              ...salesAggregates.materialPurchasesMonthlyRollups,
+              ...data.materialPurchasesMonthlyRollups,
             ],
-            commissions: [...commissions],
-            expenses: [...expensesPage.expenses],
-            expensesHasMore: expensesPage.hasMore,
+            commissions: [...data.commissions],
+            expenses: [...data.expenses],
+            expensesHasMore: data.expensesHasMore,
           };
           return snapshot;
         }),

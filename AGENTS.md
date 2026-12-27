@@ -1,4 +1,4 @@
-# Argolla (Warehouse)
+# Warehouse
 
 Open-source handmade accessories inventory, costing, forecasting, finished-goods stock, and sales PWA (`Effect 4.2.1` + `@effect/ui` + `@effect/ui-kit` + Cloudflare Workers + D1 + Alchemy + Tear).
 
