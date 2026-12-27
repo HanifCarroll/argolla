@@ -646,6 +646,7 @@ describe("Warehouse UI and PWA runtime", () => {
             ok: true,
             snapshot: {
               user: null,
+              serverNowIso: "2026-12-26T15:00:00.000Z",
               materials: [pearl],
               designs: [],
               customDesignTypes: [],
@@ -654,6 +655,10 @@ describe("Warehouse UI and PWA runtime", () => {
               lowStockMaterials: [],
               recentBuilds: [],
               sales: [],
+
+              salesMonthlyRollups: [],
+
+              salesDesignTotals: [],
             },
             error: Option.none(),
           })
@@ -916,6 +921,7 @@ describe("Warehouse UI and PWA runtime", () => {
             ok: true,
             snapshot: {
               user: null,
+              serverNowIso: "2026-12-26T15:00:00.000Z",
               materials: [pearl, strandMaterial],
               designs: [designWithPhoto],
               customDesignTypes: [],
@@ -924,6 +930,10 @@ describe("Warehouse UI and PWA runtime", () => {
               lowStockMaterials: [],
               recentBuilds: [],
               sales: [],
+
+              salesMonthlyRollups: [],
+
+              salesDesignTotals: [],
             },
             error: Option.none(),
           })
@@ -1500,6 +1510,7 @@ describe("Warehouse UI and PWA runtime", () => {
               ok: true,
               snapshot: {
                 user: null,
+                serverNowIso: "2026-12-26T15:00:00.000Z",
                 materials: [],
                 designs: [
                   {
@@ -1528,6 +1539,10 @@ describe("Warehouse UI and PWA runtime", () => {
                 lowStockMaterials: [],
                 recentBuilds: [],
                 sales: [],
+
+                salesMonthlyRollups: [],
+
+                salesDesignTotals: [],
               },
               error: Option.none(),
             })
@@ -1550,6 +1565,50 @@ describe("Warehouse UI and PWA runtime", () => {
 
           story.send(AppMessage.ClosedSellModal());
           expect(story.model.sellForm.open).toBeFalsy();
+
+          // Fractional and over-stock quantities are rejected without submitting
+          story.send(AppMessage.OpenedSellModal({ designId: "des-stock-1" }));
+          story.send(
+            AppMessage.UpdatedSellField({ field: "quantity", value: "1.5" })
+          );
+          story.send(AppMessage.SubmittedSale());
+          expect(story.model.busy).toBeFalsy();
+          expect(Option.isSome(story.model.statusBanner)).toBeTruthy();
+
+          story.send(
+            AppMessage.UpdatedSellField({ field: "quantity", value: "9" })
+          );
+          story.send(AppMessage.SubmittedSale());
+          expect(story.model.busy).toBeFalsy();
+          expect(
+            Option.match(story.model.statusBanner, {
+              onNone: () => "",
+              onSome: (b) => b.message,
+            })
+          ).toBe("Solo tenés 4 en stock.");
+
+          // Unsaved model edits are preserved when a sale mutation succeeds
+          story.send(
+            AppMessage.OpenedDesignEditor({ designId: "des-stock-1" })
+          );
+          story.send(
+            AppMessage.UpdatedEditDesignField({
+              field: "name",
+              value: "Collar Editado Sin Guardar",
+            })
+          );
+          story.send(
+            AppMessage.CompletedMutation({
+              ok: true,
+              message: "Venta registrada",
+              reload: false,
+              resetScope: "sell",
+            })
+          );
+          expect(story.model.sellForm.open).toBeFalsy();
+          expect(story.model.designEditForm.name).toBe(
+            "Collar Editado Sin Guardar"
+          );
 
           story.send(AppMessage.SelectedStockTabMode({ mode: "sold" }));
           expect(story.model.stockTabMode).toBe("sold");

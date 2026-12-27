@@ -7,10 +7,16 @@ import {
   computeDesignForecast,
 } from "../../src/domain/forecast.ts";
 import {
+  computeFilteredSoldUnitsFromRollups,
   computeSalesOverview,
+  computeSalesOverviewFromRollups,
   computeSoldTotalsByDesign,
   filterSales,
+  formatArgentinePercent,
+  formatSaleDateGroupLabel,
   listAvailableSaleMonths,
+  toArgentinaDayKey,
+  toArgentinaMonthKey,
 } from "../../src/domain/sales.ts";
 import {
   computeLineCostMicros,
@@ -251,6 +257,54 @@ describe("domain forecasting, costing, and sales summaries", () => {
     expect(
       filterSales(sales, { monthKey: "2026-12", includeVoided: false })
     ).toHaveLength(1);
+  });
+
+  it("groups Argentina evening sales on the Buenos Aires calendar day and month", () => {
+    // 2026-12-26 21:30 ART is 2026-12-27T00:30:00.000Z
+    const eveningDec26 = "2026-12-27T00:30:00.000Z";
+    const sameNightNow = "2026-12-27T01:00:00.000Z";
+    const nextDayNow = "2026-12-27T15:00:00.000Z";
+    const twoDaysLaterNow = "2026-12-28T15:00:00.000Z";
+
+    expect(toArgentinaDayKey(eveningDec26)).toBe("2026-12-26");
+    expect(toArgentinaMonthKey(eveningDec26)).toBe("2026-12");
+    expect(formatSaleDateGroupLabel(eveningDec26, sameNightNow)).toBe("Hoy");
+    expect(formatSaleDateGroupLabel(eveningDec26, nextDayNow)).toBe("Ayer");
+    expect(formatSaleDateGroupLabel(eveningDec26, twoDaysLaterNow)).toBe(
+      "26 dic"
+    );
+
+    // 2026-12-31 22:30 ART is 2027-01-01T01:30:00.000Z -> must stay in 2026-12
+    const newYearsEveLate = "2027-01-01T01:30:00.000Z";
+    expect(toArgentinaDayKey(newYearsEveLate)).toBe("2026-12-31");
+    expect(toArgentinaMonthKey(newYearsEveLate)).toBe("2026-12");
+
+    // Rollup summaries and Argentine percentage formatting
+    const rollups = [
+      {
+        monthKey: "2026-12",
+        channel: "direct" as const,
+        saleCount: 150,
+        unitsSold: 180,
+        revenueMicros: toCostMicros(3_600_000),
+        costMicros: toCostMicros(1_280_000),
+      },
+      {
+        monthKey: "2026-12",
+        channel: "wholesale" as const,
+        saleCount: 80,
+        unitsSold: 100,
+        revenueMicros: toCostMicros(1_500_000),
+        costMicros: toCostMicros(600_000),
+      },
+    ];
+    const overview = computeSalesOverviewFromRollups([], rollups, "2026-12");
+    expect(overview.soldUnits).toBe(280);
+    expect(overview.soldCount).toBe(230);
+    expect(
+      computeFilteredSoldUnitsFromRollups(rollups, "wholesale", "2026-12")
+    ).toBe(100);
+    expect(formatArgentinePercent(63.1)).toBe("63,1%");
   });
 
   it("formats sub-cent money and fractional quantities", () => {

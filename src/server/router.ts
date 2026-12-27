@@ -135,6 +135,7 @@ const SystemHandlers = HttpApiBuilder.group(AppApi, "system", (handlers) =>
           suppliers,
           forecast,
           sales,
+          salesAggregates,
         ] = yield* Effect.all([
           auth.authenticateRequest(webRequest),
           db.listMaterials(),
@@ -143,10 +144,12 @@ const SystemHandlers = HttpApiBuilder.group(AppApi, "system", (handlers) =>
           db.listSuppliers,
           db.getForecastSnapshot,
           db.listSales(200),
+          db.getSalesAggregates,
         ]);
 
         return {
           user: checked._tag === "Authenticated" ? checked.user : null,
+          serverNowIso: salesAggregates.serverNowIso,
           materials: [...materials],
           designs: [...designs],
           customDesignTypes: [...customDesignTypes],
@@ -155,6 +158,8 @@ const SystemHandlers = HttpApiBuilder.group(AppApi, "system", (handlers) =>
           lowStockMaterials: [...forecast.lowStockMaterials],
           recentBuilds: [...forecast.recentBuilds],
           sales: [...sales],
+          salesMonthlyRollups: [...salesAggregates.monthlyRollups],
+          salesDesignTotals: [...salesAggregates.designTotals],
         };
       })
     )

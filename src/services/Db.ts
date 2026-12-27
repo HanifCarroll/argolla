@@ -41,6 +41,7 @@ import {
   type DesignCategory,
   type DesignForecast,
   type DesignPhoto,
+  type DesignSalesTotal,
   type DesignWithRecipe,
   type FinishedStockAdjustment,
   type Material,
@@ -50,6 +51,7 @@ import {
   type RecipeLine,
   type SaleChannel,
   type SaleRecord,
+  type SalesMonthlyRollup,
   type StockMovement,
 } from "../domain/types.ts";
 
@@ -122,6 +124,7 @@ export class SaleAlreadyVoidedError extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("SaleAlreadyVoidedError", {
   id: Schema.String,
+  message: Schema.String,
 }) {}
 
 export type DbError = DbQueryError | DbUnavailableError;
@@ -259,6 +262,12 @@ export interface AdjustFinishedStockInput {
 export interface AdjustFinishedStockResult {
   readonly design: DesignWithRecipe;
   readonly adjustment: FinishedStockAdjustment;
+}
+
+export interface SalesAggregatesResult {
+  readonly monthlyRollups: ReadonlyArray<SalesMonthlyRollup>;
+  readonly designTotals: ReadonlyArray<DesignSalesTotal>;
+  readonly serverNowIso: string;
 }
 
 export interface MaterialFilter {
@@ -403,12 +412,16 @@ export interface DbService {
     buildId: string
   ) => Effect.Effect<
     BuildRecord,
-    DbError | NotFoundError | BuildAlreadyVoidedError
+    | DbError
+    | NotFoundError
+    | BuildAlreadyVoidedError
+    | InsufficientFinishedStockError
   >;
 
   readonly listSales: (
     limit?: number
   ) => Effect.Effect<ReadonlyArray<SaleRecord>, DbError>;
+  readonly getSalesAggregates: Effect.Effect<SalesAggregatesResult, DbError>;
   readonly recordSale: (
     input: RecordSaleInput
   ) => Effect.Effect<
@@ -545,6 +558,7 @@ interface BuildRow {
   readonly design_id: string;
   readonly design_name: string;
   readonly quantity_built: number;
+  readonly finished_stock_added: number;
   readonly total_cost_micros: number;
   readonly status: string;
   readonly notes: string;
@@ -587,6 +601,22 @@ interface FinishedStockAdjustmentRow {
   readonly reference_id: string | null;
   readonly notes: string;
   readonly created_at: string;
+}
+
+interface SalesMonthlyRollupRow {
+  readonly month_key: string;
+  readonly channel: string;
+  readonly sale_count: number;
+  readonly units_sold: number;
+  readonly revenue_micros: number;
+  readonly cost_micros: number;
+}
+
+interface DesignSalesTotalRow {
+  readonly design_id: string;
+  readonly sold_qty: number;
+  readonly sold_revenue_micros: number;
+  readonly sold_cost_micros: number;
 }
 
 const decodeMaterialCategory = Schema.decodeUnknownSync(MaterialCategorySchema);
@@ -1022,6 +1052,37 @@ const makeD1Service = (
     })
   );
 
+  const loadMaterialsByIds = (ids: ReadonlyArray<string>) => {
+    const uniqueIds = [...new Set(ids.filter((id) => id.length > 0))];
+    if (uniqueIds.length === 0) {
+      return Effect.succeed<ReadonlyArray<Material>>([]);
+    }
+    const chunks: Array<ReadonlyArray<string>> = [];
+    for (let i = 0; i < uniqueIds.length; i += 80) {
+      chunks.push(uniqueIds.slice(i, i + 80));
+    }
+    return withD1Client(getDb, (sql) =>
+      Effect.gen(function* () {
+        const collected: Array<Material> = [];
+        for (const chunk of chunks) {
+          const rows = yield* sql<MaterialRow>`
+            SELECT m.id, m.name, m.category, m.supplier_name, m.supplier_code, m.unit,
+                   m.stock_qty_millis, m.low_stock_threshold_millis, m.current_unit_cost_micros,
+                   m.currency, m.notes, m.created_at, m.updated_at, m.archived_at,
+                   mp.id AS photo_id
+            FROM materials m
+            LEFT JOIN material_photos mp ON mp.material_id = m.id
+            WHERE ${sql.in("m.id", chunk)}
+          `;
+          for (const row of rows) {
+            collected.push(mapMaterialRow(row));
+          }
+        }
+        return collected;
+      })
+    );
+  };
+
   const loadActiveDesigns = withD1Client(getDb, (sql) =>
     Effect.gen(function* () {
       const rows = yield* sql<DesignRow>`
@@ -1173,7 +1234,7 @@ const makeD1Service = (
 
   const getDesignWithRecipeEffect = (id: string) =>
     Effect.gen(function* () {
-      const [designOpt, recipeRows, photos, materials] = yield* Effect.all([
+      const [designOpt, recipeRows, photos] = yield* Effect.all([
         withD1Client(getDb, (sql) =>
           Effect.gen(function* () {
             const rows = yield* sql<DesignRow>`
@@ -1197,8 +1258,10 @@ const makeD1Service = (
           })
         ),
         loadDesignPhotosForDesign(id),
-        loadActiveMaterials,
       ]);
+      const materials = yield* loadMaterialsByIds(
+        recipeRows.map((line) => line.materialId)
+      );
       if (Option.isNone(designOpt)) {
         return yield* new NotFoundError({ entity: "Design", id });
       }
@@ -1257,8 +1320,12 @@ const makeD1Service = (
       }
 
       if (normalized.length > 0) {
-        const materials = yield* loadActiveMaterials;
-        const activeIds = new Set(materials.map((m) => m.id));
+        const materials = yield* loadMaterialsByIds(
+          normalized.map((line) => line.materialId)
+        );
+        const activeIds = new Set(
+          materials.filter((m) => m.archivedAt === null).map((m) => m.id)
+        );
         for (const item of normalized) {
           if (!activeIds.has(item.materialId)) {
             return yield* new NotFoundError({
@@ -1277,7 +1344,7 @@ const makeD1Service = (
       Effect.gen(function* () {
         const safeLimit = Math.max(1, Math.min(limit, 100));
         const buildRows = yield* sql<BuildRow>`
-          SELECT id, design_id, design_name, quantity_built, total_cost_micros,
+          SELECT id, design_id, design_name, quantity_built, finished_stock_added, total_cost_micros,
                  status, notes, built_at, voided_at
           FROM builds
           ORDER BY built_at DESC, id DESC
@@ -1308,6 +1375,7 @@ const makeD1Service = (
           designId: row.design_id,
           designName: row.design_name,
           quantityBuilt: row.quantity_built,
+          finishedStockAdded: row.finished_stock_added,
           totalCostMicros: row.total_cost_micros,
           status: decodeBuildStatus(row.status),
           notes: row.notes,
@@ -1322,7 +1390,7 @@ const makeD1Service = (
     withD1Client(getDb, (sql) =>
       Effect.gen(function* () {
         const rows = yield* sql<BuildRow>`
-          SELECT id, design_id, design_name, quantity_built, total_cost_micros,
+          SELECT id, design_id, design_name, quantity_built, finished_stock_added, total_cost_micros,
                  status, notes, built_at, voided_at
           FROM builds
           WHERE id = ${buildId}
@@ -1341,6 +1409,7 @@ const makeD1Service = (
           designId: row.design_id,
           designName: row.design_name,
           quantityBuilt: row.quantity_built,
+          finishedStockAdded: row.finished_stock_added,
           totalCostMicros: row.total_cost_micros,
           status: decodeBuildStatus(row.status),
           notes: row.notes,
@@ -2463,16 +2532,26 @@ const makeD1Service = (
           MAX_NOTES_LEN
         );
         const designWrap = yield* getDesignWithRecipeEffect(input.designId);
+        if (designWrap.design.archivedAt !== null) {
+          return yield* new NotFoundError({
+            entity: "Design",
+            id: input.designId,
+          });
+        }
         if (designWrap.recipe.length === 0) {
           return yield* new ValidationError({
             message: `El modelo «${designWrap.design.name}» todavía no tiene materiales`,
           });
         }
 
-        const materials = yield* loadActiveMaterials;
+        const materials = yield* loadMaterialsByIds(
+          designWrap.recipe.map((line) => line.materialId)
+        );
         const materialsById = new Map<string, Material>();
         for (const m of materials) {
-          materialsById.set(m.id, m);
+          if (m.archivedAt === null) {
+            materialsById.set(m.id, m);
+          }
         }
 
         const shortages: Array<ShortageDetail> = [];
@@ -2533,10 +2612,12 @@ const makeD1Service = (
           const stmts = [
             sql`
               INSERT INTO builds (
-                id, design_id, design_name, quantity_built, total_cost_micros,
+                id, design_id, design_name, quantity_built, finished_stock_added, total_cost_micros,
                 status, notes, built_at, voided_at
               ) VALUES (
-                ${buildId}, ${designWrap.design.id}, ${designWrap.design.name}, ${quantityBuilt},
+                ${buildId},
+                (SELECT id FROM designs WHERE id = ${designWrap.design.id} AND archived_at IS NULL),
+                ${designWrap.design.name}, ${quantityBuilt}, ${quantityBuilt},
                 ${totalCostMicros}, ${"active"}, ${notes}, ${builtAt}, ${null}
               )
             `,
@@ -2577,37 +2658,55 @@ const makeD1Service = (
           }
           return sql.batch(stmts);
         }).pipe(
-          Effect.catchTag("DbQueryError", (err) => {
-            if (!(
-              err.message.includes("ConstraintError") ||
-              err.message.includes("CHECK constraint")
-            )) {
-              return Effect.fail(err);
-            }
-            return Effect.gen(function* () {
-              const freshMaterials = yield* loadActiveMaterials;
-              const freshMap = new Map(freshMaterials.map((m) => [m.id, m]));
-              const raceShortages: Array<ShortageDetail> = [];
-              for (const item of planLines) {
-                const fresh = freshMap.get(item.material.id);
-                const avail = fresh ? fresh.stockQtyMillis : 0;
-                if (avail < item.deductMillis) {
-                  raceShortages.push({
-                    materialId: item.material.id,
-                    materialName: item.material.name,
-                    unit: item.material.unit,
-                    requiredMillis: item.deductMillis,
-                    availableMillis: avail,
-                    deficitMillis: item.deductMillis - avail,
-                  });
-                }
+          Effect.catchTag(
+            "DbQueryError",
+            (
+              err
+            ): Effect.Effect<
+              never,
+              InsufficientStockError | NotFoundError | DbError
+            > => {
+              if (err.message.includes("NOT NULL constraint")) {
+                return Effect.fail(
+                  new NotFoundError({
+                    entity: "Design",
+                    id: designWrap.design.id,
+                  })
+                );
               }
-              return yield* new InsufficientStockError({
-                message: `No alcanzó el stock para armar ${designWrap.design.name}`,
-                shortages: raceShortages,
+              if (!(
+                err.message.includes("ConstraintError") ||
+                err.message.includes("CHECK constraint")
+              )) {
+                return Effect.fail(err);
+              }
+              return Effect.gen(function* () {
+                const freshMaterials = yield* loadMaterialsByIds(
+                  planLines.map((item) => item.material.id)
+                );
+                const freshMap = new Map(freshMaterials.map((m) => [m.id, m]));
+                const raceShortages: Array<ShortageDetail> = [];
+                for (const item of planLines) {
+                  const fresh = freshMap.get(item.material.id);
+                  const avail = fresh ? fresh.stockQtyMillis : 0;
+                  if (avail < item.deductMillis) {
+                    raceShortages.push({
+                      materialId: item.material.id,
+                      materialName: item.material.name,
+                      unit: item.material.unit,
+                      requiredMillis: item.deductMillis,
+                      availableMillis: avail,
+                      deficitMillis: item.deductMillis - avail,
+                    });
+                  }
+                }
+                return yield* new InsufficientStockError({
+                  message: `No alcanzó el stock para armar ${designWrap.design.name}`,
+                  shortages: raceShortages,
+                });
               });
-            });
-          })
+            }
+          )
         );
 
         const createdOpt = yield* getBuildByIdEffect(buildId);
@@ -2630,6 +2729,23 @@ const makeD1Service = (
           return yield* new BuildAlreadyVoidedError({ id: buildId });
         }
 
+        if (build.finishedStockAdded > 0) {
+          const designWrap = yield* getDesignWithRecipeEffect(
+            build.designId
+          ).pipe(Effect.orElseSucceed(() => null));
+          const availableQty = designWrap
+            ? designWrap.design.finishedStockQty
+            : 0;
+          if (availableQty < build.finishedStockAdded) {
+            return yield* new InsufficientFinishedStockError({
+              message: `No se puede anular este armado de «${build.designName}» porque parte de esas piezas ya se vendieron o salieron del stock (tenés ${availableQty} en stock).`,
+              designId: build.designId,
+              availableQty,
+              requestedQty: build.finishedStockAdded,
+            });
+          }
+        }
+
         const voidedAt = yield* nowIso;
         const movPairs: Array<{
           readonly snap: BuildMaterialSnapshot;
@@ -2647,13 +2763,17 @@ const makeD1Service = (
               SET status = ${"voided"}, voided_at = ${voidedAt}
               WHERE id = ${buildId} AND status = ${"active"}
             `,
-            sql`
-              UPDATE designs
-              SET finished_stock_qty = MAX(0, finished_stock_qty - ${build.quantityBuilt}),
-                  updated_at = ${voidedAt}
-              WHERE id = ${build.designId}
-            `,
           ];
+          if (build.finishedStockAdded > 0) {
+            stmts.push(
+              sql`
+                UPDATE designs
+                SET finished_stock_qty = finished_stock_qty - ${build.finishedStockAdded},
+                    updated_at = ${voidedAt}
+                WHERE id = ${build.designId}
+              `
+            );
+          }
           for (const { snap, movId } of movPairs) {
             stmts.push(
               sql`
@@ -2680,11 +2800,41 @@ const makeD1Service = (
             "DbQueryError",
             (
               err
-            ): Effect.Effect<never, BuildAlreadyVoidedError | DbQueryError> =>
-              err.message.includes("UniqueViolation") ||
-              err.message.includes("UNIQUE constraint")
-                ? Effect.fail(new BuildAlreadyVoidedError({ id: buildId }))
-                : Effect.fail(err)
+            ): Effect.Effect<
+              never,
+              | BuildAlreadyVoidedError
+              | InsufficientFinishedStockError
+              | DbQueryError
+            > => {
+              if (
+                err.message.includes("UniqueViolation") ||
+                err.message.includes("UNIQUE constraint")
+              ) {
+                return Effect.fail(
+                  new BuildAlreadyVoidedError({ id: buildId })
+                );
+              }
+              if (
+                err.message.includes("ConstraintError") ||
+                err.message.includes("CHECK constraint")
+              ) {
+                return Effect.gen(function* () {
+                  const fresh = yield* getDesignWithRecipeEffect(
+                    build.designId
+                  ).pipe(Effect.orElseSucceed(() => null));
+                  const availableQty = fresh
+                    ? fresh.design.finishedStockQty
+                    : 0;
+                  return yield* new InsufficientFinishedStockError({
+                    message: `No se puede anular este armado de «${build.designName}» porque parte de esas piezas ya se vendieron o salieron del stock (tenés ${availableQty} en stock).`,
+                    designId: build.designId,
+                    availableQty,
+                    requestedQty: build.finishedStockAdded,
+                  });
+                });
+              }
+              return Effect.fail(err);
+            }
           )
         );
 
@@ -2712,16 +2862,79 @@ const makeD1Service = (
       );
     },
 
+    getSalesAggregates: Effect.gen(function* () {
+      const serverNowIso = yield* nowIso;
+      return yield* withD1Client(getDb, (sql) =>
+        Effect.gen(function* () {
+          const [monthlyRows, designRows] = yield* Effect.all([
+            sql<SalesMonthlyRollupRow>`
+              SELECT substr(datetime(sold_at, '-3 hours'), 1, 7) AS month_key,
+                     channel,
+                     COUNT(*) AS sale_count,
+                     COALESCE(SUM(quantity_sold), 0) AS units_sold,
+                     COALESCE(SUM(total_revenue_micros), 0) AS revenue_micros,
+                     COALESCE(SUM(total_cost_micros), 0) AS cost_micros
+              FROM design_sales
+              WHERE status = ${"active"}
+              GROUP BY month_key, channel
+              ORDER BY month_key DESC, channel ASC
+              LIMIT 500
+            `,
+            sql<DesignSalesTotalRow>`
+              SELECT design_id,
+                     COALESCE(SUM(quantity_sold), 0) AS sold_qty,
+                     COALESCE(SUM(total_revenue_micros), 0) AS sold_revenue_micros,
+                     COALESCE(SUM(total_cost_micros), 0) AS sold_cost_micros
+              FROM design_sales
+              WHERE status = ${"active"}
+              GROUP BY design_id
+              LIMIT 1000
+            `,
+          ]);
+
+          const monthlyRollups: Array<SalesMonthlyRollup> = monthlyRows.map(
+            (row) => ({
+              monthKey: row.month_key,
+              channel: decodeSaleChannel(row.channel),
+              saleCount: row.sale_count,
+              unitsSold: row.units_sold,
+              revenueMicros: row.revenue_micros,
+              costMicros: row.cost_micros,
+            })
+          );
+
+          const designTotals: Array<DesignSalesTotal> = designRows.map(
+            (row) => ({
+              designId: row.design_id,
+              soldQty: row.sold_qty,
+              soldRevenueMicros: row.sold_revenue_micros,
+              soldCostMicros: row.sold_cost_micros,
+            })
+          );
+
+          return { monthlyRollups, designTotals, serverNowIso };
+        })
+      );
+    }),
+
     recordSale: (input) =>
       Effect.gen(function* () {
-        const quantitySold = yield* requirePositiveInt(
-          input.quantitySold,
-          "Cantidad vendida"
-        );
-        const unitPriceMicros = yield* requireNonNegativeInt(
-          input.unitPriceMicros,
-          "Precio unitario"
-        );
+        if (!Number.isInteger(input.quantitySold) || input.quantitySold <= 0) {
+          return yield* new ValidationError({
+            message:
+              "La cantidad vendida debe ser un número entero mayor a cero",
+          });
+        }
+        const { quantitySold } = input;
+        if (
+          !Number.isInteger(input.unitPriceMicros) ||
+          input.unitPriceMicros < 0
+        ) {
+          return yield* new ValidationError({
+            message: "El precio unitario debe ser mayor o igual a cero",
+          });
+        }
+        const { unitPriceMicros } = input;
         const notes = yield* optionalTrimmed(
           input.notes,
           "Notas de venta",
@@ -2763,7 +2976,9 @@ const makeD1Service = (
                 unit_price_micros, total_revenue_micros, unit_cost_micros, total_cost_micros,
                 status, notes, sold_at, voided_at
               ) VALUES (
-                ${saleId}, ${designWrap.design.id}, ${designWrap.design.name},
+                ${saleId},
+                (SELECT id FROM designs WHERE id = ${designWrap.design.id} AND archived_at IS NULL),
+                ${designWrap.design.name},
                 ${quantitySold}, ${input.channel},
                 ${unitPriceMicros}, ${totalRevenueMicros}, ${unitCostMicros}, ${totalCostMicros},
                 ${"active"}, ${notes}, ${soldAt}, ${null}
@@ -2777,8 +2992,16 @@ const makeD1Service = (
               err
             ): Effect.Effect<
               never,
-              InsufficientFinishedStockError | DbQueryError
+              InsufficientFinishedStockError | NotFoundError | DbQueryError
             > => {
+              if (err.message.includes("NOT NULL constraint")) {
+                return Effect.fail(
+                  new NotFoundError({
+                    entity: "Design",
+                    id: designWrap.design.id,
+                  })
+                );
+              }
               if (!(
                 err.message.includes("ConstraintError") ||
                 err.message.includes("CHECK constraint")
@@ -2838,7 +3061,10 @@ const makeD1Service = (
         }
         const sale = saleOpt.value;
         if (sale.status !== "active") {
-          return yield* new SaleAlreadyVoidedError({ id: saleId });
+          return yield* new SaleAlreadyVoidedError({
+            id: saleId,
+            message: "La venta ya fue anulada",
+          });
         }
 
         const voidedAt = yield* nowIso;
@@ -2876,7 +3102,12 @@ const makeD1Service = (
             ): Effect.Effect<never, SaleAlreadyVoidedError | DbQueryError> =>
               err.message.includes("UniqueViolation") ||
               err.message.includes("UNIQUE constraint")
-                ? Effect.fail(new SaleAlreadyVoidedError({ id: saleId }))
+                ? Effect.fail(
+                    new SaleAlreadyVoidedError({
+                      id: saleId,
+                      message: "La venta ya fue anulada",
+                    })
+                  )
                 : Effect.fail(err)
           )
         );
@@ -2930,11 +3161,17 @@ const makeD1Service = (
               INSERT INTO finished_stock_adjustments (
                 id, design_id, design_name, kind, delta_qty, balance_after,
                 reference_id, notes, created_at
+              ) VALUES (
+                ${adjId},
+                (SELECT id FROM designs WHERE id = ${designId} AND archived_at IS NULL),
+                ${designWrap.design.name},
+                ${"manual"},
+                ${input.deltaQty},
+                COALESCE((SELECT finished_stock_qty FROM designs WHERE id = ${designId} AND archived_at IS NULL), 0),
+                ${null},
+                ${notes},
+                ${createdAt}
               )
-              SELECT ${adjId}, id, name, ${"manual"}, ${input.deltaQty}, finished_stock_qty,
-                     ${null}, ${notes}, ${createdAt}
-              FROM designs
-              WHERE id = ${designId}
             `,
           ])
         ).pipe(
@@ -2944,8 +3181,13 @@ const makeD1Service = (
               err
             ): Effect.Effect<
               never,
-              InsufficientFinishedStockError | DbQueryError
+              InsufficientFinishedStockError | NotFoundError | DbQueryError
             > => {
+              if (err.message.includes("NOT NULL constraint")) {
+                return Effect.fail(
+                  new NotFoundError({ entity: "Design", id: designId })
+                );
+              }
               if (!(
                 err.message.includes("ConstraintError") ||
                 err.message.includes("CHECK constraint")

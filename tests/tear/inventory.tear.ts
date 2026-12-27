@@ -53,6 +53,7 @@ interface InventorySnapshot {
   readonly movementSums: ReadonlyArray<MovementSumSnap>;
   readonly builds: ReadonlyArray<BuildSnap>;
   readonly finishedStockQty: number;
+  readonly expectedFinishedStockQty: number;
   readonly activeSalesCount: number;
   readonly forecastCanBuild: number | null;
 }
@@ -322,17 +323,34 @@ const inventoryHost = host<
       "SELECT finished_stock_qty FROM designs WHERE id = ? LIMIT 1",
       [app.designId]
     );
-    const salesCountRows = app.store.query<{ readonly cnt: number }>(
-      "SELECT COUNT(*) AS cnt FROM design_sales WHERE status = 'active'"
+    const activeBuildSumRows = app.store.query<{ readonly total: number }>(
+      "SELECT COALESCE(SUM(finished_stock_added), 0) AS total FROM builds WHERE design_id = ? AND status = 'active'",
+      [app.designId]
+    );
+    const manualAdjSumRows = app.store.query<{ readonly total: number }>(
+      "SELECT COALESCE(SUM(delta_qty), 0) AS total FROM finished_stock_adjustments WHERE design_id = ? AND kind = 'manual'",
+      [app.designId]
+    );
+    const activeSalesSumRows = app.store.query<{
+      readonly total: number;
+      readonly cnt: number;
+    }>(
+      "SELECT COALESCE(SUM(quantity_sold), 0) AS total, COUNT(*) AS cnt FROM design_sales WHERE design_id = ? AND status = 'active'",
+      [app.designId]
     );
     const finishedStockQty = designRows[0]?.finished_stock_qty ?? -1;
-    const activeSalesCount = salesCountRows[0]?.cnt ?? 0;
+    const activeBuilt = activeBuildSumRows[0]?.total ?? 0;
+    const manualAdj = manualAdjSumRows[0]?.total ?? 0;
+    const activeSold = activeSalesSumRows[0]?.total ?? 0;
+    const activeSalesCount = activeSalesSumRows[0]?.cnt ?? 0;
+    const expectedFinishedStockQty = activeBuilt + manualAdj - activeSold;
 
     return {
       materials,
       movementSums,
       builds,
       finishedStockQty,
+      expectedFinishedStockQty,
       activeSalesCount,
       forecastCanBuild,
     };
@@ -436,6 +454,11 @@ export default test<
       snap.finishedStockQty >= 0,
       "finished stock never goes negative"
     ).toEqual(true);
+
+    expect(
+      snap.finishedStockQty,
+      "finished stock equals active builds + manual adjustments - active sales"
+    ).toEqual(snap.expectedFinishedStockQty);
 
     expect(
       snap.activeSalesCount >= 0,

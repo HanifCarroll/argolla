@@ -75,6 +75,16 @@ See [GLOSSARY.md](./GLOSSARY.md): **Material**, **Design**, **Recipe**, **Build*
   2. **Manual adjustment (`+ Ajustar stock`):** Lets the maker add pre-existing finished pieces or correct counts (gifts, damage, physical count) without altering raw Materials, strictly preventing negative stock.
   3. **Recording a Sale (`Vender`):** Two-tap modal with quantity stepper, channel toggle (`Venta directa` pre-filling retail price vs. `Venta a local` pre-filling wholesale price), editable unit price, and optional client/fair note. Atomically deducts `finishedStockQty` and snapshots `unitCostMicros` and `unitPriceMicros`.
   4. **Sales History & Summary (`Vendidas`):** Groups sales chronologically (`Hoy`, `Ayer`, date), filters by channel (`Todas` / `Directa` / `A local`) and month, shows estimated profit per sale and overall channel split, and supports idempotent `Anular` (restoring finished stock).
+
+### FR-7: Private Android-First PWA & Google Allowlist Authentication
+- **Installable PWA:** Valid `/manifest.webmanifest`, app icons (`192x192`, `512x512`, maskable SVG), `theme-color`, and a lightweight `/sw.js` shell/icon service worker (explicitly avoiding caching authenticated HTML/API responses so stale auth state never occurs).
+- **Authentication:**
+  - Single `"Continue with Google"` button on `/login`.
+  - OAuth 2.0 Authorization Code flow with PKCE (`S256`) and `HttpOnly` `state` validation.
+  - Server checks `email_verified === true` AND `email.toLowerCase()` is in `ALLOWED_EMAILS`. Non-allowlisted Google accounts receive `403 Access Denied` with no session created.
+  - **1-Year Rolling Session:** D1 `sessions` table stores SHA-256 hash of a 32-byte CSPRNG token (`argolla_session` cookie: `HttpOnly; SameSite=Lax; Path=/; Max-Age=31536000`, `Secure` on HTTPS). Sessions older than 24h since `last_seen_at` automatically extend `expires_at` by another 365 days so regular use never forces re-login.
+  - **Fail Closed:** If `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SESSION_SECRET`, or `ALLOWED_EMAILS` is missing, the server refuses access (`403`) unless `DEV_ALLOW_INSECURE=true` on explicit `localhost` / `127.0.0.1`.
+  - **Private SEO posture:** `/robots.txt` returns `Disallow: /`, `/sitemap.xml` returns `404`, and `workers.dev` / preview URLs are disabled in production.
 ---
 
 ## 5. Non-Functional Requirements

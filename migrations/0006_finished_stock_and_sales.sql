@@ -1,6 +1,9 @@
 ALTER TABLE designs
   ADD COLUMN finished_stock_qty INTEGER NOT NULL DEFAULT 0 CHECK(finished_stock_qty >= 0);
 
+ALTER TABLE builds
+  ADD COLUMN finished_stock_added INTEGER NOT NULL DEFAULT 0 CHECK(finished_stock_added >= 0);
+
 CREATE TABLE IF NOT EXISTS design_sales (
   id TEXT PRIMARY KEY,
   design_id TEXT NOT NULL,

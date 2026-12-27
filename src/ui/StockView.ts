@@ -3,9 +3,13 @@ import type { Html } from "@effect/ui/html";
 import { Option } from "effect";
 
 import {
-  computeSalesOverview,
+  computeFilteredSoldUnitsFromRollups,
+  computeSalesOverviewFromRollups,
   filterSales,
-  listAvailableSaleMonths,
+  formatArgentinePercent,
+  formatSaleDateGroupLabel,
+  listAvailableSaleMonthsFromRollups,
+  toDesignSalesMap,
 } from "../domain/sales.ts";
 import {
   formatDesignCategoryLabel,
@@ -18,6 +22,7 @@ import { ds, renderSearchField } from "./designSystem.ts";
 import {
   AppMessage,
   normalizeSearchText,
+  parseStrictPositiveInt,
   toCostMicrosChecked,
   type AppModel,
   type SalesChannelFilter,
@@ -38,21 +43,6 @@ const SPANISH_MONTHS = [
   "Diciembre",
 ] as const;
 
-const SPANISH_MONTHS_SHORT = [
-  "ene",
-  "feb",
-  "mar",
-  "abr",
-  "may",
-  "jun",
-  "jul",
-  "ago",
-  "sep",
-  "oct",
-  "nov",
-  "dic",
-] as const;
-
 const formatMonthKeyLabel = (monthKey: string): string => {
   const parts = monthKey.split("-");
   const year = parts[0] ?? "";
@@ -64,34 +54,19 @@ const formatMonthKeyLabel = (monthKey: string): string => {
   return `${monthName} ${year}`.trim();
 };
 
-const toIsoDayKey = (date: Date): string => {
-  const y = date.getFullYear();
-  const m = String(date.getMonth() + 1).padStart(2, "0");
-  const d = String(date.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-};
-
-const formatSaleDateGroupLabel = (isoTimestamp: string): string => {
-  const dayKey = isoTimestamp.slice(0, 10);
-  const now = new Date();
-  const todayKey = toIsoDayKey(now);
-  if (dayKey === todayKey) return "Hoy";
-  const yesterday = new Date(now);
-  yesterday.setDate(now.getDate() - 1);
-  if (dayKey === toIsoDayKey(yesterday)) return "Ayer";
-
-  const parts = dayKey.split("-");
-  const monthIdx = Number(parts[1] ?? "0") - 1;
-  const dayNum = Number(parts[2] ?? "0");
-  const shortMonth =
-    monthIdx >= 0 && monthIdx < 12
-      ? (SPANISH_MONTHS_SHORT[monthIdx] ?? "")
-      : "";
-  if (dayNum > 0 && shortMonth) {
-    return `${dayNum} ${shortMonth}`;
-  }
-  return dayKey;
-};
+const renderModalErrorBanner = (h: Html.H<AppMessage>, model: AppModel) =>
+  Option.match(model.statusBanner, {
+    onNone: () => null,
+    onSome: (banner) =>
+      banner.tone === "error"
+        ? h.div
+            .attr("role", "alert")
+            .class(
+              "rounded-xl border border-danger/40 bg-danger/10 px-3.5 py-2.5 text-xs font-semibold text-danger"
+            )
+            .children(banner.message)
+        : null,
+  });
 
 const renderStockBadge = (h: Html.H<AppMessage>, qty: number) => {
   if (qty <= 0) {
@@ -367,7 +342,7 @@ const renderStockEmptyOrList = (
 
 const renderStockKpiStrip = (
   h: Html.H<AppMessage>,
-  summary: ReturnType<typeof computeSalesOverview>,
+  summary: ReturnType<typeof computeSalesOverviewFromRollups>,
   selectedMonth: string | null
 ) => {
   const totalChannelRev =
@@ -435,7 +410,7 @@ const renderStockKpiStrip = (
             .children(
               summary.grossMarginPct === null
                 ? "Sin ventas todavía"
-                : `${summary.grossMarginPct}% margen`
+                : `${formatArgentinePercent(summary.grossMarginPct)} margen`
             )
         ),
       h.div
@@ -482,13 +457,16 @@ const renderStockKpiStrip = (
     );
 };
 
-const groupSalesByDate = (sales: ReadonlyArray<SaleRecord>) => {
+const groupSalesByDate = (
+  sales: ReadonlyArray<SaleRecord>,
+  serverNowIso: string
+) => {
   const grouped: Array<{
     readonly label: string;
     readonly items: Array<SaleRecord>;
   }> = [];
   for (const sale of sales) {
-    const label = formatSaleDateGroupLabel(sale.soldAt);
+    const label = formatSaleDateGroupLabel(sale.soldAt, serverNowIso);
     const last = grouped.at(-1);
     if (last && last.label === label) {
       last.items.push(sale);
@@ -503,10 +481,13 @@ const renderSalesHistorySection = (
   h: Html.H<AppMessage>,
   model: AppModel,
   visibleSales: ReadonlyArray<SaleRecord>,
-  soldUnits: number,
+  filteredSoldUnits: number,
   coverByDesignId: ReadonlyMap<string, string | null>
 ) => {
-  const groupedSales = groupSalesByDate(visibleSales);
+  const groupedSales = groupSalesByDate(
+    visibleSales,
+    model.workspace.serverNowIso
+  );
   const channelFilters: ReadonlyArray<{
     readonly key: SalesChannelFilter;
     readonly label: string;
@@ -526,7 +507,7 @@ const renderSalesHistorySection = (
       h.div.class("flex flex-wrap items-center justify-between gap-2").children(
         h.h2
           .class("text-base font-semibold tracking-tight text-foreground")
-          .children(`Últimas ventas (${soldUnits})`),
+          .children(`Últimas ventas (${filteredSoldUnits})`),
         h.div.class("flex items-center gap-1.5").children(
           ...channelFilters.map(({ key, label }) => {
             const active = model.salesChannelFilter === key;
@@ -589,22 +570,30 @@ const renderSalesHistorySection = (
 };
 
 export function renderStockView(h: Html.H<AppMessage>, model: AppModel) {
-  const { designs, sales } = model.workspace;
-  const availableMonths = listAvailableSaleMonths(sales);
+  const { designs, sales, salesMonthlyRollups, salesDesignTotals } =
+    model.workspace;
+  const availableMonths =
+    listAvailableSaleMonthsFromRollups(salesMonthlyRollups);
   const selectedMonth =
     model.salesMonthFilter && availableMonths.includes(model.salesMonthFilter)
       ? model.salesMonthFilter
       : null;
 
-  const summary = computeSalesOverview(designs, sales, selectedMonth);
+  const summary = computeSalesOverviewFromRollups(
+    designs,
+    salesMonthlyRollups,
+    selectedMonth
+  );
+  const filteredSoldUnits = computeFilteredSoldUnitsFromRollups(
+    salesMonthlyRollups,
+    model.salesChannelFilter,
+    selectedMonth
+  );
 
+  const designSalesMap = toDesignSalesMap(salesDesignTotals);
   const soldQtyByDesign = new Map<string, number>();
-  for (const sale of sales) {
-    if (sale.status !== "active") continue;
-    soldQtyByDesign.set(
-      sale.designId,
-      (soldQtyByDesign.get(sale.designId) ?? 0) + sale.quantitySold
-    );
+  for (const [designId, totals] of designSalesMap.entries()) {
+    soldQtyByDesign.set(designId, totals.soldQty);
   }
 
   const coverByDesignId = new Map<string, string | null>();
@@ -676,7 +665,7 @@ export function renderStockView(h: Html.H<AppMessage>, model: AppModel) {
     h,
     model,
     visibleSales,
-    summary.soldUnits,
+    filteredSoldUnits,
     coverByDesignId
   );
 
@@ -758,6 +747,72 @@ export function renderStockView(h: Html.H<AppMessage>, model: AppModel) {
   );
 }
 
+const getSellQtyError = (
+  isQtyInvalid: boolean,
+  isQtyOverStock: boolean,
+  availableQty: number
+): string | null => {
+  if (isQtyInvalid) return "Ingresá un número entero mayor a 0.";
+  if (isQtyOverStock) return `Solo tenés ${availableQty} en stock.`;
+  return null;
+};
+
+const renderSellChannelSelector = (
+  h: Html.H<AppMessage>,
+  entry: DesignWithRecipe,
+  selectedChannel: "direct" | "wholesale",
+  busy: boolean
+) =>
+  h.div.class("space-y-1.5").children(
+    h.span
+      .class("block text-xs font-medium text-muted-foreground")
+      .children("Tipo de venta"),
+    h.div.class("grid grid-cols-2 gap-2.5").children(
+      Button(h, {
+        props: { disabled: busy },
+        onPress: AppMessage.SelectedSellChannel({ channel: "direct" }),
+      })
+        .class(
+          `flex flex-col items-start rounded-xl border px-3.5 py-2.5 text-left transition ${
+            selectedChannel === "direct"
+              ? "border-primary bg-accent text-foreground"
+              : "border-border bg-surface text-muted-foreground hover:bg-muted/60"
+          }`
+        )
+        .children(
+          h.span.class("text-xs font-medium").children("Venta directa"),
+          h.span
+            .class("mt-0.5 text-sm font-bold tabular-nums")
+            .children(
+              entry.design.retailPriceMicros === null
+                ? "Sin precio"
+                : `${formatMoneyMicros(entry.design.retailPriceMicros)} c/u`
+            )
+        ),
+      Button(h, {
+        props: { disabled: busy },
+        onPress: AppMessage.SelectedSellChannel({ channel: "wholesale" }),
+      })
+        .class(
+          `flex flex-col items-start rounded-xl border px-3.5 py-2.5 text-left transition ${
+            selectedChannel === "wholesale"
+              ? "border-primary bg-accent text-foreground"
+              : "border-border bg-surface text-muted-foreground hover:bg-muted/60"
+          }`
+        )
+        .children(
+          h.span.class("text-xs font-medium").children("Venta a local"),
+          h.span
+            .class("mt-0.5 text-sm font-bold tabular-nums")
+            .children(
+              entry.design.wholesalePriceMicros === null
+                ? "Sin precio"
+                : `${formatMoneyMicros(entry.design.wholesalePriceMicros)} c/u`
+            )
+        )
+    )
+  );
+
 export function renderSellModal(h: Html.H<AppMessage>, model: AppModel) {
   const form = model.sellForm;
   if (!form.open || !form.designId) return null;
@@ -767,17 +822,22 @@ export function renderSellModal(h: Html.H<AppMessage>, model: AppModel) {
   );
   if (!entry) return null;
 
-  const maxQty = Math.max(1, entry.design.finishedStockQty);
-  const parsedQty = Math.trunc(Number(form.quantity));
-  const validQty =
-    Number.isFinite(parsedQty) && parsedQty >= 1
-      ? Math.min(parsedQty, maxQty)
-      : 1;
+  const availableQty = entry.design.finishedStockQty;
+  const maxQty = Math.max(1, availableQty);
+  const qtyOpt = parseStrictPositiveInt(form.quantity);
+  const enteredQty = Option.getOrElse(qtyOpt, () => 0);
+  const isQtyInvalid = Option.isNone(qtyOpt);
+  const isQtyOverStock = !isQtyInvalid && enteredQty > availableQty;
+  const qtyErrorMessage = getSellQtyError(
+    isQtyInvalid,
+    isQtyOverStock,
+    availableQty
+  );
 
   const unitPriceOpt = toCostMicrosChecked(form.unitPrice);
   const unitPriceMicros = Option.getOrElse(unitPriceOpt, () => 0);
-  const totalRevenueMicros = unitPriceMicros * validQty;
-  const totalCostMicros = entry.unitCostMicros * validQty;
+  const totalRevenueMicros = unitPriceMicros * enteredQty;
+  const totalCostMicros = entry.unitCostMicros * enteredQty;
   const profitMicros = totalRevenueMicros - totalCostMicros;
 
   const [coverPhoto] = entry.photos;
@@ -787,7 +847,7 @@ export function renderSellModal(h: Html.H<AppMessage>, model: AppModel) {
     .attr("aria-modal", "true")
     .attr("aria-label", `Vender ${entry.design.name}`)
     .class(
-      "fixed inset-0 z-50 flex items-end justify-center bg-foreground/40 p-0 backdrop-blur-[1px] sm:items-center sm:p-4"
+      "fixed inset-0 z-50 flex items-end justify-center bg-black/55 p-0 backdrop-blur-[1px] sm:items-center sm:p-4"
     )
     .children(
       h.div
@@ -816,7 +876,7 @@ export function renderSellModal(h: Html.H<AppMessage>, model: AppModel) {
                     h.p
                       .class("text-xs text-muted-foreground tabular-nums")
                       .children(
-                        `${entry.design.finishedStockQty} ${entry.design.finishedStockQty === 1 ? "disponible" : "disponibles"} en stock`
+                        `${availableQty} ${availableQty === 1 ? "disponible" : "disponibles"} en stock`
                       )
                   )
               ),
@@ -831,102 +891,66 @@ export function renderSellModal(h: Html.H<AppMessage>, model: AppModel) {
               .children("×")
           ),
 
-          h.div.class("flex items-center justify-between gap-3").children(
-            h.span
-              .class("text-sm font-medium text-foreground")
-              .children("Cantidad"),
-            h.div
-              .class(
-                "flex items-center rounded-xl border border-border bg-background"
-              )
-              .children(
-                Button(h, {
-                  props: { disabled: model.busy || validQty <= 1 },
-                  onPress: AppMessage.SteppedSellQty({ delta: -1 }),
-                })
-                  .attr("aria-label", "Restar cantidad")
-                  .class(
-                    "min-h-10 min-w-10 text-base font-bold hover:bg-muted disabled:opacity-40"
-                  )
-                  .children("−"),
-                Input(h, {
-                  props: { value: form.quantity, disabled: model.busy },
-                  onUpdate: ({ value }) =>
-                    AppMessage.UpdatedSellField({
-                      field: "quantity",
-                      value,
-                    }),
-                })
-                  .attr("type", "number")
-                  .attr("min", "1")
-                  .attr("max", String(maxQty))
-                  .attr("aria-label", "Cantidad a vender")
-                  .class(
-                    "min-h-10 w-14 bg-transparent text-center text-base font-semibold tabular-nums"
-                  ),
-                Button(h, {
-                  props: { disabled: model.busy || validQty >= maxQty },
-                  onPress: AppMessage.SteppedSellQty({ delta: 1 }),
-                })
-                  .attr("aria-label", "Sumar cantidad")
-                  .class(
-                    "min-h-10 min-w-10 text-base font-bold hover:bg-muted disabled:opacity-40"
-                  )
-                  .children("+")
-              )
+          h.div.class("space-y-1.5").children(
+            h.div.class("flex items-center justify-between gap-3").children(
+              h.span
+                .class("text-sm font-medium text-foreground")
+                .children("Cantidad"),
+              h.div
+                .class(
+                  "flex items-center rounded-xl border border-border bg-background"
+                )
+                .children(
+                  Button(h, {
+                    props: {
+                      disabled: model.busy || enteredQty <= 1,
+                    },
+                    onPress: AppMessage.SteppedSellQty({ delta: -1 }),
+                  })
+                    .attr("aria-label", "Restar cantidad")
+                    .class(
+                      "min-h-10 min-w-10 text-base font-bold hover:bg-muted disabled:opacity-40"
+                    )
+                    .children("−"),
+                  Input(h, {
+                    props: { value: form.quantity, disabled: model.busy },
+                    onUpdate: ({ value }) =>
+                      AppMessage.UpdatedSellField({
+                        field: "quantity",
+                        value,
+                      }),
+                  })
+                    .attr("type", "number")
+                    .attr("min", "1")
+                    .attr("max", String(maxQty))
+                    .attr("step", "1")
+                    .attr("aria-label", "Cantidad a vender")
+                    .class(
+                      "min-h-10 w-14 bg-transparent text-center text-base font-semibold tabular-nums"
+                    ),
+                  Button(h, {
+                    props: {
+                      disabled:
+                        model.busy ||
+                        (!isQtyInvalid && enteredQty >= availableQty),
+                    },
+                    onPress: AppMessage.SteppedSellQty({ delta: 1 }),
+                  })
+                    .attr("aria-label", "Sumar cantidad")
+                    .class(
+                      "min-h-10 min-w-10 text-base font-bold hover:bg-muted disabled:opacity-40"
+                    )
+                    .children("+")
+                )
+            ),
+            qtyErrorMessage
+              ? h.p
+                  .class("text-right text-xs font-semibold text-danger")
+                  .children(qtyErrorMessage)
+              : null
           ),
 
-          h.div.class("space-y-1.5").children(
-            h.span
-              .class("block text-xs font-medium text-muted-foreground")
-              .children("Tipo de venta"),
-            h.div.class("grid grid-cols-2 gap-2.5").children(
-              Button(h, {
-                props: { disabled: model.busy },
-                onPress: AppMessage.SelectedSellChannel({ channel: "direct" }),
-              })
-                .class(
-                  `flex flex-col items-start rounded-xl border px-3.5 py-2.5 text-left transition ${
-                    form.channel === "direct"
-                      ? "border-primary bg-accent text-foreground"
-                      : "border-border bg-surface text-muted-foreground hover:bg-muted/60"
-                  }`
-                )
-                .children(
-                  h.span.class("text-xs font-medium").children("Venta directa"),
-                  h.span
-                    .class("mt-0.5 text-sm font-bold tabular-nums")
-                    .children(
-                      entry.design.retailPriceMicros === null
-                        ? "Sin precio"
-                        : `${formatMoneyMicros(entry.design.retailPriceMicros)} c/u`
-                    )
-                ),
-              Button(h, {
-                props: { disabled: model.busy },
-                onPress: AppMessage.SelectedSellChannel({
-                  channel: "wholesale",
-                }),
-              })
-                .class(
-                  `flex flex-col items-start rounded-xl border px-3.5 py-2.5 text-left transition ${
-                    form.channel === "wholesale"
-                      ? "border-primary bg-accent text-foreground"
-                      : "border-border bg-surface text-muted-foreground hover:bg-muted/60"
-                  }`
-                )
-                .children(
-                  h.span.class("text-xs font-medium").children("Venta a local"),
-                  h.span
-                    .class("mt-0.5 text-sm font-bold tabular-nums")
-                    .children(
-                      entry.design.wholesalePriceMicros === null
-                        ? "Sin precio"
-                        : `${formatMoneyMicros(entry.design.wholesalePriceMicros)} c/u`
-                    )
-                )
-            )
-          ),
+          renderSellChannelSelector(h, entry, form.channel, model.busy),
 
           h.label.class("block space-y-1 text-xs font-medium").children(
             h.span
@@ -966,7 +990,11 @@ export function renderSellModal(h: Html.H<AppMessage>, model: AppModel) {
             .children(
               h.span
                 .class("font-semibold text-foreground")
-                .children(`Total: ${formatMoneyMicros(totalRevenueMicros)}`),
+                .children(
+                  isQtyInvalid
+                    ? "Total: —"
+                    : `Total: ${formatMoneyMicros(totalRevenueMicros)}`
+                ),
               h.span
                 .class(
                   `font-semibold ${
@@ -974,15 +1002,21 @@ export function renderSellModal(h: Html.H<AppMessage>, model: AppModel) {
                   }`
                 )
                 .children(
-                  `Ganancia: ${profitMicros >= 0 ? "+" : ""}${formatMoneyMicros(profitMicros)}`
+                  isQtyInvalid
+                    ? "Ganancia: —"
+                    : `Ganancia: ${profitMicros >= 0 ? "+" : ""}${formatMoneyMicros(profitMicros)}`
                 )
             ),
+
+          renderModalErrorBanner(h, model),
 
           Button(h, {
             props: {
               disabled:
                 model.busy ||
-                entry.design.finishedStockQty <= 0 ||
+                availableQty <= 0 ||
+                isQtyInvalid ||
+                isQtyOverStock ||
                 Option.isNone(unitPriceOpt),
             },
             onPress: AppMessage.SubmittedSale(),
@@ -1008,10 +1042,10 @@ export function renderFinishedStockAdjustModal(
   const currentQty = selectedDesign
     ? selectedDesign.design.finishedStockQty
     : 0;
-  const parsedAmount = Math.trunc(Number(form.amount));
-  const validAmount =
-    Number.isFinite(parsedAmount) && parsedAmount >= 1 ? parsedAmount : 1;
-  const delta = form.direction === "add" ? validAmount : -validAmount;
+  const amountOpt = parseStrictPositiveInt(form.amount);
+  const isAmountInvalid = Option.isNone(amountOpt);
+  const enteredAmount = Option.getOrElse(amountOpt, () => 0);
+  const delta = form.direction === "add" ? enteredAmount : -enteredAmount;
   const projectedQty = currentQty + delta;
 
   return h.div
@@ -1019,7 +1053,7 @@ export function renderFinishedStockAdjustModal(
     .attr("aria-modal", "true")
     .attr("aria-label", "Ajustar stock terminado")
     .class(
-      "fixed inset-0 z-50 flex items-end justify-center bg-foreground/40 p-0 backdrop-blur-[1px] sm:items-center sm:p-4"
+      "fixed inset-0 z-50 flex items-end justify-center bg-black/55 p-0 backdrop-blur-[1px] sm:items-center sm:p-4"
     )
     .children(
       h.div
@@ -1108,52 +1142,60 @@ export function renderFinishedStockAdjustModal(
               .children("Restar del stock")
           ),
 
-          h.div.class("flex items-center justify-between gap-3").children(
-            h.span
-              .class("text-sm font-medium text-foreground")
-              .children("Cantidad"),
-            h.div
-              .class(
-                "flex items-center rounded-xl border border-border bg-background"
-              )
-              .children(
-                Button(h, {
-                  props: { disabled: model.busy || validAmount <= 1 },
-                  onPress: AppMessage.SteppedFinishedStockAdjustAmount({
-                    delta: -1,
-                  }),
-                })
-                  .attr("aria-label", "Restar")
-                  .class(
-                    "min-h-10 min-w-10 text-base font-bold hover:bg-muted disabled:opacity-40"
-                  )
-                  .children("−"),
-                Input(h, {
-                  props: { value: form.amount, disabled: model.busy },
-                  onUpdate: ({ value }) =>
-                    AppMessage.UpdatedFinishedStockAdjustField({
-                      field: "amount",
-                      value,
+          h.div.class("space-y-1.5").children(
+            h.div.class("flex items-center justify-between gap-3").children(
+              h.span
+                .class("text-sm font-medium text-foreground")
+                .children("Cantidad"),
+              h.div
+                .class(
+                  "flex items-center rounded-xl border border-border bg-background"
+                )
+                .children(
+                  Button(h, {
+                    props: { disabled: model.busy || enteredAmount <= 1 },
+                    onPress: AppMessage.SteppedFinishedStockAdjustAmount({
+                      delta: -1,
                     }),
-                })
-                  .attr("type", "number")
-                  .attr("min", "1")
-                  .attr("aria-label", "Cantidad a ajustar")
-                  .class(
-                    "min-h-10 w-14 bg-transparent text-center text-base font-semibold tabular-nums"
-                  ),
-                Button(h, {
-                  props: { disabled: model.busy },
-                  onPress: AppMessage.SteppedFinishedStockAdjustAmount({
-                    delta: 1,
-                  }),
-                })
-                  .attr("aria-label", "Sumar")
-                  .class(
-                    "min-h-10 min-w-10 text-base font-bold hover:bg-muted disabled:opacity-40"
-                  )
-                  .children("+")
-              )
+                  })
+                    .attr("aria-label", "Restar")
+                    .class(
+                      "min-h-10 min-w-10 text-base font-bold hover:bg-muted disabled:opacity-40"
+                    )
+                    .children("−"),
+                  Input(h, {
+                    props: { value: form.amount, disabled: model.busy },
+                    onUpdate: ({ value }) =>
+                      AppMessage.UpdatedFinishedStockAdjustField({
+                        field: "amount",
+                        value,
+                      }),
+                  })
+                    .attr("type", "number")
+                    .attr("min", "1")
+                    .attr("step", "1")
+                    .attr("aria-label", "Cantidad a ajustar")
+                    .class(
+                      "min-h-10 w-14 bg-transparent text-center text-base font-semibold tabular-nums"
+                    ),
+                  Button(h, {
+                    props: { disabled: model.busy },
+                    onPress: AppMessage.SteppedFinishedStockAdjustAmount({
+                      delta: 1,
+                    }),
+                  })
+                    .attr("aria-label", "Sumar")
+                    .class(
+                      "min-h-10 min-w-10 text-base font-bold hover:bg-muted disabled:opacity-40"
+                    )
+                    .children("+")
+                )
+            ),
+            isAmountInvalid
+              ? h.p
+                  .class("text-right text-xs font-semibold text-danger")
+                  .children("Ingresá un número entero mayor a 0.")
+              : null
           ),
 
           h.label.class("block space-y-1 text-xs font-medium").children(
@@ -1189,12 +1231,22 @@ export function renderFinishedStockAdjustModal(
                     projectedQty < 0 ? "text-danger" : "text-foreground"
                   }`
                 )
-                .children(`Quedará en: ${projectedQty}`)
+                .children(
+                  isAmountInvalid
+                    ? "Quedará en: —"
+                    : `Quedará en: ${projectedQty}`
+                )
             ),
+
+          renderModalErrorBanner(h, model),
 
           Button(h, {
             props: {
-              disabled: model.busy || !selectedDesign || projectedQty < 0,
+              disabled:
+                model.busy ||
+                !selectedDesign ||
+                isAmountInvalid ||
+                projectedQty < 0,
             },
             onPress: AppMessage.SubmittedFinishedStockAdjust(),
           })

@@ -74,6 +74,7 @@ import {
   formatInputMoney,
   formatInputQty,
   parsePositiveDecimal,
+  parseStrictPositiveInt,
   toCostMicrosChecked,
   toNonNegQtyMillisChecked,
   toQtyMillisChecked,
@@ -143,11 +144,16 @@ const mapBatchPlan = (res: BatchPlanCommandResult): AppMessage =>
         error: Option.some(res.message),
       });
 
-const mapMutation = (res: SimpleMutationResult, reload = true): AppMessage =>
+const mapMutation = (
+  res: SimpleMutationResult,
+  reload = true,
+  resetScope: "all" | "sell" | "finishedStockAdjust" = "all"
+): AppMessage =>
   AppMessage.CompletedMutation({
     ok: res.ok,
     message: res.message,
     reload: res.ok && reload,
+    resetScope,
   });
 
 const mapCreateDesign = (res: CreateDesignCommandResult): AppMessage =>
@@ -2112,7 +2118,8 @@ export const App = Html.component({
       });
     },
 
-    ClosedSellModal: ($) => $.evolve({ sellForm: EMPTY_SELL_FORM }),
+    ClosedSellModal: ($) =>
+      $.evolve({ sellForm: EMPTY_SELL_FORM, statusBanner: Option.none() }),
 
     SteppedSellQty: ($, { delta }) => {
       const form = $.model.sellForm;
@@ -2155,13 +2162,24 @@ export const App = Html.component({
       }),
 
     SubmittedSale: ($) => {
+      if ($.model.busy) return $;
       const form = $.model.sellForm;
       if (!form.designId) return $;
-      const qty = Math.trunc(Number(form.quantity));
-      if (!Number.isInteger(qty) || qty <= 0) {
+      const qtyOpt = parseStrictPositiveInt(form.quantity);
+      if (Option.isNone(qtyOpt)) {
         return $.evolve({
           statusBanner: failBanner(
             "La cantidad vendida debe ser un número entero mayor a 0."
+          ),
+        });
+      }
+      const entry = $.model.workspace.designs.find(
+        (d) => d.design.id === form.designId
+      );
+      if (entry && qtyOpt.value > entry.design.finishedStockQty) {
+        return $.evolve({
+          statusBanner: failBanner(
+            `Solo tenés ${entry.design.finishedStockQty} en stock.`
           ),
         });
       }
@@ -2174,20 +2192,22 @@ export const App = Html.component({
       return $.evolve({ busy: true, statusBanner: Option.none() }).run(
         RecordSaleCommand.make({
           designId: form.designId,
-          quantitySold: qty,
+          quantitySold: qtyOpt.value,
           channel: form.channel,
           unitPriceMicros: priceOpt.value,
           notes: form.notes.trim(),
-        }).pipe(Command.map((res) => mapMutation(res)))
+        }).pipe(Command.map((res) => mapMutation(res, true, "sell")))
       );
     },
 
     RequestedVoidSale: ($, { saleId }) =>
-      $.evolve({ busy: true, statusBanner: Option.none() }).run(
-        VoidSaleCommand.make({ saleId }).pipe(
-          Command.map((res) => mapMutation(res))
-        )
-      ),
+      $.model.busy
+        ? $
+        : $.evolve({ busy: true, statusBanner: Option.none() }).run(
+            VoidSaleCommand.make({ saleId }).pipe(
+              Command.map((res) => mapMutation(res, true, "sell"))
+            )
+          ),
 
     OpenedFinishedStockAdjustModal: ($, { designId }) => {
       const fallbackId = $.model.workspace.designs[0]?.design.id ?? "";
@@ -2204,7 +2224,10 @@ export const App = Html.component({
     },
 
     ClosedFinishedStockAdjustModal: ($) =>
-      $.evolve({ finishedStockAdjustForm: EMPTY_FINISHED_STOCK_ADJUST_FORM }),
+      $.evolve({
+        finishedStockAdjustForm: EMPTY_FINISHED_STOCK_ADJUST_FORM,
+        statusBanner: Option.none(),
+      }),
 
     SteppedFinishedStockAdjustAmount: ($, { delta }) => {
       const form = $.model.finishedStockAdjustForm;
@@ -2230,6 +2253,7 @@ export const App = Html.component({
     },
 
     SubmittedFinishedStockAdjust: ($) => {
+      if ($.model.busy) return $;
       const form = $.model.finishedStockAdjustForm;
       const designId =
         form.designId || $.model.workspace.designs[0]?.design.id || "";
@@ -2238,40 +2262,55 @@ export const App = Html.component({
           statusBanner: failBanner("Elegí un modelo para ajustar su stock."),
         });
       }
-      const amount = Math.trunc(Number(form.amount));
-      if (!Number.isInteger(amount) || amount <= 0) {
+      const amountOpt = parseStrictPositiveInt(form.amount);
+      if (Option.isNone(amountOpt)) {
         return $.evolve({
           statusBanner: failBanner(
             "La cantidad debe ser un número entero mayor a 0."
           ),
         });
       }
-      const deltaQty = form.direction === "remove" ? -amount : amount;
+      const deltaQty =
+        form.direction === "remove" ? -amountOpt.value : amountOpt.value;
       return $.evolve({ busy: true, statusBanner: Option.none() }).run(
         AdjustFinishedStockCommand.make({
           designId,
           deltaQty,
           notes: form.notes.trim(),
-        }).pipe(Command.map((res) => mapMutation(res)))
+        }).pipe(
+          Command.map((res) => mapMutation(res, true, "finishedStockAdjust"))
+        )
       );
     },
 
-    CompletedMutation: ($, { ok, message, reload }) => {
+    CompletedMutation: ($, { ok, message, reload, resetScope }) => {
+      const scope = resetScope ?? "all";
+      const resetAll = ok && scope === "all";
       const baseNext = $.evolve({
         busy: false,
-        materialForm: ok ? EMPTY_MATERIAL_FORM : $.model.materialForm,
-        materialEditForm: ok
+        materialForm: resetAll ? EMPTY_MATERIAL_FORM : $.model.materialForm,
+        materialEditForm: resetAll
           ? EMPTY_MATERIAL_EDIT_FORM
           : $.model.materialEditForm,
-        confirmDeleteMaterialId: ok ? null : $.model.confirmDeleteMaterialId,
-        purchaseForm: ok ? EMPTY_PURCHASE_FORM : $.model.purchaseForm,
-        adjustmentForm: ok ? EMPTY_ADJUSTMENT_FORM : $.model.adjustmentForm,
-        designEditForm: ok ? EMPTY_DESIGN_EDIT_FORM : $.model.designEditForm,
-        recipeEditor: ok ? EMPTY_RECIPE_EDITOR : $.model.recipeEditor,
-        sellForm: ok ? EMPTY_SELL_FORM : $.model.sellForm,
-        finishedStockAdjustForm: ok
-          ? EMPTY_FINISHED_STOCK_ADJUST_FORM
-          : $.model.finishedStockAdjustForm,
+        confirmDeleteMaterialId: resetAll
+          ? null
+          : $.model.confirmDeleteMaterialId,
+        purchaseForm: resetAll ? EMPTY_PURCHASE_FORM : $.model.purchaseForm,
+        adjustmentForm: resetAll
+          ? EMPTY_ADJUSTMENT_FORM
+          : $.model.adjustmentForm,
+        designEditForm: resetAll
+          ? EMPTY_DESIGN_EDIT_FORM
+          : $.model.designEditForm,
+        recipeEditor: resetAll ? EMPTY_RECIPE_EDITOR : $.model.recipeEditor,
+        sellForm:
+          ok && (scope === "all" || scope === "sell")
+            ? EMPTY_SELL_FORM
+            : $.model.sellForm,
+        finishedStockAdjustForm:
+          ok && (scope === "all" || scope === "finishedStockAdjust")
+            ? EMPTY_FINISHED_STOCK_ADJUST_FORM
+            : $.model.finishedStockAdjustForm,
         statusBanner: ok ? okBanner(message) : failBanner(message),
       });
 

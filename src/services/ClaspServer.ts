@@ -25,6 +25,7 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
             suppliers,
             forecast,
             sales,
+            salesAggregates,
           ] = yield* Effect.all([
             db.listMaterials(),
             db.listDesigns,
@@ -32,10 +33,12 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
             db.listSuppliers,
             db.getForecastSnapshot,
             db.listSales(200),
+            db.getSalesAggregates,
           ]).pipe(Effect.mapError(toActionError));
 
           const snapshot: WorkspaceSnapshot = {
             user: null,
+            serverNowIso: salesAggregates.serverNowIso,
             materials: [...materials],
             designs: [...designs],
             customDesignTypes: [...customDesignTypes],
@@ -44,6 +47,8 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
             lowStockMaterials: [...forecast.lowStockMaterials],
             recentBuilds: [...forecast.recentBuilds],
             sales: [...sales],
+            salesMonthlyRollups: [...salesAggregates.monthlyRollups],
+            salesDesignTotals: [...salesAggregates.designTotals],
           };
           return snapshot;
         }),

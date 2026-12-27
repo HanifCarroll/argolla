@@ -8,6 +8,7 @@ import {
   DesignCategorySchema,
   DesignForecastSchema,
   DesignPhotoUploadSchema,
+  DesignSalesTotalSchema,
   DesignWithRecipeSchema,
   MaterialCategorySchema,
   MaterialPriceHistorySchema,
@@ -15,6 +16,7 @@ import {
   MaterialUnitSchema,
   SaleChannelSchema,
   SaleRecordSchema,
+  SalesMonthlyRollupSchema,
   SessionUserSchema,
   StockMovementSchema,
   type BatchPlanResult,
@@ -40,6 +42,7 @@ export class ClaspActionError extends Schema.TaggedError<
 
 export const WorkspaceSnapshotSchema = Schema.Struct({
   user: Schema.NullOr(SessionUserSchema),
+  serverNowIso: Schema.String,
   materials: Schema.Array(MaterialSchema),
   designs: Schema.Array(DesignWithRecipeSchema),
   customDesignTypes: Schema.Array(Schema.String),
@@ -48,6 +51,8 @@ export const WorkspaceSnapshotSchema = Schema.Struct({
   lowStockMaterials: Schema.Array(MaterialSchema),
   recentBuilds: Schema.Array(BuildRecordSchema),
   sales: Schema.Array(SaleRecordSchema),
+  salesMonthlyRollups: Schema.Array(SalesMonthlyRollupSchema),
+  salesDesignTotals: Schema.Array(DesignSalesTotalSchema),
 });
 export type WorkspaceSnapshot = typeof WorkspaceSnapshotSchema.Type;
 
@@ -476,6 +481,7 @@ const readAndResizeImageFile = async (
 
 export const EMPTY_WORKSPACE: WorkspaceSnapshot = {
   user: null,
+  serverNowIso: "",
   materials: [],
   designs: [],
   customDesignTypes: [],
@@ -484,6 +490,8 @@ export const EMPTY_WORKSPACE: WorkspaceSnapshot = {
   lowStockMaterials: [],
   recentBuilds: [],
   sales: [],
+  salesMonthlyRollups: [],
+  salesDesignTotals: [],
 };
 
 export class ClaspClient extends Context.Service<
@@ -1170,6 +1178,7 @@ export class ClaspClient extends Context.Service<
           designId: payload.designId,
           designName: "Test Design",
           quantityBuilt: payload.quantityBuilt,
+          finishedStockAdded: payload.quantityBuilt,
           totalCostMicros: 50_000,
           status: "active",
           notes: payload.notes,
@@ -1183,6 +1192,7 @@ export class ClaspClient extends Context.Service<
           designId: "des-test-1",
           designName: "Test Design",
           quantityBuilt: 1,
+          finishedStockAdded: 1,
           totalCostMicros: 50_000,
           status: "voided",
           notes: "",

@@ -2,7 +2,7 @@ import { Button, Combobox, FileDrop, Input } from "@effect/ui-kit";
 import type { Html } from "@effect/ui/html";
 import { Function, Option } from "effect";
 
-import { computeSoldTotalsByDesign } from "../domain/sales.ts";
+import { toDesignSalesMap } from "../domain/sales.ts";
 import {
   CUSTOM_DESIGN_CATEGORY_VALUE,
   DESIGN_CATEGORIES,
@@ -876,9 +876,9 @@ const renderDesignCard = (
         ),
 
       (() => {
-        const soldTotals = computeSoldTotalsByDesign(model.workspace.sales).get(
-          entry.design.id
-        );
+        const soldTotals = toDesignSalesMap(
+          model.workspace.salesDesignTotals
+        ).get(entry.design.id);
         const soldQty = soldTotals?.soldQty ?? 0;
         const soldRev = soldTotals?.soldRevenueMicros ?? 0;
         return h.div

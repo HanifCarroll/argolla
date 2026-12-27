@@ -431,6 +431,9 @@ export const AppMessage = UiSchema.TaggedEnum({
     ok: Schema.Boolean,
     message: Schema.String,
     reload: Schema.Boolean,
+    resetScope: Schema.optional(
+      Schema.Literals(["all", "sell", "finishedStockAdjust"])
+    ),
   },
 });
 export type AppMessage = typeof AppMessage.Type;
@@ -544,6 +547,16 @@ export const EMPTY_FINISHED_STOCK_ADJUST_FORM: FinishedStockAdjustFormState = {
   direction: "add",
   amount: "1",
   notes: "",
+};
+
+const STRICT_INT_RE = /^\d+$/u;
+
+export const parseStrictPositiveInt = (raw: string): Option.Option<number> => {
+  const trimmed = raw.trim();
+  if (!STRICT_INT_RE.test(trimmed)) return Option.none();
+  const num = Number(trimmed);
+  if (!Number.isSafeInteger(num) || num <= 0) return Option.none();
+  return Option.some(num);
 };
 
 const normalizeDecimalInput = (raw: string): string =>

@@ -209,6 +209,7 @@ export const BuildRecordSchema = Schema.Struct({
   designId: Schema.String,
   designName: Schema.String,
   quantityBuilt: Schema.Finite,
+  finishedStockAdded: Schema.Finite,
   totalCostMicros: Schema.Finite,
   status: BuildStatusSchema,
   notes: Schema.String,
@@ -247,6 +248,24 @@ export const FinishedStockAdjustmentSchema = Schema.Struct({
   createdAt: Schema.String,
 });
 export type FinishedStockAdjustment = typeof FinishedStockAdjustmentSchema.Type;
+
+export const SalesMonthlyRollupSchema = Schema.Struct({
+  monthKey: Schema.String,
+  channel: SaleChannelSchema,
+  saleCount: Schema.Finite,
+  unitsSold: Schema.Finite,
+  revenueMicros: Schema.Finite,
+  costMicros: Schema.Finite,
+});
+export type SalesMonthlyRollup = typeof SalesMonthlyRollupSchema.Type;
+
+export const DesignSalesTotalSchema = Schema.Struct({
+  designId: Schema.String,
+  soldQty: Schema.Finite,
+  soldRevenueMicros: Schema.Finite,
+  soldCostMicros: Schema.Finite,
+});
+export type DesignSalesTotal = typeof DesignSalesTotalSchema.Type;
 
 export const DesignLineBreakdownSchema = Schema.Struct({
   materialId: Schema.String,

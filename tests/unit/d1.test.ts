@@ -419,6 +419,226 @@ describe("Clasp D1 persistence and end-to-end HTTP workflows via Miniflare", () 
         })
       );
       expect(voidSaleTwiceRes.status).toBe(409);
+      const voidSaleTwiceBody = (await voidSaleTwiceRes.json()) as {
+        readonly message?: string;
+      };
+      expect(voidSaleTwiceBody.message).toContain("anulada");
+
+      // Legacy pre-migration build (finished_stock_added = 0): voiding does NOT subtract from finished stock
+      await d1
+        .prepare(
+          `INSERT INTO builds (id, design_id, design_name, quantity_built, finished_stock_added, total_cost_micros, status, notes, built_at, voided_at)
+           VALUES ('bld-legacy-1', ?, 'Perla Strand', 3, 0, 1000, 'active', 'legacy', '2026-12-01T10:00:00.000Z', NULL)`
+        )
+        .bind(designWrap.design.id)
+        .run();
+      const voidLegacyRes = await handler.handler(
+        new Request(`${ORIGIN}/api/builds/bld-legacy-1/void`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(voidLegacyRes.status).toBe(200);
+
+      // Sell all 5 in stock -> voiding the post-migration build fails with 409 instead of clamping to 0
+      const sellAllRes = await handler.handler(
+        new Request(`${ORIGIN}/api/sales`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            designId: designWrap.design.id,
+            quantitySold: 5,
+            channel: "wholesale",
+            unitPriceMicros: toCostMicros(16_000),
+            notes: "Vaciar stock",
+          }),
+        })
+      );
+      expect(sellAllRes.status).toBe(201);
+      const soldAllBody = (await sellAllRes.json()) as { readonly id: string };
+      const buildForStockBody = (await buildForStockRes.json()) as {
+        readonly id: string;
+      };
+      const voidSoldBuildRes = await handler.handler(
+        new Request(`${ORIGIN}/api/builds/${buildForStockBody.id}/void`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(voidSoldBuildRes.status).toBe(409);
+
+      // Restore the 5 sold units so the subsequent checks keep stock = 5
+      const undoSellAllRes = await handler.handler(
+        new Request(`${ORIGIN}/api/sales/${soldAllBody.id}/void`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(undoSellAllRes.status).toBe(200);
+
+      // Argentina UTC-3 SQL rollup check: 2027-01-01T01:30:00.000Z is Dec 31 22:30 ART -> month_key '2026-12'
+      await d1
+        .prepare(
+          `INSERT INTO design_sales (id, design_id, design_name, quantity_sold, channel, unit_price_micros, total_revenue_micros, unit_cost_micros, total_cost_micros, status, notes, sold_at, voided_at)
+           VALUES ('sal-nye-art', ?, 'Perla Strand', 1, 'direct', 240000000, 240000000, 80000000, 80000000, 'active', 'NYE ART', '2027-01-01T01:30:00.000Z', NULL)`
+        )
+        .bind(designWrap.design.id)
+        .run();
+      const wsRollupRes = await handler.handler(
+        new Request(`${ORIGIN}/api/workspace`)
+      );
+      const wsRollup = (await wsRollupRes.json()) as {
+        readonly serverNowIso: string;
+        readonly salesMonthlyRollups: ReadonlyArray<{
+          readonly monthKey: string;
+          readonly unitsSold: number;
+        }>;
+        readonly salesDesignTotals: ReadonlyArray<{
+          readonly designId: string;
+          readonly soldQty: number;
+        }>;
+      };
+      expect(wsRollup.serverNowIso.length).toBeGreaterThan(10);
+      expect(
+        wsRollup.salesMonthlyRollups.some(
+          (r) => r.monthKey === "2026-12" && r.unitsSold >= 1
+        )
+      ).toBeTruthy();
+      expect(
+        wsRollup.salesMonthlyRollups.some((r) => r.monthKey === "2027-01")
+      ).toBeFalsy();
+      expect(
+        wsRollup.salesDesignTotals.find(
+          (d) => d.designId === designWrap.design.id
+        )?.soldQty
+      ).toBe(1);
+      await d1
+        .prepare("DELETE FROM design_sales WHERE id = 'sal-nye-art'")
+        .run();
+
+      // Archived design rejects builds and sales with 404
+      const archDesignRes = await handler.handler(
+        new Request(`${ORIGIN}/api/designs`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            name: "Archivable Ring",
+            category: "ring",
+            retailPriceMicros: toCostMicros(10_000),
+            recipe: [
+              { materialId: pearl.id, qtyPerUnitMillis: toQtyMillis(1) },
+            ],
+          }),
+        })
+      );
+      const archDesign = (await archDesignRes.json()) as {
+        readonly design: { readonly id: string };
+      };
+      await handler.handler(
+        new Request(`${ORIGIN}/api/designs/${archDesign.design.id}`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({ archived: true }),
+        })
+      );
+      const archBuildRes = await handler.handler(
+        new Request(`${ORIGIN}/api/builds`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            designId: archDesign.design.id,
+            quantityBuilt: 1,
+          }),
+        })
+      );
+      expect(archBuildRes.status).toBe(404);
+      const archSaleRes = await handler.handler(
+        new Request(`${ORIGIN}/api/sales`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            designId: archDesign.design.id,
+            quantitySold: 1,
+            channel: "direct",
+            unitPriceMicros: toCostMicros(10_000),
+          }),
+        })
+      );
+      expect(archSaleRes.status).toBe(404);
+
+      // Material outside alphabetical top-200 still yields exact non-zero cost on sale snapshot
+      const bulkStmts = [];
+      for (let i = 0; i < 205; i += 1) {
+        const idx = String(i).padStart(3, "0");
+        bulkStmts.push(
+          d1
+            .prepare(
+              `INSERT INTO materials (id, name, category, supplier_name, supplier_code, unit, stock_qty_millis, low_stock_threshold_millis, current_unit_cost_micros, currency, notes, created_at, updated_at, archived_at)
+               VALUES (?, ?, 'bead', 'Bulk Store', '', 'pcs', 10000, 1000, 10000, 'ARS', '', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', NULL)`
+            )
+            .bind(`mat-aaa-${idx}`, `AAA Filler ${idx}`)
+        );
+      }
+      await d1.batch(bulkStmts);
+      const zMatRes = await handler.handler(
+        new Request(`${ORIGIN}/api/materials`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            name: "ZZZ Late Alphabet Clasp",
+            category: "clasp",
+            supplierName: "Libertad",
+            unit: "pcs",
+            stockQtyMillis: toQtyMillis(10),
+            lowStockThresholdMillis: toQtyMillis(2),
+            currentUnitCostMicros: toCostMicros(500),
+          }),
+        })
+      );
+      const zMat = (await zMatRes.json()) as { readonly id: string };
+      const zDesignRes = await handler.handler(
+        new Request(`${ORIGIN}/api/designs`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            name: "ZZZ Necklace",
+            category: "necklace",
+            retailPriceMicros: toCostMicros(2000),
+            recipe: [{ materialId: zMat.id, qtyPerUnitMillis: toQtyMillis(2) }],
+          }),
+        })
+      );
+      const zDesign = (await zDesignRes.json()) as {
+        readonly design: { readonly id: string };
+      };
+      await handler.handler(
+        new Request(
+          `${ORIGIN}/api/designs/${zDesign.design.id}/finished-stock`,
+          {
+            method: "POST",
+            headers: { "content-type": "application/json", origin: ORIGIN },
+            body: JSON.stringify({ deltaQty: 1 }),
+          }
+        )
+      );
+      const zSaleRes = await handler.handler(
+        new Request(`${ORIGIN}/api/sales`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            designId: zDesign.design.id,
+            quantitySold: 1,
+            channel: "direct",
+            unitPriceMicros: toCostMicros(2000),
+          }),
+        })
+      );
+      expect(zSaleRes.status).toBe(201);
+      const zSale = (await zSaleRes.json()) as {
+        readonly unitCostMicros: number;
+      };
+      expect(zSale.unitCostMicros).toBe(toCostMicros(1000));
+      await d1.prepare("DELETE FROM materials WHERE id LIKE 'mat-aaa-%'").run();
 
       // Confirm finished stock returned to 5 after voiding sale
       const wsAfterVoidRes = await handler.handler(

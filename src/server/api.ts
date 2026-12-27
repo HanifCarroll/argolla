@@ -450,6 +450,7 @@ export class AppApi extends HttpApi.make("clasp")
           error: [
             NotFoundError.pipe(HttpApiSchema.status(404)),
             BuildAlreadyVoidedError.pipe(HttpApiSchema.status(409)),
+            InsufficientFinishedStockError.pipe(HttpApiSchema.status(409)),
             ...DB_ERRORS,
           ],
         })
