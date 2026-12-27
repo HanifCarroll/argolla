@@ -19,6 +19,7 @@ import {
   computeDesignForecast,
   type BatchTarget,
 } from "../domain/forecast.ts";
+import { listRecentMonthKeys } from "../domain/sales.ts";
 import {
   ALLOWED_DESIGN_PHOTO_MIME_TYPES,
   BUILT_IN_DESIGN_CATEGORY_LABELS,
@@ -30,28 +31,44 @@ import {
   FinishedStockAdjustmentKindSchema,
   MAX_DESIGN_PHOTOS,
   MaterialCategorySchema,
+  CommissionKindSchema,
+  CommissionStatusSchema,
   MaterialUnitSchema,
   SaleChannelSchema,
   SaleStatusSchema,
+  SaleStockSourceSchema,
+  ShopExpenseCategorySchema,
   StockMovementKindSchema,
+  computeLineCostMicros,
   type BatchPlanResult,
   type BuildMaterialSnapshot,
   type BuildRecord,
+  type CommissionKind,
+  type CommissionMaterial,
+  type CommissionRecord,
   type Design,
   type DesignCategory,
   type DesignForecast,
   type DesignPhoto,
   type DesignSalesTotal,
   type DesignWithRecipe,
+  type ExpensesDailyPoint,
+  type ExpensesMonthlyRollup,
   type FinishedStockAdjustment,
+  type LocalStockTransfer,
+  type LocalTransferDirection,
   type Material,
   type MaterialCategory,
   type MaterialPriceHistory,
+  type MaterialPurchasesMonthlyRollup,
   type MaterialUnit,
   type RecipeLine,
   type SaleChannel,
   type SaleRecord,
+  type SalesDailyProfitPoint,
   type SalesMonthlyRollup,
+  type ShopExpense,
+  type ShopExpenseCategory,
   type StockMovement,
 } from "../domain/types.ts";
 
@@ -123,6 +140,14 @@ export class SaleAlreadyVoidedError extends Schema.TaggedError<
   SaleAlreadyVoidedError,
   { readonly brand: unique symbol }
 >()("SaleAlreadyVoidedError", {
+  id: Schema.String,
+  message: Schema.String,
+}) {}
+
+export class CommissionStateError extends Schema.TaggedError<
+  CommissionStateError,
+  { readonly brand: unique symbol }
+>()("CommissionStateError", {
   id: Schema.String,
   message: Schema.String,
 }) {}
@@ -250,7 +275,58 @@ export interface RecordSaleInput {
   readonly designId: string;
   readonly quantitySold: number;
   readonly channel: SaleChannel;
+  readonly stockSource?: "studio" | "local" | undefined;
+  readonly clientName?: string | undefined;
   readonly unitPriceMicros: number;
+  readonly notes?: string | undefined;
+}
+
+export interface LocalTransferItemInput {
+  readonly designId: string;
+  readonly quantity: number;
+}
+
+export interface TransferLocalStockInput {
+  readonly direction: LocalTransferDirection;
+  readonly items: ReadonlyArray<LocalTransferItemInput>;
+  readonly notes?: string | undefined;
+}
+
+export interface TransferLocalStockResult {
+  readonly transfers: ReadonlyArray<LocalStockTransfer>;
+}
+
+export interface CommissionMaterialInput {
+  readonly materialId: string;
+  readonly qtyMillis: number;
+}
+
+export interface CreateCommissionInput {
+  readonly clientName: string;
+  readonly kind: CommissionKind;
+  readonly designId?: string | null | undefined;
+  readonly title?: string | undefined;
+  readonly quantity?: number | undefined;
+  readonly unitPriceMicros: number;
+  readonly manualCostMicros?: number | undefined;
+  readonly materials?: ReadonlyArray<CommissionMaterialInput> | undefined;
+  readonly notes?: string | undefined;
+}
+
+export interface DeliverCommissionInput {
+  readonly unitPriceMicros?: number | undefined;
+  readonly notes?: string | undefined;
+}
+
+export interface DeliverCommissionResult {
+  readonly commission: CommissionRecord;
+  readonly sale: SaleRecord;
+}
+
+export interface CreateExpenseInput {
+  readonly title: string;
+  readonly amountMicros: number;
+  readonly category?: ShopExpenseCategory | undefined;
   readonly notes?: string | undefined;
 }
 
@@ -280,6 +356,10 @@ export interface ListSalesResult {
 export interface SalesAggregatesResult {
   readonly monthlyRollups: ReadonlyArray<SalesMonthlyRollup>;
   readonly designTotals: ReadonlyArray<DesignSalesTotal>;
+  readonly dailyProfitSeries: ReadonlyArray<SalesDailyProfitPoint>;
+  readonly expensesMonthlyRollups: ReadonlyArray<ExpensesMonthlyRollup>;
+  readonly expensesDailySeries: ReadonlyArray<ExpensesDailyPoint>;
+  readonly materialPurchasesMonthlyRollups: ReadonlyArray<MaterialPurchasesMonthlyRollup>;
   readonly serverNowIso: string;
 }
 
@@ -454,6 +534,62 @@ export interface DbService {
     AdjustFinishedStockResult,
     DbError | ValidationError | NotFoundError | InsufficientFinishedStockError
   >;
+  readonly transferLocalStock: (
+    input: TransferLocalStockInput
+  ) => Effect.Effect<
+    TransferLocalStockResult,
+    DbError | ValidationError | NotFoundError | InsufficientFinishedStockError
+  >;
+  readonly listCommissions: (options?: {
+    readonly includeClosed?: boolean | undefined;
+  }) => Effect.Effect<ReadonlyArray<CommissionRecord>, DbError>;
+  readonly createCommission: (
+    input: CreateCommissionInput
+  ) => Effect.Effect<
+    CommissionRecord,
+    DbError | ValidationError | NotFoundError
+  >;
+  readonly buildCommission: (
+    commissionId: string
+  ) => Effect.Effect<
+    CommissionRecord,
+    | DbError
+    | ValidationError
+    | NotFoundError
+    | CommissionStateError
+    | InsufficientStockError
+  >;
+  readonly deliverCommission: (
+    commissionId: string,
+    input?: DeliverCommissionInput
+  ) => Effect.Effect<
+    DeliverCommissionResult,
+    DbError | ValidationError | NotFoundError | CommissionStateError
+  >;
+  readonly cancelCommission: (
+    commissionId: string
+  ) => Effect.Effect<
+    CommissionRecord,
+    DbError | NotFoundError | CommissionStateError
+  >;
+  readonly listExpenses: (options?: {
+    readonly monthKey?: string;
+    readonly limit?: number;
+    readonly cursorIncurredAt?: string;
+    readonly cursorId?: string;
+  }) => Effect.Effect<
+    {
+      readonly expenses: ReadonlyArray<ShopExpense>;
+      readonly hasMore: boolean;
+    },
+    DbError
+  >;
+  readonly createExpense: (
+    input: CreateExpenseInput
+  ) => Effect.Effect<ShopExpense, DbError | ValidationError>;
+  readonly voidExpense: (
+    expenseId: string
+  ) => Effect.Effect<ShopExpense, DbError | NotFoundError>;
 }
 
 const MAX_NAME_LEN = 120;
@@ -518,6 +654,7 @@ interface DesignRow {
   readonly wholesale_price_micros: number | null;
   readonly retail_price_micros: number | null;
   readonly finished_stock_qty: number;
+  readonly local_stock_qty: number;
   readonly notes: string;
   readonly created_at: string;
   readonly updated_at: string;
@@ -594,6 +731,10 @@ interface SaleRow {
   readonly design_name: string;
   readonly quantity_sold: number;
   readonly channel: string;
+  readonly stock_source: string;
+  readonly commission_id: string | null;
+  readonly client_name: string;
+  readonly is_custom: number;
   readonly unit_price_micros: number;
   readonly total_revenue_micros: number;
   readonly unit_cost_micros: number;
@@ -601,6 +742,87 @@ interface SaleRow {
   readonly status: string;
   readonly notes: string;
   readonly sold_at: string;
+  readonly voided_at: string | null;
+}
+
+interface SalesDailyProfitRow {
+  readonly day_key: string;
+  readonly month_key: string;
+  readonly sold_qty: number;
+  readonly direct_revenue_micros: number;
+  readonly direct_cost_micros: number;
+  readonly wholesale_revenue_micros: number;
+  readonly wholesale_cost_micros: number;
+}
+
+interface ExpensesMonthlyRollupRow {
+  readonly month_key: string;
+  readonly expense_count: number;
+  readonly total_amount_micros: number;
+}
+
+interface ExpensesDailyRow {
+  readonly day_key: string;
+  readonly month_key: string;
+  readonly total_amount_micros: number;
+}
+
+interface LocalStockTransferRow {
+  readonly id: string;
+  readonly design_id: string;
+  readonly design_name: string;
+  readonly direction: string;
+  readonly quantity: number;
+  readonly studio_balance_after: number;
+  readonly local_balance_after: number;
+  readonly notes: string;
+  readonly created_at: string;
+}
+
+interface MaterialPurchasesMonthlyRollupRow {
+  readonly month_key: string;
+  readonly purchase_count: number;
+  readonly total_cost_micros: number;
+}
+
+interface CommissionRow {
+  readonly id: string;
+  readonly client_name: string;
+  readonly kind: string;
+  readonly design_id: string | null;
+  readonly title: string;
+  readonly quantity: number;
+  readonly unit_price_micros: number;
+  readonly total_price_micros: number;
+  readonly estimated_cost_micros: number;
+  readonly built_cost_micros: number | null;
+  readonly materials_deducted: number;
+  readonly status: string;
+  readonly sale_id: string | null;
+  readonly notes: string;
+  readonly created_at: string;
+  readonly ready_at: string | null;
+  readonly delivered_at: string | null;
+  readonly cancelled_at: string | null;
+}
+
+interface CommissionMaterialRow {
+  readonly commission_id: string;
+  readonly material_id: string;
+  readonly material_name: string;
+  readonly unit: string;
+  readonly qty_millis: number;
+  readonly unit_cost_micros: number;
+}
+
+interface ShopExpenseRow {
+  readonly id: string;
+  readonly title: string;
+  readonly amount_micros: number;
+  readonly category: string;
+  readonly notes: string;
+  readonly incurred_at: string;
+  readonly status: string;
   readonly voided_at: string | null;
 }
 
@@ -641,6 +863,12 @@ const decodeMovementKind = Schema.decodeUnknownSync(StockMovementKindSchema);
 const decodeBuildStatus = Schema.decodeUnknownSync(BuildStatusSchema);
 const decodeSaleChannel = Schema.decodeUnknownSync(SaleChannelSchema);
 const decodeSaleStatus = Schema.decodeUnknownSync(SaleStatusSchema);
+const decodeSaleStockSource = Schema.decodeUnknownSync(SaleStockSourceSchema);
+const decodeCommissionKind = Schema.decodeUnknownSync(CommissionKindSchema);
+const decodeCommissionStatus = Schema.decodeUnknownSync(CommissionStatusSchema);
+const decodeShopExpenseCategory = Schema.decodeUnknownSync(
+  ShopExpenseCategorySchema
+);
 const decodeFinishedStockAdjKind = Schema.decodeUnknownSync(
   FinishedStockAdjustmentKindSchema
 );
@@ -695,6 +923,7 @@ const mapDesignRow = (row: DesignRow): Design => ({
   wholesalePriceMicros: row.wholesale_price_micros,
   retailPriceMicros: row.retail_price_micros,
   finishedStockQty: row.finished_stock_qty,
+  localStockQty: row.local_stock_qty,
   notes: row.notes,
   createdAt: row.created_at,
   updatedAt: row.updated_at,
@@ -827,6 +1056,10 @@ const mapSaleRow = (row: SaleRow): SaleRecord => ({
   designName: row.design_name,
   quantitySold: row.quantity_sold,
   channel: decodeSaleChannel(row.channel),
+  stockSource: decodeSaleStockSource(row.stock_source),
+  commissionId: row.commission_id,
+  clientName: row.client_name,
+  isCustom: row.is_custom === 1,
   unitPriceMicros: row.unit_price_micros,
   totalRevenueMicros: row.total_revenue_micros,
   unitCostMicros: row.unit_cost_micros,
@@ -834,6 +1067,53 @@ const mapSaleRow = (row: SaleRow): SaleRecord => ({
   status: decodeSaleStatus(row.status),
   notes: row.notes,
   soldAt: row.sold_at,
+  voidedAt: row.voided_at,
+});
+
+const mapCommissionMaterialRow = (
+  row: CommissionMaterialRow
+): CommissionMaterial => ({
+  commissionId: row.commission_id,
+  materialId: row.material_id,
+  materialName: row.material_name,
+  unit: decodeMaterialUnit(row.unit),
+  qtyMillis: row.qty_millis,
+  unitCostMicros: row.unit_cost_micros,
+});
+
+const mapCommissionRow = (
+  row: CommissionRow,
+  materials: ReadonlyArray<CommissionMaterial>
+): CommissionRecord => ({
+  id: row.id,
+  clientName: row.client_name,
+  kind: decodeCommissionKind(row.kind),
+  designId: row.design_id,
+  title: row.title,
+  quantity: row.quantity,
+  unitPriceMicros: row.unit_price_micros,
+  totalPriceMicros: row.total_price_micros,
+  estimatedCostMicros: row.estimated_cost_micros,
+  builtCostMicros: row.built_cost_micros,
+  materialsDeducted: row.materials_deducted === 1,
+  status: decodeCommissionStatus(row.status),
+  saleId: row.sale_id,
+  notes: row.notes,
+  createdAt: row.created_at,
+  readyAt: row.ready_at,
+  deliveredAt: row.delivered_at,
+  cancelledAt: row.cancelled_at,
+  materials: [...materials],
+});
+
+const mapShopExpenseRow = (row: ShopExpenseRow): ShopExpense => ({
+  id: row.id,
+  title: row.title,
+  amountMicros: row.amount_micros,
+  category: decodeShopExpenseCategory(row.category),
+  notes: row.notes,
+  incurredAt: row.incurred_at,
+  status: decodeSaleStatus(row.status),
   voidedAt: row.voided_at,
 });
 
@@ -900,11 +1180,24 @@ const optionalTrimmed = (
   return Effect.succeed(trimmed);
 };
 
+const MAX_MONEY_MICROS = 10_000_000_000_000;
+
+const requireSafeMoneyMicros = (
+  value: number,
+  message: string,
+  min = 0
+): Effect.Effect<number, ValidationError> => {
+  if (!Number.isSafeInteger(value) || value < min || value > MAX_MONEY_MICROS) {
+    return Effect.fail(new ValidationError({ message }));
+  }
+  return Effect.succeed(value);
+};
+
 const requireNonNegativeInt = (
   value: number,
   label: string
 ): Effect.Effect<number, ValidationError> => {
-  if (!Number.isFinite(value) || !Number.isInteger(value) || value < 0) {
+  if (!Number.isSafeInteger(value) || value < 0) {
     return Effect.fail(
       new ValidationError({
         message: `${label} must be a non-negative integer`,
@@ -918,7 +1211,7 @@ const requirePositiveInt = (
   value: number,
   label: string
 ): Effect.Effect<number, ValidationError> => {
-  if (!Number.isFinite(value) || !Number.isInteger(value) || value <= 0) {
+  if (!Number.isSafeInteger(value) || value <= 0) {
     return Effect.fail(
       new ValidationError({ message: `${label} must be greater than zero` })
     );
@@ -1120,7 +1413,7 @@ const makeD1Service = (
   const loadActiveDesigns = withD1Client(getDb, (sql) =>
     Effect.gen(function* () {
       const rows = yield* sql<DesignRow>`
-        SELECT id, name, sku, category, wholesale_price_micros, retail_price_micros, finished_stock_qty, notes, created_at, updated_at, archived_at
+        SELECT id, name, sku, category, wholesale_price_micros, retail_price_micros, finished_stock_qty, local_stock_qty, notes, created_at, updated_at, archived_at
         FROM designs
         WHERE archived_at IS NULL
         ORDER BY name ASC
@@ -1266,13 +1559,69 @@ const makeD1Service = (
       return rowOpt.value;
     });
 
+  const resolveCustomCommissionMaterials = (
+    commissionId: string,
+    lines: ReadonlyArray<CommissionMaterialInput>,
+    manualCost: number
+  ) =>
+    Effect.gen(function* () {
+      const merged = new Map<string, number>();
+      for (const line of lines) {
+        if (!Number.isInteger(line.qtyMillis) || line.qtyMillis <= 0) {
+          return yield* new ValidationError({
+            message: "La cantidad de cada insumo debe ser mayor a cero.",
+          });
+        }
+        merged.set(
+          line.materialId,
+          (merged.get(line.materialId) ?? 0) + line.qtyMillis
+        );
+      }
+
+      const resolvedMaterials: Array<CommissionMaterial> = [];
+      let materialsCostMicros = 0;
+      for (const [materialId, qtyMillis] of merged.entries()) {
+        const mat = yield* getMaterialEffect(materialId);
+        if (mat.archivedAt !== null) {
+          return yield* new NotFoundError({
+            entity: "Material",
+            id: materialId,
+          });
+        }
+        materialsCostMicros += computeLineCostMicros(
+          qtyMillis,
+          mat.currentUnitCostMicros
+        );
+        resolvedMaterials.push({
+          commissionId,
+          materialId: mat.id,
+          materialName: mat.name,
+          unit: mat.unit,
+          qtyMillis,
+          unitCostMicros: mat.currentUnitCostMicros,
+        });
+      }
+
+      yield* requireSafeMoneyMicros(
+        manualCost,
+        "El costo estimado de insumos debe estar entre 0 y el límite permitido."
+      );
+      const estimatedCostMicros =
+        resolvedMaterials.length > 0 ? materialsCostMicros : manualCost;
+      yield* requireSafeMoneyMicros(
+        estimatedCostMicros,
+        "El costo estimado de insumos excede el límite permitido."
+      );
+      return { resolvedMaterials, estimatedCostMicros };
+    });
+
   const getDesignWithRecipeEffect = (id: string) =>
     Effect.gen(function* () {
       const [designOpt, recipeRows, photos] = yield* Effect.all([
         withD1Client(getDb, (sql) =>
           Effect.gen(function* () {
             const rows = yield* sql<DesignRow>`
-              SELECT id, name, sku, category, wholesale_price_micros, retail_price_micros, finished_stock_qty, notes, created_at, updated_at, archived_at
+              SELECT id, name, sku, category, wholesale_price_micros, retail_price_micros, finished_stock_qty, local_stock_qty, notes, created_at, updated_at, archived_at
               FROM designs
               WHERE id = ${id}
               LIMIT 1
@@ -1767,16 +2116,79 @@ const makeD1Service = (
         const category = input.category ?? existing.category;
         const unit = input.unit ?? existing.unit;
         const updatedAt = yield* nowIso;
-        let { archivedAt } = existing;
-        if (input.archived === true) {
-          archivedAt = existing.archivedAt ?? updatedAt;
-        } else if (input.archived === false) {
-          archivedAt = null;
+        const isArchivingMaterial = input.archived === true;
+        if (isArchivingMaterial) {
+          const activeCommissions = yield* withD1Client(
+            getDb,
+            (sql) =>
+              sql<{ readonly title: string; readonly client_name: string }>`
+              SELECT DISTINCT c.title, c.client_name
+              FROM commissions c
+              LEFT JOIN commission_materials cm ON cm.commission_id = c.id
+              LEFT JOIN recipe_lines rl ON rl.design_id = c.design_id
+              WHERE c.status IN (${"pending"}, ${"ready"})
+                AND (
+                  cm.material_id = ${id}
+                  OR (c.kind = ${"catalog"} AND c.status = ${"pending"} AND rl.material_id = ${id})
+                )
+              ORDER BY c.created_at DESC
+              LIMIT 5
+            `
+          );
+          if (activeCommissions.length > 0) {
+            const labels = activeCommissions
+              .map((c) => `«${c.title}» (${c.client_name})`)
+              .join(", ");
+            return yield* new ValidationError({
+              message: `No podés archivar este insumo porque está en un encargo activo (${labels}). Cancelá o entregá el encargo primero.`,
+            });
+          }
         }
 
         yield* withD1Client(getDb, (sql) => {
-          const stmts = [
-            sql`
+          let updateMaterialStmt = sql`
+            UPDATE materials
+            SET name = ${name},
+                category = ${category},
+                supplier_name = ${supplierName},
+                supplier_code = ${supplierCode},
+                unit = ${unit},
+                low_stock_threshold_millis = ${lowStockThresholdMillis},
+                current_unit_cost_micros = ${currentUnitCostMicros},
+                notes = ${notes},
+                updated_at = ${updatedAt}
+            WHERE id = ${id}
+          `;
+          if (isArchivingMaterial) {
+            updateMaterialStmt = sql`
+              UPDATE materials
+              SET name = CASE
+                    WHEN EXISTS (
+                      SELECT 1
+                      FROM commissions c
+                      LEFT JOIN commission_materials cm ON cm.commission_id = c.id
+                      LEFT JOIN recipe_lines rl ON rl.design_id = c.design_id
+                      WHERE c.status IN (${"pending"}, ${"ready"})
+                        AND (
+                          cm.material_id = materials.id
+                          OR (c.kind = ${"catalog"} AND c.status = ${"pending"} AND rl.material_id = materials.id)
+                        )
+                    ) THEN NULL
+                    ELSE ${name}
+                  END,
+                  category = ${category},
+                  supplier_name = ${supplierName},
+                  supplier_code = ${supplierCode},
+                  unit = ${unit},
+                  low_stock_threshold_millis = ${lowStockThresholdMillis},
+                  current_unit_cost_micros = ${currentUnitCostMicros},
+                  notes = ${notes},
+                  updated_at = ${updatedAt},
+                  archived_at = COALESCE(archived_at, ${updatedAt})
+              WHERE id = ${id}
+            `;
+          } else if (input.archived === false) {
+            updateMaterialStmt = sql`
               UPDATE materials
               SET name = ${name},
                   category = ${category},
@@ -1787,10 +2199,11 @@ const makeD1Service = (
                   current_unit_cost_micros = ${currentUnitCostMicros},
                   notes = ${notes},
                   updated_at = ${updatedAt},
-                  archived_at = ${archivedAt}
+                  archived_at = ${null}
               WHERE id = ${id}
-            `,
-          ];
+            `;
+          }
+          const stmts = [updateMaterialStmt];
           if (saveSupplier) {
             stmts.push(
               sql`
@@ -1816,29 +2229,22 @@ const makeD1Service = (
             );
           }
           return sql.batch(stmts);
-        });
+        }).pipe(
+          Effect.catchTag(
+            "DbQueryError",
+            (err): Effect.Effect<never, ValidationError | DbError> =>
+              isArchivingMaterial && err.message.includes("NOT NULL constraint")
+                ? Effect.fail(
+                    new ValidationError({
+                      message:
+                        "No podés archivar este insumo porque está en un encargo activo. Cancelá o entregá el encargo primero.",
+                    })
+                  )
+                : Effect.fail(err)
+          )
+        );
 
-        let { photoUrl } = existing;
-        if (photoAction.kind === "remove") {
-          photoUrl = null;
-        } else if (photoAction.kind === "replace") {
-          photoUrl = `/api/material-photos/${photoAction.photoId}`;
-        }
-
-        return {
-          ...existing,
-          name,
-          category,
-          supplierName,
-          supplierCode,
-          unit,
-          lowStockThresholdMillis,
-          currentUnitCostMicros,
-          notes,
-          photoUrl,
-          updatedAt,
-          archivedAt,
-        };
+        return yield* getMaterialEffect(id);
       }),
 
     getMaterialPhotoBinary: (photoId) =>
@@ -1889,17 +2295,69 @@ const makeD1Service = (
             message: `No podés eliminar este insumo porque se usa en ${names}. Quitalo de los materiales primero.`,
           });
         }
+        const activeCommissions = yield* withD1Client(
+          getDb,
+          (sql) =>
+            sql<{ readonly title: string; readonly client_name: string }>`
+            SELECT DISTINCT c.title, c.client_name
+            FROM commissions c
+            LEFT JOIN commission_materials cm ON cm.commission_id = c.id
+            LEFT JOIN recipe_lines rl ON rl.design_id = c.design_id
+            WHERE c.status IN (${"pending"}, ${"ready"})
+              AND (
+                cm.material_id = ${id}
+                OR (c.kind = ${"catalog"} AND c.status = ${"pending"} AND rl.material_id = ${id})
+              )
+            ORDER BY c.created_at DESC
+            LIMIT 5
+          `
+        );
+        if (activeCommissions.length > 0) {
+          const labels = activeCommissions
+            .map((c) => `«${c.title}» (${c.client_name})`)
+            .join(", ");
+          return yield* new ValidationError({
+            message: `No podés eliminar este insumo porque está en un encargo activo (${labels}). Cancelá o entregá el encargo primero.`,
+          });
+        }
         const deletedAt = yield* nowIso;
         yield* withD1Client(getDb, (sql) =>
           sql.batch([
             sql`
               UPDATE materials
               SET archived_at = ${deletedAt},
-                  updated_at = ${deletedAt}
+                  updated_at = ${deletedAt},
+                  name = CASE
+                    WHEN EXISTS (
+                      SELECT 1
+                      FROM commissions c
+                      LEFT JOIN commission_materials cm ON cm.commission_id = c.id
+                      LEFT JOIN recipe_lines rl ON rl.design_id = c.design_id
+                      WHERE c.status IN (${"pending"}, ${"ready"})
+                        AND (
+                          cm.material_id = materials.id
+                          OR (c.kind = ${"catalog"} AND c.status = ${"pending"} AND rl.material_id = materials.id)
+                        )
+                    ) THEN NULL
+                    ELSE name
+                  END
               WHERE id = ${id}
             `,
             sql`DELETE FROM material_photos WHERE material_id = ${id}`,
           ])
+        ).pipe(
+          Effect.catchTag(
+            "DbQueryError",
+            (err): Effect.Effect<never, ValidationError | DbError> =>
+              err.message.includes("NOT NULL constraint")
+                ? Effect.fail(
+                    new ValidationError({
+                      message:
+                        "No podés eliminar este insumo porque está en un encargo activo. Cancelá o entregá el encargo primero.",
+                    })
+                  )
+                : Effect.fail(err)
+          )
         );
         return { deletedId: id, name: existing.name };
       }),
@@ -1932,9 +2390,9 @@ const makeD1Service = (
           input.quantityMillis,
           "Purchase quantity"
         );
-        const totalCostMicros = yield* requireNonNegativeInt(
+        const totalCostMicros = yield* requireSafeMoneyMicros(
           input.totalCostMicros,
-          "Total cost"
+          "El costo total de la compra excede el límite permitido."
         );
         const notes = yield* optionalTrimmed(
           input.notes,
@@ -2328,6 +2786,27 @@ const makeD1Service = (
         const updatedAt = yield* nowIso;
         let { archivedAt } = existing;
         if (input.archived === true) {
+          if (existing.archivedAt === null) {
+            const pendingCommissions = yield* withD1Client(
+              getDb,
+              (sql) =>
+                sql<{ readonly title: string; readonly client_name: string }>`
+                SELECT title, client_name
+                FROM commissions
+                WHERE design_id = ${id} AND status = ${"pending"}
+                ORDER BY created_at DESC
+                LIMIT 5
+              `
+            );
+            if (pendingCommissions.length > 0) {
+              const labels = pendingCommissions
+                .map((c) => `«${c.title}» (${c.client_name})`)
+                .join(", ");
+              return yield* new ValidationError({
+                message: `No podés archivar este modelo porque tiene un encargo pendiente (${labels}). Armalo o cancelalo primero.`,
+              });
+            }
+          }
           archivedAt = existing.archivedAt ?? updatedAt;
         } else if (input.archived === false) {
           archivedAt = null;
@@ -2907,47 +3386,97 @@ const makeD1Service = (
       const cursorId = options.cursorId?.trim() ?? "";
       const hasCursor = cursorSoldAt.length > 0 && cursorId.length > 0;
 
-      return withD1Client(getDb, (sql) =>
-        Effect.gen(function* () {
-          const conditions = [sql`1 = 1`];
-          if (monthKey.length === 7) {
-            conditions.push(
-              sql`substr(datetime(sold_at, '-3 hours'), 1, 7) = ${monthKey}`
-            );
-          }
-          if (channel !== null) {
-            conditions.push(sql`channel = ${channel}`);
-          }
-          if (hasCursor) {
-            conditions.push(
-              sql`(sold_at < ${cursorSoldAt} OR (sold_at = ${cursorSoldAt} AND id < ${cursorId}))`
-            );
-          }
+      return Effect.gen(function* () {
+        const currentIso = monthKey === "__3m__" ? yield* nowIso : "";
+        const recentMonths =
+          monthKey === "__3m__" ? listRecentMonthKeys(currentIso, 3) : [];
+        return yield* withD1Client(getDb, (sql) =>
+          Effect.gen(function* () {
+            const conditions = [sql`1 = 1`];
+            if (monthKey === "__3m__" && recentMonths.length > 0) {
+              const [m0, m1, m2] = recentMonths;
+              conditions.push(
+                sql`substr(datetime(sold_at, '-3 hours'), 1, 7) IN (${m0 ?? ""}, ${m1 ?? ""}, ${m2 ?? ""})`
+              );
+            } else if (monthKey.length === 7) {
+              conditions.push(
+                sql`substr(datetime(sold_at, '-3 hours'), 1, 7) = ${monthKey}`
+              );
+            }
+            if (channel !== null) {
+              conditions.push(sql`channel = ${channel}`);
+            }
+            if (hasCursor) {
+              conditions.push(
+                sql`(sold_at < ${cursorSoldAt} OR (sold_at = ${cursorSoldAt} AND id < ${cursorId}))`
+              );
+            }
 
-          const rows = yield* sql<SaleRow>`
-            SELECT id, design_id, design_name, quantity_sold, channel,
-                   unit_price_micros, total_revenue_micros, unit_cost_micros, total_cost_micros,
-                   status, notes, sold_at, voided_at
-            FROM design_sales
-            WHERE ${sql.and(conditions)}
-            ORDER BY sold_at DESC, id DESC
-            LIMIT ${fetchLimit}
-          `;
-          const hasMore = rows.length > capped;
-          const sliced = hasMore ? rows.slice(0, capped) : rows;
-          return {
-            sales: sliced.map(mapSaleRow),
-            hasMore,
-          };
-        })
-      );
+            const rows = yield* sql<SaleRow>`
+              SELECT id, design_id, design_name, quantity_sold, channel,
+                     stock_source, commission_id, client_name, is_custom,
+                     unit_price_micros, total_revenue_micros, unit_cost_micros, total_cost_micros,
+                     status, notes, sold_at, voided_at
+              FROM design_sales
+              WHERE ${sql.and(conditions)}
+              ORDER BY sold_at DESC, id DESC
+              LIMIT ${fetchLimit}
+            `;
+            const hasMore = rows.length > capped;
+            const sliced = hasMore ? rows.slice(0, capped) : rows;
+            return {
+              sales: sliced.map(mapSaleRow),
+              hasMore,
+            };
+          })
+        );
+      });
     },
 
     getSalesAggregates: Effect.gen(function* () {
       const serverNowIso = yield* nowIso;
       return yield* withD1Client(getDb, (sql) =>
         Effect.gen(function* () {
-          const [monthlyRows, designRows] = yield* Effect.all([
+          const [latestSaleRows, latestExpenseRows] = yield* Effect.all([
+            sql<{ readonly latest_at: string | null }>`
+              SELECT MAX(sold_at) AS latest_at
+              FROM design_sales
+              WHERE status = ${"active"}
+            `,
+            sql<{ readonly latest_at: string | null }>`
+              SELECT MAX(incurred_at) AS latest_at
+              FROM shop_expenses
+              WHERE status = ${"active"}
+            `,
+          ]);
+          const latestSaleAt = latestSaleRows[0]?.latest_at ?? null;
+          const latestExpenseAt = latestExpenseRows[0]?.latest_at ?? null;
+          let anchorIso = serverNowIso;
+          if (latestSaleAt && latestExpenseAt) {
+            anchorIso =
+              latestSaleAt >= latestExpenseAt ? latestSaleAt : latestExpenseAt;
+          } else if (latestSaleAt) {
+            anchorIso = latestSaleAt;
+          } else if (latestExpenseAt) {
+            anchorIso = latestExpenseAt;
+          }
+          const anchorMs = Date.parse(anchorIso);
+          const cutoffMs =
+            (Number.isFinite(anchorMs) ? anchorMs : Date.now()) -
+            1094 * 86_400_000 -
+            3 * 60 * 60 * 1000;
+          const sharedCutoffDayKey = new Date(cutoffMs)
+            .toISOString()
+            .slice(0, 10);
+
+          const [
+            monthlyRows,
+            designRows,
+            dailyRows,
+            expenseRows,
+            expenseDailyRows,
+            purchaseRows,
+          ] = yield* Effect.all([
             sql<SalesMonthlyRollupRow>`
               SELECT substr(datetime(sold_at, '-3 hours'), 1, 7) AS month_key,
                      channel,
@@ -2969,6 +3498,49 @@ const makeD1Service = (
               INNER JOIN designs d ON d.id = s.design_id AND d.archived_at IS NULL
               WHERE s.status = ${"active"}
               GROUP BY s.design_id
+            `,
+            sql<SalesDailyProfitRow>`
+              SELECT substr(datetime(sold_at, '-3 hours'), 1, 10) AS day_key,
+                     substr(datetime(sold_at, '-3 hours'), 1, 7) AS month_key,
+                     COALESCE(SUM(quantity_sold), 0) AS sold_qty,
+                     COALESCE(SUM(CASE WHEN channel = 'direct' THEN total_revenue_micros ELSE 0 END), 0) AS direct_revenue_micros,
+                     COALESCE(SUM(CASE WHEN channel = 'direct' THEN total_cost_micros ELSE 0 END), 0) AS direct_cost_micros,
+                     COALESCE(SUM(CASE WHEN channel = 'wholesale' THEN total_revenue_micros ELSE 0 END), 0) AS wholesale_revenue_micros,
+                     COALESCE(SUM(CASE WHEN channel = 'wholesale' THEN total_cost_micros ELSE 0 END), 0) AS wholesale_cost_micros
+              FROM design_sales
+              WHERE status = ${"active"}
+                AND substr(datetime(sold_at, '-3 hours'), 1, 10) >= ${sharedCutoffDayKey}
+              GROUP BY day_key, month_key
+              ORDER BY day_key DESC
+              LIMIT 1096
+            `,
+            sql<ExpensesMonthlyRollupRow>`
+              SELECT substr(datetime(incurred_at, '-3 hours'), 1, 7) AS month_key,
+                     COUNT(*) AS expense_count,
+                     COALESCE(SUM(amount_micros), 0) AS total_amount_micros
+              FROM shop_expenses
+              WHERE status = ${"active"}
+              GROUP BY month_key
+              ORDER BY month_key DESC
+            `,
+            sql<ExpensesDailyRow>`
+              SELECT substr(datetime(incurred_at, '-3 hours'), 1, 10) AS day_key,
+                     substr(datetime(incurred_at, '-3 hours'), 1, 7) AS month_key,
+                     COALESCE(SUM(amount_micros), 0) AS total_amount_micros
+              FROM shop_expenses
+              WHERE status = ${"active"}
+                AND substr(datetime(incurred_at, '-3 hours'), 1, 10) >= ${sharedCutoffDayKey}
+              GROUP BY day_key, month_key
+              ORDER BY day_key DESC
+              LIMIT 1096
+            `,
+            sql<MaterialPurchasesMonthlyRollupRow>`
+              SELECT substr(datetime(recorded_at, '-3 hours'), 1, 7) AS month_key,
+                     COUNT(*) AS purchase_count,
+                     COALESCE(SUM(total_cost_micros), 0) AS total_cost_micros
+              FROM material_price_history
+              GROUP BY month_key
+              ORDER BY month_key DESC
             `,
           ]);
 
@@ -2992,34 +3564,83 @@ const makeD1Service = (
             })
           );
 
-          return { monthlyRollups, designTotals, serverNowIso };
+          const dailyProfitSeries: Array<SalesDailyProfitPoint> = dailyRows.map(
+            (row) => ({
+              dayKey: row.day_key,
+              monthKey: row.month_key,
+              soldQty: row.sold_qty,
+              directRevenueMicros: row.direct_revenue_micros,
+              directCostMicros: row.direct_cost_micros,
+              wholesaleRevenueMicros: row.wholesale_revenue_micros,
+              wholesaleCostMicros: row.wholesale_cost_micros,
+            })
+          );
+
+          const expensesMonthlyRollups: Array<ExpensesMonthlyRollup> =
+            expenseRows.map((row) => ({
+              monthKey: row.month_key,
+              expenseCount: row.expense_count,
+              totalAmountMicros: row.total_amount_micros,
+            }));
+
+          const expensesDailySeries: Array<ExpensesDailyPoint> =
+            expenseDailyRows.map((row) => ({
+              dayKey: row.day_key,
+              monthKey: row.month_key,
+              totalAmountMicros: row.total_amount_micros,
+            }));
+
+          const materialPurchasesMonthlyRollups: Array<MaterialPurchasesMonthlyRollup> =
+            purchaseRows.map((row) => ({
+              monthKey: row.month_key,
+              purchaseCount: row.purchase_count,
+              totalCostMicros: row.total_cost_micros,
+            }));
+
+          return {
+            monthlyRollups,
+            designTotals,
+            dailyProfitSeries,
+            expensesMonthlyRollups,
+            expensesDailySeries,
+            materialPurchasesMonthlyRollups,
+            serverNowIso,
+          };
         })
       );
     }),
 
     recordSale: (input) =>
       Effect.gen(function* () {
-        if (!Number.isInteger(input.quantitySold) || input.quantitySold <= 0) {
+        if (
+          !Number.isSafeInteger(input.quantitySold) ||
+          input.quantitySold <= 0
+        ) {
           return yield* new ValidationError({
             message:
               "La cantidad vendida debe ser un número entero mayor a cero",
           });
         }
         const { quantitySold } = input;
-        if (
-          !Number.isInteger(input.unitPriceMicros) ||
-          input.unitPriceMicros < 0
-        ) {
-          return yield* new ValidationError({
-            message: "El precio unitario debe ser mayor o igual a cero",
-          });
-        }
-        const { unitPriceMicros } = input;
+        const unitPriceMicros = yield* requireSafeMoneyMicros(
+          input.unitPriceMicros,
+          "El precio unitario debe estar entre 0 y el límite permitido."
+        );
+        const checkedTotalRevenue = yield* requireSafeMoneyMicros(
+          unitPriceMicros * quantitySold,
+          "El monto total de la venta excede el límite permitido."
+        );
         const notes = yield* optionalTrimmed(
           input.notes,
           "Notas de venta",
           MAX_NOTES_LEN
         );
+        const clientName = yield* optionalTrimmed(
+          input.clientName,
+          "Clienta",
+          MAX_NAME_LEN
+        );
+        const stockSource: "studio" | "local" = input.stockSource ?? "studio";
         const designWrap = yield* getDesignWithRecipeEffect(input.designId);
         if (designWrap.design.archivedAt !== null) {
           return yield* new NotFoundError({
@@ -3027,11 +3648,17 @@ const makeD1Service = (
             id: input.designId,
           });
         }
-        if (designWrap.design.finishedStockQty < quantitySold) {
+        const currentAvailable =
+          stockSource === "local"
+            ? designWrap.design.localStockQty
+            : designWrap.design.finishedStockQty;
+        if (currentAvailable < quantitySold) {
+          const locationLabel =
+            stockSource === "local" ? "en el local" : "en stock";
           return yield* new InsufficientFinishedStockError({
-            message: `No hay suficiente stock terminado de «${designWrap.design.name}» (tenés ${designWrap.design.finishedStockQty} en stock)`,
+            message: `No hay suficiente stock de «${designWrap.design.name}» (tenés ${currentAvailable} ${locationLabel})`,
             designId: designWrap.design.id,
-            availableQty: designWrap.design.finishedStockQty,
+            availableQty: currentAvailable,
             requestedQty: quantitySold,
           });
         }
@@ -3039,29 +3666,51 @@ const makeD1Service = (
         const saleId = yield* makeId("sal");
         const soldAt = yield* nowIso;
         const { unitCostMicros } = designWrap;
-        const totalCostMicros = unitCostMicros * quantitySold;
-        const totalRevenueMicros = unitPriceMicros * quantitySold;
+        const totalCostMicros = yield* requireSafeMoneyMicros(
+          unitCostMicros * quantitySold,
+          "El costo total de la venta excede el límite permitido."
+        );
+        const totalRevenueMicros = checkedTotalRevenue;
 
         yield* withD1Client(getDb, (sql) =>
           sql.batch([
-            sql`
-              UPDATE designs
-              SET finished_stock_qty = finished_stock_qty - ${quantitySold},
-                  updated_at = ${soldAt}
-              WHERE id = ${designWrap.design.id} AND archived_at IS NULL
-            `,
+            stockSource === "local"
+              ? sql`
+                  UPDATE designs
+                  SET local_stock_qty = local_stock_qty - ${quantitySold},
+                      updated_at = ${soldAt}
+                  WHERE id = ${designWrap.design.id} AND archived_at IS NULL
+                `
+              : sql`
+                  UPDATE designs
+                  SET finished_stock_qty = finished_stock_qty - ${quantitySold},
+                      updated_at = ${soldAt}
+                  WHERE id = ${designWrap.design.id} AND archived_at IS NULL
+                `,
             sql`
               INSERT INTO design_sales (
                 id, design_id, design_name, quantity_sold, channel,
+                stock_source, commission_id, client_name, is_custom,
                 unit_price_micros, total_revenue_micros, unit_cost_micros, total_cost_micros,
                 status, notes, sold_at, voided_at
               ) VALUES (
                 ${saleId},
                 (SELECT id FROM designs WHERE id = ${designWrap.design.id} AND archived_at IS NULL),
                 ${designWrap.design.name},
-                ${quantitySold}, ${input.channel},
-                ${unitPriceMicros}, ${totalRevenueMicros}, ${unitCostMicros}, ${totalCostMicros},
-                ${"active"}, ${notes}, ${soldAt}, ${null}
+                ${quantitySold},
+                ${input.channel},
+                ${stockSource},
+                ${null},
+                ${clientName},
+                ${0},
+                ${unitPriceMicros},
+                ${totalRevenueMicros},
+                ${unitCostMicros},
+                ${totalCostMicros},
+                ${"active"},
+                ${notes},
+                ${soldAt},
+                ${null}
               )
             `,
           ])
@@ -3094,9 +3743,17 @@ const makeD1Service = (
                 ).pipe(
                   Effect.catchTag("NotFoundError", () => Effect.succeed(null))
                 );
-                const availableQty = fresh ? fresh.design.finishedStockQty : 0;
+                let availableQty = 0;
+                if (fresh) {
+                  availableQty =
+                    stockSource === "local"
+                      ? fresh.design.localStockQty
+                      : fresh.design.finishedStockQty;
+                }
+                const locationLabel =
+                  stockSource === "local" ? "en el local" : "en stock";
                 return yield* new InsufficientFinishedStockError({
-                  message: `No hay suficiente stock terminado de «${designWrap.design.name}» (tenés ${availableQty} en stock)`,
+                  message: `No hay suficiente stock de «${designWrap.design.name}» (tenés ${availableQty} ${locationLabel})`,
                   designId: designWrap.design.id,
                   availableQty,
                   requestedQty: quantitySold,
@@ -3112,6 +3769,10 @@ const makeD1Service = (
           designName: designWrap.design.name,
           quantitySold,
           channel: input.channel,
+          stockSource,
+          commissionId: null,
+          clientName,
+          isCustom: false,
           unitPriceMicros,
           totalRevenueMicros,
           unitCostMicros,
@@ -3129,6 +3790,7 @@ const makeD1Service = (
           Effect.gen(function* () {
             const rows = yield* sql<SaleRow>`
               SELECT id, design_id, design_name, quantity_sold, channel,
+                     stock_source, commission_id, client_name, is_custom,
                      unit_price_micros, total_revenue_micros, unit_cost_micros, total_cost_micros,
                      status, notes, sold_at, voided_at
               FROM design_sales
@@ -3152,8 +3814,81 @@ const makeD1Service = (
         const voidedAt = yield* nowIso;
         const adjId = yield* makeId("fsa");
 
-        yield* withD1Client(getDb, (sql) =>
-          sql.batch([
+        yield* withD1Client(getDb, (sql) => {
+          if (sale.stockSource === "commission") {
+            const stmts = [
+              sql`
+                UPDATE design_sales
+                SET status = ${"voided"}, voided_at = ${voidedAt}
+                WHERE id = ${saleId} AND status = ${"active"}
+              `,
+              sql`
+                INSERT INTO finished_stock_adjustments (
+                  id, design_id, design_name, kind, delta_qty, balance_after,
+                  reference_id, notes, created_at
+                ) VALUES (
+                  ${adjId},
+                  ${sale.designId},
+                  ${sale.designName},
+                  ${"sale_void"},
+                  ${sale.quantitySold},
+                  ${0},
+                  ${saleId},
+                  ${`Venta de encargo anulada: ${sale.designName}`},
+                  ${voidedAt}
+                )
+              `,
+            ];
+            if (sale.commissionId !== null) {
+              stmts.push(
+                sql`
+                  UPDATE commissions
+                  SET status = ${"ready"}, sale_id = ${null}, delivered_at = ${null}
+                  WHERE id = ${sale.commissionId} AND sale_id = ${saleId}
+                `,
+                sql`
+                  UPDATE materials
+                  SET archived_at = NULL,
+                      updated_at = ${voidedAt}
+                  WHERE archived_at IS NOT NULL
+                    AND id IN (
+                      SELECT material_id
+                      FROM commission_materials
+                      WHERE commission_id = ${sale.commissionId}
+                    )
+                `
+              );
+            }
+            return sql.batch(stmts);
+          }
+
+          if (sale.stockSource === "local") {
+            return sql.batch([
+              sql`
+                UPDATE design_sales
+                SET status = ${"voided"}, voided_at = ${voidedAt}
+                WHERE id = ${saleId} AND status = ${"active"}
+              `,
+              sql`
+                UPDATE designs
+                SET local_stock_qty = local_stock_qty + ${sale.quantitySold},
+                    updated_at = ${voidedAt}
+                WHERE id = ${sale.designId}
+              `,
+              sql`
+                INSERT INTO finished_stock_adjustments (
+                  id, design_id, design_name, kind, delta_qty, balance_after,
+                  reference_id, notes, created_at
+                )
+                SELECT ${adjId}, id, name, ${"sale_void"}, ${sale.quantitySold}, local_stock_qty,
+                       ${saleId}, ${`Venta en local anulada de ${sale.designName}`}, ${voidedAt}
+                FROM designs
+                WHERE id = ${sale.designId}
+              `,
+            ]);
+          }
+
+          return sql.batch([
             sql`
               UPDATE design_sales
               SET status = ${"voided"}, voided_at = ${voidedAt}
@@ -3175,8 +3910,8 @@ const makeD1Service = (
               FROM designs
               WHERE id = ${sale.designId}
             `,
-          ])
-        ).pipe(
+          ]);
+        }).pipe(
           Effect.catchTag(
             "DbQueryError",
             (
@@ -3317,6 +4052,1143 @@ const makeD1Service = (
           design: updatedDesign,
           adjustment: adjustmentRow.value,
         };
+      }),
+
+    transferLocalStock: (input) =>
+      Effect.gen(function* () {
+        const notes = yield* optionalTrimmed(
+          input.notes,
+          "Notas de traslado",
+          MAX_NOTES_LEN
+        );
+        if (input.items.length === 0) {
+          return yield* new ValidationError({
+            message: "Elegí al menos un modelo para mover.",
+          });
+        }
+
+        const mergedByDesign = new Map<string, number>();
+        for (const item of input.items) {
+          if (!Number.isInteger(item.quantity) || item.quantity <= 0) {
+            return yield* new ValidationError({
+              message: "La cantidad a mover debe ser un entero mayor a cero.",
+            });
+          }
+          mergedByDesign.set(
+            item.designId,
+            (mergedByDesign.get(item.designId) ?? 0) + item.quantity
+          );
+        }
+
+        const prepared: Array<{
+          readonly designWrap: DesignWithRecipe;
+          readonly quantity: number;
+          readonly transferId: string;
+        }> = [];
+
+        for (const [designId, quantity] of mergedByDesign.entries()) {
+          const designWrap = yield* getDesignWithRecipeEffect(designId);
+          if (designWrap.design.archivedAt !== null) {
+            return yield* new NotFoundError({ entity: "Design", id: designId });
+          }
+          const available =
+            input.direction === "to_local"
+              ? designWrap.design.finishedStockQty
+              : designWrap.design.localStockQty;
+          if (available < quantity) {
+            const whereLabel =
+              input.direction === "to_local" ? "en taller" : "en el local";
+            return yield* new InsufficientFinishedStockError({
+              message: `No tenés suficientes unidades de «${designWrap.design.name}» (${available} ${whereLabel}).`,
+              designId,
+              availableQty: available,
+              requestedQty: quantity,
+            });
+          }
+          const transferId = yield* makeId("ltr");
+          prepared.push({ designWrap, quantity, transferId });
+        }
+
+        const createdAt = yield* nowIso;
+        const deltaStudio = input.direction === "to_local" ? -1 : 1;
+        const deltaLocal = input.direction === "to_local" ? 1 : -1;
+
+        yield* withD1Client(getDb, (sql) =>
+          sql.batch(
+            prepared.flatMap(({ designWrap, quantity, transferId }) => [
+              sql`
+                UPDATE designs
+                SET finished_stock_qty = finished_stock_qty + ${deltaStudio * quantity},
+                    local_stock_qty = local_stock_qty + ${deltaLocal * quantity},
+                    updated_at = ${createdAt}
+                WHERE id = ${designWrap.design.id} AND archived_at IS NULL
+              `,
+              sql`
+                INSERT INTO local_stock_transfers (
+                  id, design_id, design_name, direction, quantity,
+                  studio_balance_after, local_balance_after, notes, created_at
+                ) VALUES (
+                  ${transferId},
+                  (SELECT id FROM designs WHERE id = ${designWrap.design.id} AND archived_at IS NULL),
+                  ${designWrap.design.name},
+                  ${input.direction},
+                  ${quantity},
+                  COALESCE((SELECT finished_stock_qty FROM designs WHERE id = ${designWrap.design.id} AND archived_at IS NULL), 0),
+                  COALESCE((SELECT local_stock_qty FROM designs WHERE id = ${designWrap.design.id} AND archived_at IS NULL), 0),
+                  ${notes},
+                  ${createdAt}
+                )
+              `,
+            ])
+          )
+        ).pipe(
+          Effect.catchTag(
+            "DbQueryError",
+            (
+              err
+            ): Effect.Effect<
+              never,
+              InsufficientFinishedStockError | NotFoundError | DbError
+            > => {
+              const [first] = prepared;
+              if (err.message.includes("NOT NULL constraint")) {
+                return Effect.fail(
+                  new NotFoundError({
+                    entity: "Design",
+                    id: first?.designWrap.design.id ?? "",
+                  })
+                );
+              }
+              if (!(
+                err.message.includes("ConstraintError") ||
+                err.message.includes("CHECK constraint")
+              )) {
+                return Effect.fail(err);
+              }
+              return Effect.fail(
+                new InsufficientFinishedStockError({
+                  message:
+                    "El stock cambió mientras movías las piezas. Probá de nuevo.",
+                  designId: first?.designWrap.design.id ?? "",
+                  availableQty: 0,
+                  requestedQty: first?.quantity ?? 1,
+                })
+              );
+            }
+          )
+        );
+
+        const transferIds = prepared.map((p) => p.transferId);
+        const transfers = yield* withD1Client(getDb, (sql) =>
+          Effect.gen(function* () {
+            const list: Array<LocalStockTransfer> = [];
+            for (const tid of transferIds) {
+              const rows = yield* sql<LocalStockTransferRow>`
+                SELECT id, design_id, design_name, direction, quantity,
+                       studio_balance_after, local_balance_after, notes, created_at
+                FROM local_stock_transfers
+                WHERE id = ${tid}
+                LIMIT 1
+              `;
+              const [row] = rows;
+              if (row) {
+                list.push({
+                  id: row.id,
+                  designId: row.design_id,
+                  designName: row.design_name,
+                  direction:
+                    row.direction === "from_local" ? "from_local" : "to_local",
+                  quantity: row.quantity,
+                  studioBalanceAfter: row.studio_balance_after,
+                  localBalanceAfter: row.local_balance_after,
+                  notes: row.notes,
+                  createdAt: row.created_at,
+                });
+              }
+            }
+            return list;
+          })
+        );
+
+        return { transfers };
+      }),
+
+    listCommissions: (options = {}) =>
+      withD1Client(getDb, (sql) =>
+        Effect.gen(function* () {
+          const includeClosed = options.includeClosed ?? false;
+          const rows = includeClosed
+            ? yield* sql<CommissionRow>`
+                SELECT id, client_name, kind, design_id, title, quantity,
+                       unit_price_micros, total_price_micros, estimated_cost_micros,
+                       built_cost_micros, materials_deducted, status, sale_id,
+                       notes, created_at, ready_at, delivered_at, cancelled_at
+                FROM commissions
+                ORDER BY CASE status
+                  WHEN 'ready' THEN 0
+                  WHEN 'pending' THEN 1
+                  WHEN 'delivered' THEN 2
+                  ELSE 3
+                END ASC, created_at DESC, id DESC
+                LIMIT ${DEFAULT_LIMIT}
+              `
+            : yield* sql<CommissionRow>`
+                SELECT id, client_name, kind, design_id, title, quantity,
+                       unit_price_micros, total_price_micros, estimated_cost_micros,
+                       built_cost_micros, materials_deducted, status, sale_id,
+                       notes, created_at, ready_at, delivered_at, cancelled_at
+                FROM commissions
+                WHERE status IN (${"pending"}, ${"ready"})
+                ORDER BY CASE status WHEN 'ready' THEN 0 ELSE 1 END ASC, created_at DESC, id DESC
+                LIMIT ${DEFAULT_LIMIT}
+              `;
+
+          if (rows.length === 0) return [];
+
+          const matRows = includeClosed
+            ? yield* sql<CommissionMaterialRow>`
+                SELECT commission_id, material_id, material_name, unit, qty_millis, unit_cost_micros
+                FROM commission_materials
+                WHERE commission_id IN (
+                  SELECT id
+                  FROM commissions
+                  ORDER BY CASE status
+                    WHEN 'ready' THEN 0
+                    WHEN 'pending' THEN 1
+                    WHEN 'delivered' THEN 2
+                    ELSE 3
+                  END ASC, created_at DESC, id DESC
+                  LIMIT ${DEFAULT_LIMIT}
+                )
+                ORDER BY commission_id ASC, material_name ASC
+              `
+            : yield* sql<CommissionMaterialRow>`
+                SELECT commission_id, material_id, material_name, unit, qty_millis, unit_cost_micros
+                FROM commission_materials
+                WHERE commission_id IN (
+                  SELECT id
+                  FROM commissions
+                  WHERE status IN (${"pending"}, ${"ready"})
+                  ORDER BY CASE status WHEN 'ready' THEN 0 ELSE 1 END ASC, created_at DESC, id DESC
+                  LIMIT ${DEFAULT_LIMIT}
+                )
+                ORDER BY commission_id ASC, material_name ASC
+              `;
+          const matsByCommission = new Map<string, Array<CommissionMaterial>>();
+          for (const mr of matRows) {
+            const mapped = mapCommissionMaterialRow(mr);
+            const list = matsByCommission.get(mapped.commissionId);
+            if (list) {
+              list.push(mapped);
+            } else {
+              matsByCommission.set(mapped.commissionId, [mapped]);
+            }
+          }
+
+          return rows.map((row) =>
+            mapCommissionRow(row, matsByCommission.get(row.id) ?? [])
+          );
+        })
+      ),
+
+    createCommission: (input) =>
+      Effect.gen(function* () {
+        const clientName = yield* requireTrimmed(
+          input.clientName,
+          "Nombre de clienta",
+          MAX_NAME_LEN
+        );
+        const notes = yield* optionalTrimmed(
+          input.notes,
+          "Notas del encargo",
+          MAX_NOTES_LEN
+        );
+        const quantity = input.quantity ?? 1;
+        if (!Number.isSafeInteger(quantity) || quantity <= 0) {
+          return yield* new ValidationError({
+            message: "La cantidad del encargo debe ser un entero mayor a cero.",
+          });
+        }
+        yield* requireSafeMoneyMicros(
+          input.unitPriceMicros,
+          "El precio debe estar entre 0 y el límite permitido."
+        );
+
+        const totalPriceMicros = yield* requireSafeMoneyMicros(
+          input.unitPriceMicros * quantity,
+          "El precio total excede el límite permitido."
+        );
+
+        const commissionId = yield* makeId("com");
+        const createdAt = yield* nowIso;
+
+        if (input.kind === "catalog") {
+          const designId = input.designId?.trim() ?? "";
+          if (designId.length === 0) {
+            return yield* new ValidationError({
+              message: "Elegí un modelo del catálogo para el encargo.",
+            });
+          }
+          const designWrap = yield* getDesignWithRecipeEffect(designId);
+          if (designWrap.design.archivedAt !== null) {
+            return yield* new NotFoundError({ entity: "Design", id: designId });
+          }
+          const customTitle = input.title?.trim() ?? "";
+          const title =
+            customTitle.length > 0 ? customTitle : designWrap.design.name;
+          const estimatedCostMicros = yield* requireSafeMoneyMicros(
+            designWrap.unitCostMicros * quantity,
+            "El costo estimado excede el límite permitido."
+          );
+
+          yield* withD1Client(
+            getDb,
+            (sql) =>
+              sql`
+              INSERT INTO commissions (
+                id, client_name, kind, design_id, title, quantity,
+                unit_price_micros, total_price_micros, estimated_cost_micros,
+                built_cost_micros, materials_deducted, status, sale_id,
+                notes, created_at, ready_at, delivered_at, cancelled_at
+              ) VALUES (
+                ${commissionId}, ${clientName}, ${"catalog"}, ${designWrap.design.id},
+                ${title}, ${quantity}, ${input.unitPriceMicros}, ${totalPriceMicros},
+                ${estimatedCostMicros}, ${null}, ${0}, ${"pending"}, ${null},
+                ${notes}, ${createdAt}, ${null}, ${null}, ${null}
+              )
+            `
+          );
+
+          return {
+            id: commissionId,
+            clientName,
+            kind: "catalog" as const,
+            designId: designWrap.design.id,
+            title,
+            quantity,
+            unitPriceMicros: input.unitPriceMicros,
+            totalPriceMicros,
+            estimatedCostMicros,
+            builtCostMicros: null,
+            materialsDeducted: false,
+            status: "pending" as const,
+            saleId: null,
+            notes,
+            createdAt,
+            readyAt: null,
+            deliveredAt: null,
+            cancelledAt: null,
+            materials: [],
+          };
+        }
+
+        const title = yield* requireTrimmed(
+          input.title ?? "",
+          "Descripción de la pieza",
+          MAX_NAME_LEN
+        );
+        const { resolvedMaterials, estimatedCostMicros } =
+          yield* resolveCustomCommissionMaterials(
+            commissionId,
+            input.materials ?? [],
+            input.manualCostMicros ?? 0
+          );
+
+        yield* withD1Client(getDb, (sql) =>
+          sql.batch([
+            sql`
+              INSERT INTO commissions (
+                id, client_name, kind, design_id, title, quantity,
+                unit_price_micros, total_price_micros, estimated_cost_micros,
+                built_cost_micros, materials_deducted, status, sale_id,
+                notes, created_at, ready_at, delivered_at, cancelled_at
+              ) VALUES (
+                ${commissionId}, ${clientName}, ${"custom"}, ${null},
+                ${title}, ${quantity}, ${input.unitPriceMicros}, ${totalPriceMicros},
+                ${estimatedCostMicros}, ${null}, ${0}, ${"pending"}, ${null},
+                ${notes}, ${createdAt}, ${null}, ${null}, ${null}
+              )
+            `,
+            ...resolvedMaterials.map(
+              (m) => sql`
+                INSERT INTO commission_materials (
+                  commission_id, material_id, material_name, unit, qty_millis, unit_cost_micros
+                ) VALUES (
+                  ${commissionId},
+                  (SELECT id FROM materials WHERE id = ${m.materialId} AND archived_at IS NULL),
+                  ${m.materialName},
+                  ${m.unit},
+                  ${m.qtyMillis},
+                  ${m.unitCostMicros}
+                )
+              `
+            ),
+          ])
+        ).pipe(
+          Effect.catchTag(
+            "DbQueryError",
+            (err): Effect.Effect<never, ValidationError | DbError> =>
+              err.message.includes("NOT NULL constraint")
+                ? Effect.fail(
+                    new ValidationError({
+                      message:
+                        "Uno de los insumos elegidos fue eliminado o archivado. Actualizá e intentá de nuevo.",
+                    })
+                  )
+                : Effect.fail(err)
+          )
+        );
+
+        return {
+          id: commissionId,
+          clientName,
+          kind: "custom" as const,
+          designId: null,
+          title,
+          quantity,
+          unitPriceMicros: input.unitPriceMicros,
+          totalPriceMicros,
+          estimatedCostMicros,
+          builtCostMicros: null,
+          materialsDeducted: false,
+          status: "pending" as const,
+          saleId: null,
+          notes,
+          createdAt,
+          readyAt: null,
+          deliveredAt: null,
+          cancelledAt: null,
+          materials: resolvedMaterials,
+        };
+      }),
+
+    buildCommission: (commissionId) =>
+      Effect.gen(function* () {
+        const commOpt = yield* withD1Client(getDb, (sql) =>
+          Effect.gen(function* () {
+            const rows = yield* sql<CommissionRow>`
+              SELECT id, client_name, kind, design_id, title, quantity,
+                     unit_price_micros, total_price_micros, estimated_cost_micros,
+                     built_cost_micros, materials_deducted, status, sale_id,
+                     notes, created_at, ready_at, delivered_at, cancelled_at
+              FROM commissions
+              WHERE id = ${commissionId}
+              LIMIT 1
+            `;
+            const [row] = rows;
+            if (!row) return Option.none();
+            const matRows = yield* sql<CommissionMaterialRow>`
+              SELECT commission_id, material_id, material_name, unit, qty_millis, unit_cost_micros
+              FROM commission_materials
+              WHERE commission_id = ${commissionId}
+              ORDER BY material_name ASC
+            `;
+            return Option.some(
+              mapCommissionRow(row, matRows.map(mapCommissionMaterialRow))
+            );
+          })
+        );
+        if (Option.isNone(commOpt)) {
+          return yield* new NotFoundError({
+            entity: "Commission",
+            id: commissionId,
+          });
+        }
+        const comm = commOpt.value;
+        if (comm.status !== "pending") {
+          return yield* new CommissionStateError({
+            id: commissionId,
+            message: "Este encargo ya no está pendiente de armado.",
+          });
+        }
+
+        const requiredLines: Array<{
+          readonly materialId: string;
+          readonly qtyMillis: number;
+        }> = [];
+        if (comm.kind === "catalog" && comm.designId) {
+          const designWrap = yield* getDesignWithRecipeEffect(
+            comm.designId
+          ).pipe(Effect.catchTag("NotFoundError", () => Effect.succeed(null)));
+          if (!designWrap || designWrap.recipe.length === 0) {
+            return yield* new CommissionStateError({
+              id: commissionId,
+              message:
+                "Este modelo todavía no tiene materiales cargados. Agregá sus materiales antes de armarlo.",
+            });
+          }
+          for (const line of designWrap.recipe) {
+            requiredLines.push({
+              materialId: line.materialId,
+              qtyMillis: line.qtyPerUnitMillis * comm.quantity,
+            });
+          }
+        } else {
+          for (const m of comm.materials) {
+            requiredLines.push({
+              materialId: m.materialId,
+              qtyMillis: m.qtyMillis,
+            });
+          }
+        }
+
+        const readyAt = yield* nowIso;
+
+        if (requiredLines.length === 0) {
+          const builtCostMicros = yield* requireSafeMoneyMicros(
+            comm.estimatedCostMicros,
+            "El costo total de insumos excede el límite permitido."
+          );
+          yield* withD1Client(
+            getDb,
+            (sql) =>
+              sql`
+              UPDATE commissions
+              SET status = CASE WHEN status = ${"pending"} THEN ${"ready"} ELSE NULL END,
+                  materials_deducted = ${0},
+                  built_cost_micros = ${builtCostMicros},
+                  ready_at = ${readyAt}
+              WHERE id = ${commissionId}
+            `
+          ).pipe(
+            Effect.catchTag(
+              "DbQueryError",
+              (err): Effect.Effect<never, CommissionStateError | DbError> =>
+                err.message.includes("NOT NULL constraint")
+                  ? Effect.fail(
+                      new CommissionStateError({
+                        id: commissionId,
+                        message: "Este encargo ya no está pendiente de armado.",
+                      })
+                    )
+                  : Effect.fail(err)
+            )
+          );
+          return {
+            ...comm,
+            status: "ready" as const,
+            materialsDeducted: false,
+            builtCostMicros,
+            readyAt,
+          };
+        }
+
+        const resolved: Array<{
+          readonly material: Material;
+          readonly qtyMillis: number;
+          readonly moveId: string;
+        }> = [];
+        const shortages: Array<ShortageDetail> = [];
+        let builtCostMicros = 0;
+
+        for (const reqLine of requiredLines) {
+          const mat = yield* getMaterialEffect(reqLine.materialId).pipe(
+            Effect.catchTag("NotFoundError", () => Effect.succeed(null))
+          );
+          if (!mat || mat.archivedAt !== null) {
+            shortages.push({
+              materialId: reqLine.materialId,
+              materialName: mat ? mat.name : "Insumo eliminado",
+              unit: mat ? mat.unit : "pcs",
+              requiredMillis: reqLine.qtyMillis,
+              availableMillis: 0,
+              deficitMillis: reqLine.qtyMillis,
+            });
+            continue;
+          }
+          if (mat.stockQtyMillis < reqLine.qtyMillis) {
+            shortages.push({
+              materialId: mat.id,
+              materialName: mat.name,
+              unit: mat.unit,
+              requiredMillis: reqLine.qtyMillis,
+              availableMillis: mat.stockQtyMillis,
+              deficitMillis: reqLine.qtyMillis - mat.stockQtyMillis,
+            });
+          }
+          builtCostMicros += computeLineCostMicros(
+            reqLine.qtyMillis,
+            mat.currentUnitCostMicros
+          );
+          const moveId = yield* makeId("mov");
+          resolved.push({
+            material: mat,
+            qtyMillis: reqLine.qtyMillis,
+            moveId,
+          });
+        }
+
+        if (shortages.length > 0) {
+          return yield* new InsufficientStockError({
+            message: `Faltan insumos para armar el encargo «${comm.title}».`,
+            shortages,
+          });
+        }
+
+        yield* requireSafeMoneyMicros(
+          builtCostMicros,
+          "El costo total de insumos excede el límite permitido."
+        );
+
+        yield* withD1Client(getDb, (sql) =>
+          sql.batch([
+            sql`
+              UPDATE commissions
+              SET status = CASE WHEN status = ${"pending"} THEN ${"ready"} ELSE NULL END,
+                  materials_deducted = ${1},
+                  built_cost_micros = ${builtCostMicros},
+                  ready_at = ${readyAt}
+              WHERE id = ${commissionId}
+            `,
+            sql`
+              DELETE FROM commission_materials
+              WHERE commission_id = ${commissionId}
+            `,
+            ...resolved.flatMap(({ material, qtyMillis, moveId }) => [
+              sql`
+                INSERT INTO commission_materials (
+                  commission_id, material_id, material_name, unit, qty_millis, unit_cost_micros
+                ) VALUES (
+                  ${commissionId},
+                  (SELECT id FROM materials WHERE id = ${material.id} AND archived_at IS NULL),
+                  ${material.name},
+                  ${material.unit},
+                  ${qtyMillis},
+                  ${material.currentUnitCostMicros}
+                )
+              `,
+              sql`
+                UPDATE materials
+                SET stock_qty_millis = stock_qty_millis - ${qtyMillis},
+                    updated_at = ${readyAt}
+                WHERE id = ${material.id} AND archived_at IS NULL
+              `,
+              sql`
+                INSERT INTO stock_movements (
+                  id, material_id, kind, delta_qty_millis, balance_after_millis,
+                  unit_cost_micros, reference_id, notes, created_at
+                )
+                SELECT ${moveId}, id, ${"commission_build"}, ${-qtyMillis}, stock_qty_millis,
+                       ${material.currentUnitCostMicros}, ${commissionId},
+                       ${`Encargo: ${comm.title} (${comm.clientName})`}, ${readyAt}
+                FROM materials
+                WHERE id = ${material.id} AND archived_at IS NULL
+              `,
+            ]),
+          ])
+        ).pipe(
+          Effect.catchTag(
+            "DbQueryError",
+            (
+              err
+            ): Effect.Effect<
+              never,
+              CommissionStateError | InsufficientStockError | DbError
+            > => {
+              if (
+                err.message.includes("commissions.status") ||
+                err.message.includes("UniqueViolation") ||
+                err.message.includes("UNIQUE constraint")
+              ) {
+                return Effect.fail(
+                  new CommissionStateError({
+                    id: commissionId,
+                    message: "Este encargo ya no está pendiente de armado.",
+                  })
+                );
+              }
+              if (
+                err.message.includes("NOT NULL constraint") &&
+                !err.message.includes("commission_materials.material_id")
+              ) {
+                return Effect.fail(
+                  new CommissionStateError({
+                    id: commissionId,
+                    message: "Este encargo ya no está pendiente de armado.",
+                  })
+                );
+              }
+              if (
+                err.message.includes("commission_materials.material_id") ||
+                err.message.includes("ConstraintError") ||
+                err.message.includes("CHECK constraint")
+              ) {
+                return Effect.fail(
+                  new InsufficientStockError({
+                    message: `El stock de insumos cambió al armar «${comm.title}».`,
+                    shortages: [],
+                  })
+                );
+              }
+              return Effect.fail(err);
+            }
+          )
+        );
+
+        const snapshottedMaterials: Array<CommissionMaterial> = resolved.map(
+          ({ material, qtyMillis }) => ({
+            commissionId,
+            materialId: material.id,
+            materialName: material.name,
+            unit: material.unit,
+            qtyMillis,
+            unitCostMicros: material.currentUnitCostMicros,
+          })
+        );
+
+        return {
+          ...comm,
+          status: "ready" as const,
+          materialsDeducted: true,
+          builtCostMicros,
+          readyAt,
+          materials: snapshottedMaterials,
+        };
+      }),
+
+    deliverCommission: (commissionId, input = {}) =>
+      Effect.gen(function* () {
+        const commOpt = yield* withD1Client(getDb, (sql) =>
+          Effect.gen(function* () {
+            const rows = yield* sql<CommissionRow>`
+              SELECT id, client_name, kind, design_id, title, quantity,
+                     unit_price_micros, total_price_micros, estimated_cost_micros,
+                     built_cost_micros, materials_deducted, status, sale_id,
+                     notes, created_at, ready_at, delivered_at, cancelled_at
+              FROM commissions
+              WHERE id = ${commissionId}
+              LIMIT 1
+            `;
+            const [row] = rows;
+            if (!row) return Option.none();
+            const matRows = yield* sql<CommissionMaterialRow>`
+              SELECT commission_id, material_id, material_name, unit, qty_millis, unit_cost_micros
+              FROM commission_materials
+              WHERE commission_id = ${commissionId}
+              ORDER BY material_name ASC
+            `;
+            return Option.some(
+              mapCommissionRow(row, matRows.map(mapCommissionMaterialRow))
+            );
+          })
+        );
+        if (Option.isNone(commOpt)) {
+          return yield* new NotFoundError({
+            entity: "Commission",
+            id: commissionId,
+          });
+        }
+        const comm = commOpt.value;
+        if (comm.status !== "ready") {
+          return yield* new CommissionStateError({
+            id: commissionId,
+            message:
+              comm.status === "pending"
+                ? "Armá el encargo antes de entregarlo."
+                : "Este encargo ya fue cerrado.",
+          });
+        }
+
+        const unitPriceMicros = yield* requireSafeMoneyMicros(
+          input.unitPriceMicros ?? comm.unitPriceMicros,
+          "El precio final debe estar entre 0 y el límite permitido."
+        );
+        const notes =
+          input.notes === undefined
+            ? comm.notes
+            : yield* optionalTrimmed(
+                input.notes,
+                "Notas de entrega",
+                MAX_NOTES_LEN
+              );
+
+        const totalRevenueMicros = yield* requireSafeMoneyMicros(
+          unitPriceMicros * comm.quantity,
+          "El monto total excede el límite permitido."
+        );
+
+        const saleId = yield* makeId("sal");
+        const deliveredAt = yield* nowIso;
+        const totalCostMicros = yield* requireSafeMoneyMicros(
+          comm.builtCostMicros ?? comm.estimatedCostMicros,
+          "El costo total del encargo excede el límite permitido."
+        );
+        const unitCostMicros = Math.round(totalCostMicros / comm.quantity);
+        const isCustomInt = comm.kind === "custom" ? 1 : 0;
+        const designIdForSale = comm.designId ?? "";
+
+        yield* withD1Client(getDb, (sql) =>
+          sql.batch([
+            sql`
+              UPDATE commissions
+              SET status = CASE WHEN status = ${"ready"} THEN ${"delivered"} ELSE NULL END,
+                  unit_price_micros = ${unitPriceMicros},
+                  total_price_micros = ${totalRevenueMicros},
+                  sale_id = ${saleId},
+                  delivered_at = ${deliveredAt},
+                  notes = ${notes}
+              WHERE id = ${commissionId}
+            `,
+            sql`
+              INSERT INTO design_sales (
+                id, design_id, design_name, quantity_sold, channel,
+                stock_source, commission_id, client_name, is_custom,
+                unit_price_micros, total_revenue_micros, unit_cost_micros, total_cost_micros,
+                status, notes, sold_at, voided_at
+              ) VALUES (
+                ${saleId},
+                ${designIdForSale},
+                ${comm.title},
+                ${comm.quantity},
+                ${"direct"},
+                ${"commission"},
+                ${commissionId},
+                ${comm.clientName},
+                ${isCustomInt},
+                ${unitPriceMicros},
+                ${totalRevenueMicros},
+                ${unitCostMicros},
+                ${totalCostMicros},
+                ${"active"},
+                ${notes},
+                ${deliveredAt},
+                ${null}
+              )
+            `,
+          ])
+        ).pipe(
+          Effect.catchTag(
+            "DbQueryError",
+            (err): Effect.Effect<never, CommissionStateError | DbError> =>
+              err.message.includes("NOT NULL constraint") ||
+              err.message.includes("UniqueViolation") ||
+              err.message.includes("UNIQUE constraint")
+                ? Effect.fail(
+                    new CommissionStateError({
+                      id: commissionId,
+                      message: "Este encargo ya fue entregado o cancelado.",
+                    })
+                  )
+                : Effect.fail(err)
+          )
+        );
+
+        const updatedCommission: CommissionRecord = {
+          ...comm,
+          unitPriceMicros,
+          totalPriceMicros: totalRevenueMicros,
+          status: "delivered",
+          saleId,
+          deliveredAt,
+          notes,
+        };
+        const sale: SaleRecord = {
+          id: saleId,
+          designId: designIdForSale,
+          designName: comm.title,
+          quantitySold: comm.quantity,
+          channel: "direct",
+          stockSource: "commission",
+          commissionId,
+          clientName: comm.clientName,
+          isCustom: comm.kind === "custom",
+          unitPriceMicros,
+          totalRevenueMicros,
+          unitCostMicros,
+          totalCostMicros,
+          status: "active",
+          notes,
+          soldAt: deliveredAt,
+          voidedAt: null,
+        };
+        return { commission: updatedCommission, sale };
+      }),
+
+    cancelCommission: (commissionId) =>
+      Effect.gen(function* () {
+        const commOpt = yield* withD1Client(getDb, (sql) =>
+          Effect.gen(function* () {
+            const rows = yield* sql<CommissionRow>`
+              SELECT id, client_name, kind, design_id, title, quantity,
+                     unit_price_micros, total_price_micros, estimated_cost_micros,
+                     built_cost_micros, materials_deducted, status, sale_id,
+                     notes, created_at, ready_at, delivered_at, cancelled_at
+              FROM commissions
+              WHERE id = ${commissionId}
+              LIMIT 1
+            `;
+            const [row] = rows;
+            if (!row) return Option.none();
+            const matRows = yield* sql<CommissionMaterialRow>`
+              SELECT commission_id, material_id, material_name, unit, qty_millis, unit_cost_micros
+              FROM commission_materials
+              WHERE commission_id = ${commissionId}
+              ORDER BY material_name ASC
+            `;
+            return Option.some(
+              mapCommissionRow(row, matRows.map(mapCommissionMaterialRow))
+            );
+          })
+        );
+        if (Option.isNone(commOpt)) {
+          return yield* new NotFoundError({
+            entity: "Commission",
+            id: commissionId,
+          });
+        }
+        const comm = commOpt.value;
+        if (comm.status === "delivered" || comm.status === "cancelled") {
+          return yield* new CommissionStateError({
+            id: commissionId,
+            message: "Este encargo ya no se puede cancelar.",
+          });
+        }
+
+        const cancelledAt = yield* nowIso;
+
+        if (
+          comm.status === "ready" &&
+          comm.materialsDeducted &&
+          comm.materials.length > 0
+        ) {
+          const restoreItems: Array<{
+            readonly material: CommissionMaterial;
+            readonly moveId: string;
+          }> = [];
+          for (const m of comm.materials) {
+            const moveId = yield* makeId("mov");
+            restoreItems.push({ material: m, moveId });
+          }
+
+          yield* withD1Client(getDb, (sql) =>
+            sql.batch([
+              sql`
+                UPDATE commissions
+                SET status = CASE WHEN status = ${"ready"} AND materials_deducted = ${1} THEN ${"cancelled"} ELSE NULL END,
+                    cancelled_at = ${cancelledAt}
+                WHERE id = ${commissionId}
+              `,
+              ...restoreItems.flatMap(({ material, moveId }) => [
+                sql`
+                  UPDATE materials
+                  SET stock_qty_millis = stock_qty_millis + ${material.qtyMillis},
+                      archived_at = NULL,
+                      updated_at = ${cancelledAt}
+                  WHERE id = ${material.materialId}
+                `,
+                sql`
+                  INSERT INTO stock_movements (
+                    id, material_id, kind, delta_qty_millis, balance_after_millis,
+                    unit_cost_micros, reference_id, notes, created_at
+                  )
+                  SELECT ${moveId}, id, ${"commission_cancel"}, ${material.qtyMillis}, stock_qty_millis,
+                         ${material.unitCostMicros}, ${commissionId},
+                         ${`Encargo cancelado: ${comm.title}`}, ${cancelledAt}
+                  FROM materials
+                  WHERE id = ${material.materialId}
+                `,
+              ]),
+            ])
+          ).pipe(
+            Effect.catchTag(
+              "DbQueryError",
+              (
+                err
+              ): Effect.Effect<never, CommissionStateError | DbQueryError> =>
+                err.message.includes("NOT NULL constraint") ||
+                err.message.includes("UniqueViolation") ||
+                err.message.includes("UNIQUE constraint")
+                  ? Effect.fail(
+                      new CommissionStateError({
+                        id: commissionId,
+                        message: "Este encargo ya no se puede cancelar.",
+                      })
+                    )
+                  : Effect.fail(err)
+            )
+          );
+        } else {
+          yield* withD1Client(
+            getDb,
+            (sql) =>
+              sql`
+              UPDATE commissions
+              SET status = CASE WHEN status = ${comm.status} AND materials_deducted = ${0} THEN ${"cancelled"} ELSE NULL END,
+                  cancelled_at = ${cancelledAt}
+              WHERE id = ${commissionId}
+            `
+          ).pipe(
+            Effect.catchTag(
+              "DbQueryError",
+              (
+                err
+              ): Effect.Effect<never, CommissionStateError | DbQueryError> =>
+                err.message.includes("NOT NULL constraint")
+                  ? Effect.fail(
+                      new CommissionStateError({
+                        id: commissionId,
+                        message:
+                          "El estado del encargo cambió. Actualizá e intentá de nuevo.",
+                      })
+                    )
+                  : Effect.fail(err)
+            )
+          );
+        }
+
+        return {
+          ...comm,
+          status: "cancelled" as const,
+          cancelledAt,
+        };
+      }),
+
+    listExpenses: (options = {}) => {
+      const requested = options.limit ?? 50;
+      const capped = Math.max(
+        1,
+        Math.min(200, Math.floor(Number.isFinite(requested) ? requested : 50))
+      );
+      const fetchLimit = capped + 1;
+      const monthKey = options.monthKey?.trim() ?? "";
+      const cursorIncurredAt = options.cursorIncurredAt?.trim() ?? "";
+      const cursorId = options.cursorId?.trim() ?? "";
+      const hasCursor = cursorIncurredAt.length > 0 && cursorId.length > 0;
+
+      return Effect.gen(function* () {
+        const currentIso = monthKey === "__3m__" ? yield* nowIso : "";
+        const recentMonths =
+          monthKey === "__3m__" ? listRecentMonthKeys(currentIso, 3) : [];
+        return yield* withD1Client(getDb, (sql) =>
+          Effect.gen(function* () {
+            const conditions = [sql`status = ${"active"}`];
+            if (monthKey === "__3m__" && recentMonths.length > 0) {
+              const [m0, m1, m2] = recentMonths;
+              conditions.push(
+                sql`substr(datetime(incurred_at, '-3 hours'), 1, 7) IN (${m0 ?? ""}, ${m1 ?? ""}, ${m2 ?? ""})`
+              );
+            } else if (monthKey.length === 7) {
+              conditions.push(
+                sql`substr(datetime(incurred_at, '-3 hours'), 1, 7) = ${monthKey}`
+              );
+            }
+            if (hasCursor) {
+              conditions.push(
+                sql`(incurred_at < ${cursorIncurredAt} OR (incurred_at = ${cursorIncurredAt} AND id < ${cursorId}))`
+              );
+            }
+            const rows = yield* sql<ShopExpenseRow>`
+              SELECT id, title, amount_micros, category, notes, incurred_at, status, voided_at
+              FROM shop_expenses
+              WHERE ${sql.and(conditions)}
+              ORDER BY incurred_at DESC, id DESC
+              LIMIT ${fetchLimit}
+            `;
+            const hasMore = rows.length > capped;
+            const sliced = hasMore ? rows.slice(0, capped) : rows;
+            return {
+              expenses: sliced.map(mapShopExpenseRow),
+              hasMore,
+            };
+          })
+        );
+      });
+    },
+
+    createExpense: (input) =>
+      Effect.gen(function* () {
+        const title = yield* requireTrimmed(
+          input.title,
+          "Descripción del gasto",
+          MAX_NAME_LEN
+        );
+        yield* requireSafeMoneyMicros(
+          input.amountMicros,
+          "El monto del gasto debe ser mayor a cero y estar dentro del límite permitido.",
+          1
+        );
+        const notes = yield* optionalTrimmed(
+          input.notes,
+          "Notas del gasto",
+          MAX_NOTES_LEN
+        );
+        const category: ShopExpenseCategory = input.category ?? "packaging";
+        const id = yield* makeId("exp");
+        const incurredAt = yield* nowIso;
+
+        yield* withD1Client(
+          getDb,
+          (sql) =>
+            sql`
+            INSERT INTO shop_expenses (
+              id, title, amount_micros, category, notes, incurred_at, status, voided_at
+            ) VALUES (
+              ${id}, ${title}, ${input.amountMicros}, ${category},
+              ${notes}, ${incurredAt}, ${"active"}, ${null}
+            )
+          `
+        );
+
+        return {
+          id,
+          title,
+          amountMicros: input.amountMicros,
+          category,
+          notes,
+          incurredAt,
+          status: "active" as const,
+          voidedAt: null,
+        };
+      }),
+
+    voidExpense: (expenseId) =>
+      Effect.gen(function* () {
+        const expOpt = yield* withD1Client(getDb, (sql) =>
+          Effect.gen(function* () {
+            const rows = yield* sql<ShopExpenseRow>`
+              SELECT id, title, amount_micros, category, notes, incurred_at, status, voided_at
+              FROM shop_expenses
+              WHERE id = ${expenseId}
+              LIMIT 1
+            `;
+            return rows[0]
+              ? Option.some(mapShopExpenseRow(rows[0]))
+              : Option.none();
+          })
+        );
+        if (Option.isNone(expOpt)) {
+          return yield* new NotFoundError({ entity: "Expense", id: expenseId });
+        }
+        const expense = expOpt.value;
+        if (expense.status !== "active") {
+          return expense;
+        }
+        const voidedAt = yield* nowIso;
+
+        const persisted = yield* withD1Client(getDb, (sql) =>
+          Effect.gen(function* () {
+            yield* sql`
+              UPDATE shop_expenses
+              SET status = ${"voided"}, voided_at = ${voidedAt}
+              WHERE id = ${expenseId} AND status = ${"active"}
+            `;
+            const rows = yield* sql<ShopExpenseRow>`
+              SELECT id, title, amount_micros, category, notes, incurred_at, status, voided_at
+              FROM shop_expenses
+              WHERE id = ${expenseId}
+              LIMIT 1
+            `;
+            return rows[0] ? mapShopExpenseRow(rows[0]) : null;
+          })
+        );
+
+        return (
+          persisted ?? {
+            ...expense,
+            status: "voided" as const,
+            voidedAt,
+          }
+        );
       }),
   };
 };

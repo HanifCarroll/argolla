@@ -7,6 +7,8 @@ import {
   computeDesignForecast,
 } from "../../src/domain/forecast.ts";
 import {
+  LAST_3_MONTHS_FILTER,
+  computeCumulativeProfitCurve,
   computeFilteredSoldUnitsFromRollups,
   computeSalesOverview,
   computeSalesOverviewFromRollups,
@@ -15,6 +17,8 @@ import {
   formatArgentinePercent,
   formatSaleDateGroupLabel,
   listAvailableSaleMonths,
+  listAvailableSaleMonthsFromRollups,
+  resolveAllowedMonthSet,
   toArgentinaDayKey,
   toArgentinaMonthKey,
 } from "../../src/domain/sales.ts";
@@ -61,7 +65,8 @@ const makeDesign = (
   name: string,
   retailPrice: number | null = 30,
   wholesalePrice: number | null = 20,
-  finishedStockQty = 0
+  finishedStockQty = 0,
+  localStockQty = 0
 ): Design => ({
   id,
   name,
@@ -71,6 +76,7 @@ const makeDesign = (
     wholesalePrice === null ? null : toCostMicros(wholesalePrice),
   retailPriceMicros: retailPrice === null ? null : toCostMicros(retailPrice),
   finishedStockQty,
+  localStockQty,
   notes: "",
   createdAt: "2026-12-13T00:00:00.000Z",
   updatedAt: "2026-12-13T00:00:00.000Z",
@@ -189,6 +195,10 @@ describe("domain forecasting, costing, and sales summaries", () => {
         designName: "Collar Perla",
         quantitySold: 2,
         channel: "direct",
+        stockSource: "studio",
+        commissionId: null,
+        clientName: "",
+        isCustom: false,
         unitPriceMicros: toCostMicros(24_000),
         totalRevenueMicros: toCostMicros(48_000),
         unitCostMicros: toCostMicros(8400),
@@ -204,6 +214,10 @@ describe("domain forecasting, costing, and sales summaries", () => {
         designName: "Aros Mini",
         quantitySold: 3,
         channel: "wholesale",
+        stockSource: "studio",
+        commissionId: null,
+        clientName: "",
+        isCustom: false,
         unitPriceMicros: toCostMicros(11_000),
         totalRevenueMicros: toCostMicros(33_000),
         unitCostMicros: toCostMicros(4000),
@@ -219,6 +233,10 @@ describe("domain forecasting, costing, and sales summaries", () => {
         designName: "Collar Perla",
         quantitySold: 5,
         channel: "direct",
+        stockSource: "studio",
+        commissionId: null,
+        clientName: "",
+        isCustom: false,
         unitPriceMicros: toCostMicros(24_000),
         totalRevenueMicros: toCostMicros(120_000),
         unitCostMicros: toCostMicros(8400),
@@ -361,4 +379,212 @@ describe("domain forecasting, costing, and sales summaries", () => {
       }
     )
   );
+
+  it("computes accumulated net profit, channel net margins, cash balance, consignment value, and cumulative curve", () => {
+    const design = makeDesign(
+      "d-consign",
+      "Collar Consign",
+      30_000,
+      14_000,
+      2,
+      5
+    );
+    const designs: ReadonlyArray<DesignWithRecipe> = [
+      {
+        design,
+        recipe: [],
+        photos: [],
+        unitCostMicros: toCostMicros(6000),
+        canBuild: 3,
+      },
+    ];
+    const rollups = [
+      {
+        monthKey: "2026-12",
+        channel: "direct" as const,
+        saleCount: 2,
+        unitsSold: 3,
+        revenueMicros: toCostMicros(90_000),
+        costMicros: toCostMicros(18_000),
+      },
+      {
+        monthKey: "2026-12",
+        channel: "wholesale" as const,
+        saleCount: 1,
+        unitsSold: 2,
+        revenueMicros: toCostMicros(36_000),
+        costMicros: toCostMicros(12_000),
+      },
+      {
+        monthKey: "2026-08",
+        channel: "direct" as const,
+        saleCount: 1,
+        unitsSold: 1,
+        revenueMicros: toCostMicros(30_000),
+        costMicros: toCostMicros(6000),
+      },
+    ];
+    const expenses = [
+      {
+        monthKey: "2026-12",
+        expenseCount: 1,
+        totalAmountMicros: toCostMicros(10_000),
+      },
+      {
+        monthKey: "2026-08",
+        expenseCount: 1,
+        totalAmountMicros: toCostMicros(2000),
+      },
+    ];
+    const purchases = [
+      {
+        monthKey: "2026-12",
+        purchaseCount: 1,
+        totalCostMicros: toCostMicros(50_000),
+      },
+    ];
+    const allowed3m = resolveAllowedMonthSet(
+      LAST_3_MONTHS_FILTER,
+      "2026-12-27T15:00:00.000Z"
+    );
+
+    const summary = computeSalesOverviewFromRollups(designs, rollups, null, {
+      allowedMonths: allowed3m,
+      expensesMonthlyRollups: expenses,
+      materialPurchasesMonthlyRollups: purchases,
+    });
+
+    expect(summary.localStockUnits).toBe(5);
+    expect(summary.localStockValueMicros).toBe(toCostMicros(5 * 14_000));
+    expect(summary.soldRevenueMicros).toBe(toCostMicros(126_000));
+    expect(summary.soldCostMicros).toBe(toCostMicros(30_000));
+    expect(summary.extraExpensesMicros).toBe(toCostMicros(10_000));
+    expect(summary.netProfitMicros).toBe(toCostMicros(86_000));
+    expect(summary.directProfitMicros).toBe(toCostMicros(72_000));
+    expect(summary.wholesaleProfitMicros).toBe(toCostMicros(24_000));
+    expect(summary.materialPurchasesMicros).toBe(toCostMicros(50_000));
+    expect(summary.cashBalanceMicros).toBe(toCostMicros(66_000));
+
+    const curve = computeCumulativeProfitCurve(
+      [
+        {
+          dayKey: "2026-12-10",
+          monthKey: "2026-12",
+          soldQty: 2,
+          directRevenueMicros: toCostMicros(60_000),
+          directCostMicros: toCostMicros(12_000),
+          wholesaleRevenueMicros: 0,
+          wholesaleCostMicros: 0,
+        },
+        {
+          dayKey: "2026-12-18",
+          monthKey: "2026-12",
+          soldQty: 3,
+          directRevenueMicros: toCostMicros(30_000),
+          directCostMicros: toCostMicros(6000),
+          wholesaleRevenueMicros: toCostMicros(36_000),
+          wholesaleCostMicros: toCostMicros(12_000),
+        },
+        {
+          dayKey: "2026-08-05",
+          monthKey: "2026-08",
+          soldQty: 1,
+          directRevenueMicros: toCostMicros(30_000),
+          directCostMicros: toCostMicros(6000),
+          wholesaleRevenueMicros: 0,
+          wholesaleCostMicros: 0,
+        },
+      ],
+      allowed3m
+    );
+    const curveWithExpenses = computeCumulativeProfitCurve(
+      [
+        {
+          dayKey: "2026-12-10",
+          monthKey: "2026-12",
+          soldQty: 2,
+          directRevenueMicros: toCostMicros(60_000),
+          directCostMicros: toCostMicros(12_000),
+          wholesaleRevenueMicros: 0,
+          wholesaleCostMicros: 0,
+        },
+        {
+          dayKey: "2026-12-18",
+          monthKey: "2026-12",
+          soldQty: 3,
+          directRevenueMicros: toCostMicros(30_000),
+          directCostMicros: toCostMicros(6000),
+          wholesaleRevenueMicros: toCostMicros(36_000),
+          wholesaleCostMicros: toCostMicros(12_000),
+        },
+      ],
+      allowed3m,
+      [
+        {
+          dayKey: "2026-12-14",
+          monthKey: "2026-12",
+          totalAmountMicros: toCostMicros(10_000),
+        },
+      ]
+    );
+    expect(curve).toHaveLength(2);
+    expect(curveWithExpenses).toHaveLength(3);
+    expect(curveWithExpenses[0]?.cumulativeProfitMicros).toBe(
+      toCostMicros(48_000)
+    );
+    expect(curveWithExpenses[1]?.cumulativeProfitMicros).toBe(
+      toCostMicros(38_000)
+    );
+    expect(curveWithExpenses.at(-1)?.cumulativeProfitMicros).toBe(
+      summary.netProfitMicros
+    );
+  });
+
+  it("reconciles curve endpoint with expected net profit beyond daily cap and falls back for older months", () => {
+    const trailingDay = [
+      {
+        dayKey: "2026-12-27",
+        monthKey: "2026-12",
+        soldQty: 1,
+        directRevenueMicros: toCostMicros(100),
+        directCostMicros: 0,
+        wholesaleRevenueMicros: 0,
+        wholesaleCostMicros: 0,
+      },
+    ];
+    const shifted = computeCumulativeProfitCurve(trailingDay, null, [], {
+      expectedTotalNetMicros: toCostMicros(36_600),
+      hasActivity: true,
+    });
+    expect(shifted).toHaveLength(1);
+    expect(shifted.at(-1)?.cumulativeProfitMicros).toBe(toCostMicros(36_600));
+
+    const olderMonthFallback = computeCumulativeProfitCurve(
+      trailingDay,
+      new Set(["2024-01"]),
+      [],
+      {
+        expectedTotalNetMicros: toCostMicros(100),
+        fallbackPeriodKey: "2024-01",
+        hasActivity: true,
+      }
+    );
+    expect(olderMonthFallback).toHaveLength(1);
+    expect(olderMonthFallback[0]?.cumulativeProfitMicros).toBe(
+      toCostMicros(100)
+    );
+
+    const months = listAvailableSaleMonthsFromRollups(
+      [],
+      [],
+      [
+        {
+          monthKey: "2026-09",
+          purchaseCount: 1,
+          totalCostMicros: toCostMicros(15_000),
+        },
+      ]
+    );
+    expect(months).toEqual(["2026-09"]);
+  });
 });

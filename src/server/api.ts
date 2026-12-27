@@ -17,15 +17,22 @@ import {
   MaterialPriceHistorySchema,
   MaterialSchema,
   MaterialUnitSchema,
+  CommissionKindSchema,
+  CommissionRecordSchema,
   FinishedStockAdjustmentSchema,
+  LocalStockTransferSchema,
+  LocalTransferDirectionSchema,
   SaleChannelSchema,
   SaleRecordSchema,
   SessionUserSchema,
+  ShopExpenseCategorySchema,
+  ShopExpenseSchema,
   StockMovementSchema,
 } from "../domain/types.ts";
 import { WorkspaceSnapshotSchema } from "../services/ClaspClient.ts";
 import {
   BuildAlreadyVoidedError,
+  CommissionStateError,
   DbQueryError,
   DbUnavailableError,
   InsufficientFinishedStockError,
@@ -200,7 +207,69 @@ export const RecordSalePayloadSchema = Schema.Struct({
   designId: Schema.String,
   quantitySold: Schema.Finite,
   channel: SaleChannelSchema,
+  stockSource: Schema.optional(Schema.Literals(["studio", "local"])),
+  clientName: Schema.optional(Schema.String),
   unitPriceMicros: Schema.Finite,
+  notes: Schema.optional(Schema.String),
+});
+
+export const TransferLocalStockPayloadSchema = Schema.Struct({
+  direction: LocalTransferDirectionSchema,
+  items: Schema.Array(
+    Schema.Struct({
+      designId: Schema.String,
+      quantity: Schema.Finite,
+    })
+  ),
+  notes: Schema.optional(Schema.String),
+});
+
+export const TransferLocalStockResponseSchema = Schema.Struct({
+  transfers: Schema.Array(LocalStockTransferSchema),
+});
+
+export const CommissionsListResponseSchema = Schema.Struct({
+  commissions: Schema.Array(CommissionRecordSchema),
+});
+
+export const CreateCommissionPayloadSchema = Schema.Struct({
+  clientName: Schema.String,
+  kind: CommissionKindSchema,
+  designId: Schema.optional(Schema.NullOr(Schema.String)),
+  title: Schema.optional(Schema.String),
+  quantity: Schema.optional(Schema.Finite),
+  unitPriceMicros: Schema.Finite,
+  manualCostMicros: Schema.optional(Schema.Finite),
+  materials: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        materialId: Schema.String,
+        qtyMillis: Schema.Finite,
+      })
+    )
+  ),
+  notes: Schema.optional(Schema.String),
+});
+
+export const DeliverCommissionPayloadSchema = Schema.Struct({
+  unitPriceMicros: Schema.optional(Schema.Finite),
+  notes: Schema.optional(Schema.String),
+});
+
+export const DeliverCommissionResponseSchema = Schema.Struct({
+  commission: CommissionRecordSchema,
+  sale: SaleRecordSchema,
+});
+
+export const ExpensesListResponseSchema = Schema.Struct({
+  expenses: Schema.Array(ShopExpenseSchema),
+  hasMore: Schema.Boolean,
+});
+
+export const CreateExpensePayloadSchema = Schema.Struct({
+  title: Schema.String,
+  amountMicros: Schema.Finite,
+  category: Schema.optional(ShopExpenseCategorySchema),
   notes: Schema.optional(Schema.String),
 });
 
@@ -511,5 +580,113 @@ export class AppApi extends HttpApi.make("clasp")
             ],
           }
         )
+      )
+      .add(
+        HttpApiEndpoint.post("transferLocalStock", "/api/local-transfers", {
+          payload: TransferLocalStockPayloadSchema,
+          success: TransferLocalStockResponseSchema.pipe(
+            HttpApiSchema.status(201)
+          ),
+          error: [
+            ValidationError.pipe(HttpApiSchema.status(400)),
+            NotFoundError.pipe(HttpApiSchema.status(404)),
+            InsufficientFinishedStockError.pipe(HttpApiSchema.status(409)),
+            ...DB_ERRORS,
+          ],
+        })
+      )
+      .add(
+        HttpApiEndpoint.get("listCommissions", "/api/commissions", {
+          query: {
+            includeClosed: Schema.optional(Schema.String),
+          },
+          success: CommissionsListResponseSchema,
+          error: [...DB_ERRORS],
+        })
+      )
+      .add(
+        HttpApiEndpoint.post("createCommission", "/api/commissions", {
+          payload: CreateCommissionPayloadSchema,
+          success: CommissionRecordSchema.pipe(HttpApiSchema.status(201)),
+          error: [
+            ValidationError.pipe(HttpApiSchema.status(400)),
+            NotFoundError.pipe(HttpApiSchema.status(404)),
+            ...DB_ERRORS,
+          ],
+        })
+      )
+      .add(
+        HttpApiEndpoint.post("buildCommission", "/api/commissions/:id/build", {
+          params: { id: Schema.String },
+          success: CommissionRecordSchema,
+          error: [
+            ValidationError.pipe(HttpApiSchema.status(400)),
+            NotFoundError.pipe(HttpApiSchema.status(404)),
+            CommissionStateError.pipe(HttpApiSchema.status(409)),
+            InsufficientStockError.pipe(HttpApiSchema.status(409)),
+            ...DB_ERRORS,
+          ],
+        })
+      )
+      .add(
+        HttpApiEndpoint.post(
+          "deliverCommission",
+          "/api/commissions/:id/deliver",
+          {
+            params: { id: Schema.String },
+            payload: DeliverCommissionPayloadSchema,
+            success: DeliverCommissionResponseSchema,
+            error: [
+              ValidationError.pipe(HttpApiSchema.status(400)),
+              NotFoundError.pipe(HttpApiSchema.status(404)),
+              CommissionStateError.pipe(HttpApiSchema.status(409)),
+              ...DB_ERRORS,
+            ],
+          }
+        )
+      )
+      .add(
+        HttpApiEndpoint.post(
+          "cancelCommission",
+          "/api/commissions/:id/cancel",
+          {
+            params: { id: Schema.String },
+            success: CommissionRecordSchema,
+            error: [
+              NotFoundError.pipe(HttpApiSchema.status(404)),
+              CommissionStateError.pipe(HttpApiSchema.status(409)),
+              ...DB_ERRORS,
+            ],
+          }
+        )
+      )
+      .add(
+        HttpApiEndpoint.get("listExpenses", "/api/expenses", {
+          query: {
+            month: Schema.optional(Schema.String),
+            limit: Schema.optional(Schema.String),
+            cursorIncurredAt: Schema.optional(Schema.String),
+            cursorId: Schema.optional(Schema.String),
+          },
+          success: ExpensesListResponseSchema,
+          error: [...DB_ERRORS],
+        })
+      )
+      .add(
+        HttpApiEndpoint.post("createExpense", "/api/expenses", {
+          payload: CreateExpensePayloadSchema,
+          success: ShopExpenseSchema.pipe(HttpApiSchema.status(201)),
+          error: [
+            ValidationError.pipe(HttpApiSchema.status(400)),
+            ...DB_ERRORS,
+          ],
+        })
+      )
+      .add(
+        HttpApiEndpoint.post("voidExpense", "/api/expenses/:id/void", {
+          params: { id: Schema.String },
+          success: ShopExpenseSchema,
+          error: [NotFoundError.pipe(HttpApiSchema.status(404)), ...DB_ERRORS],
+        })
       )
   ) {}

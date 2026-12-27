@@ -14,22 +14,37 @@ import {
   MaterialPriceHistorySchema,
   MaterialSchema,
   MaterialUnitSchema,
+  CommissionKindSchema,
+  CommissionRecordSchema,
+  ExpensesDailyPointSchema,
+  ExpensesMonthlyRollupSchema,
+  LocalTransferDirectionSchema,
+  MaterialPurchasesMonthlyRollupSchema,
   SaleChannelSchema,
   SaleRecordSchema,
+  SalesDailyProfitPointSchema,
   SalesMonthlyRollupSchema,
   SessionUserSchema,
+  ShopExpenseCategorySchema,
+  ShopExpenseSchema,
   StockMovementSchema,
   type BatchPlanResult,
   type BuildRecord,
+  type CommissionKind,
+  type CommissionRecord,
   type DesignCategory,
   type DesignPhotoUpload,
   type DesignWithRecipe,
+  type LocalStockTransfer,
+  type LocalTransferDirection,
   type Material,
   type MaterialCategory,
   type MaterialPriceHistory,
   type MaterialUnit,
   type SaleChannel,
   type SaleRecord,
+  type ShopExpense,
+  type ShopExpenseCategory,
   type StockMovement,
 } from "../domain/types.ts";
 
@@ -54,6 +69,15 @@ export const WorkspaceSnapshotSchema = Schema.Struct({
   salesHasMore: Schema.Boolean,
   salesMonthlyRollups: Schema.Array(SalesMonthlyRollupSchema),
   salesDesignTotals: Schema.Array(DesignSalesTotalSchema),
+  salesDailyProfitSeries: Schema.Array(SalesDailyProfitPointSchema),
+  expensesMonthlyRollups: Schema.Array(ExpensesMonthlyRollupSchema),
+  expensesDailySeries: Schema.Array(ExpensesDailyPointSchema),
+  materialPurchasesMonthlyRollups: Schema.Array(
+    MaterialPurchasesMonthlyRollupSchema
+  ),
+  commissions: Schema.Array(CommissionRecordSchema),
+  expenses: Schema.Array(ShopExpenseSchema),
+  expensesHasMore: Schema.Boolean,
 });
 export type WorkspaceSnapshot = typeof WorkspaceSnapshotSchema.Type;
 
@@ -268,6 +292,23 @@ export const SalesPageCommandResultSchema = Schema.Union([
 ]);
 export type SalesPageCommandResult = typeof SalesPageCommandResultSchema.Type;
 
+export const ExpensesPageCommandResultSchema = Schema.Union([
+  Schema.Struct({
+    ok: Schema.Literal(true),
+    requestSeq: Schema.Finite,
+    expenses: Schema.Array(ShopExpenseSchema),
+    hasMore: Schema.Boolean,
+    append: Schema.Boolean,
+  }),
+  Schema.Struct({
+    ok: Schema.Literal(false),
+    requestSeq: Schema.Finite,
+    message: Schema.String,
+  }),
+]);
+export type ExpensesPageCommandResult =
+  typeof ExpensesPageCommandResultSchema.Type;
+
 export interface ListSalesPayload {
   readonly monthKey: string | null;
   readonly channel: SaleChannel | null;
@@ -276,11 +317,59 @@ export interface ListSalesPayload {
   readonly cursorId: string | null;
 }
 
+export interface ListExpensesPayload {
+  readonly monthKey: string | null;
+  readonly limit: number;
+  readonly cursorIncurredAt: string | null;
+  readonly cursorId: string | null;
+}
+
 export interface RecordSalePayload {
   readonly designId: string;
   readonly quantitySold: number;
   readonly channel: SaleChannel;
+  readonly stockSource?: "studio" | "local" | undefined;
+  readonly clientName?: string | undefined;
   readonly unitPriceMicros: number;
+  readonly notes: string;
+}
+
+export interface TransferLocalStockPayload {
+  readonly direction: LocalTransferDirection;
+  readonly items: ReadonlyArray<{
+    readonly designId: string;
+    readonly quantity: number;
+  }>;
+  readonly notes: string;
+}
+
+export interface CreateCommissionPayload {
+  readonly clientName: string;
+  readonly kind: CommissionKind;
+  readonly designId?: string | null | undefined;
+  readonly title?: string | undefined;
+  readonly quantity: number;
+  readonly unitPriceMicros: number;
+  readonly manualCostMicros?: number | undefined;
+  readonly materials?:
+    | ReadonlyArray<{
+        readonly materialId: string;
+        readonly qtyMillis: number;
+      }>
+    | undefined;
+  readonly notes: string;
+}
+
+export interface DeliverCommissionPayload {
+  readonly commissionId: string;
+  readonly unitPriceMicros?: number | undefined;
+  readonly notes?: string | undefined;
+}
+
+export interface CreateExpensePayload {
+  readonly title: string;
+  readonly amountMicros: number;
+  readonly category: ShopExpenseCategory;
   readonly notes: string;
 }
 
@@ -379,6 +468,13 @@ export interface ClaspClientService {
     },
     ClaspActionError
   >;
+  readonly listExpenses: (payload: ListExpensesPayload) => Effect.Effect<
+    {
+      readonly expenses: ReadonlyArray<ShopExpense>;
+      readonly hasMore: boolean;
+    },
+    ClaspActionError
+  >;
   readonly recordSale: (
     payload: RecordSalePayload
   ) => Effect.Effect<SaleRecord, ClaspActionError>;
@@ -388,6 +484,33 @@ export interface ClaspClientService {
   readonly adjustFinishedStock: (
     payload: AdjustFinishedStockPayload
   ) => Effect.Effect<DesignWithRecipe, ClaspActionError>;
+  readonly transferLocalStock: (
+    payload: TransferLocalStockPayload
+  ) => Effect.Effect<
+    { readonly transfers: ReadonlyArray<LocalStockTransfer> },
+    ClaspActionError
+  >;
+  readonly createCommission: (
+    payload: CreateCommissionPayload
+  ) => Effect.Effect<CommissionRecord, ClaspActionError>;
+  readonly buildCommission: (
+    commissionId: string
+  ) => Effect.Effect<CommissionRecord, ClaspActionError>;
+  readonly deliverCommission: (
+    payload: DeliverCommissionPayload
+  ) => Effect.Effect<
+    { readonly commission: CommissionRecord; readonly sale: SaleRecord },
+    ClaspActionError
+  >;
+  readonly cancelCommission: (
+    commissionId: string
+  ) => Effect.Effect<CommissionRecord, ClaspActionError>;
+  readonly createExpense: (
+    payload: CreateExpensePayload
+  ) => Effect.Effect<ShopExpense, ClaspActionError>;
+  readonly voidExpense: (
+    expenseId: string
+  ) => Effect.Effect<ShopExpense, ClaspActionError>;
   readonly signOut: Effect.Effect<void, ClaspActionError>;
 }
 
@@ -513,6 +636,13 @@ export const EMPTY_WORKSPACE: WorkspaceSnapshot = {
   salesHasMore: false,
   salesMonthlyRollups: [],
   salesDesignTotals: [],
+  salesDailyProfitSeries: [],
+  expensesMonthlyRollups: [],
+  expensesDailySeries: [],
+  materialPurchasesMonthlyRollups: [],
+  commissions: [],
+  expenses: [],
+  expensesHasMore: false,
 };
 
 export class ClaspClient extends Context.Service<
@@ -873,6 +1003,26 @@ export class ClaspClient extends Context.Service<
             }),
         }),
 
+      listExpenses: (payload) =>
+        Effect.tryPromise({
+          try: async () => {
+            const params = new URLSearchParams();
+            params.set("limit", String(payload.limit));
+            if (payload.monthKey) params.set("month", payload.monthKey);
+            if (payload.cursorIncurredAt)
+              params.set("cursorIncurredAt", payload.cursorIncurredAt);
+            if (payload.cursorId) params.set("cursorId", payload.cursorId);
+            return await fetchJson<{
+              readonly expenses: ReadonlyArray<ShopExpense>;
+              readonly hasMore: boolean;
+            }>(`/api/expenses?${params.toString()}`);
+          },
+          catch: (cause) =>
+            new ClaspActionError({
+              message: cause instanceof Error ? cause.message : String(cause),
+            }),
+        }),
+
       recordSale: (payload) =>
         Effect.tryPromise({
           try: async () =>
@@ -916,6 +1066,112 @@ export class ClaspClient extends Context.Service<
             );
             return res.design;
           },
+          catch: (cause) =>
+            new ClaspActionError({
+              message: cause instanceof Error ? cause.message : String(cause),
+            }),
+        }),
+
+      transferLocalStock: (payload) =>
+        Effect.tryPromise({
+          try: async () =>
+            await fetchJson<{
+              readonly transfers: ReadonlyArray<LocalStockTransfer>;
+            }>("/api/local-transfers", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify(payload),
+            }),
+          catch: (cause) =>
+            new ClaspActionError({
+              message: cause instanceof Error ? cause.message : String(cause),
+            }),
+        }),
+
+      createCommission: (payload) =>
+        Effect.tryPromise({
+          try: async () =>
+            await fetchJson<CommissionRecord>("/api/commissions", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify(payload),
+            }),
+          catch: (cause) =>
+            new ClaspActionError({
+              message: cause instanceof Error ? cause.message : String(cause),
+            }),
+        }),
+
+      buildCommission: (commissionId) =>
+        Effect.tryPromise({
+          try: async () =>
+            await fetchJson<CommissionRecord>(
+              `/api/commissions/${encodeURIComponent(commissionId)}/build`,
+              { method: "POST" }
+            ),
+          catch: (cause) =>
+            new ClaspActionError({
+              message: cause instanceof Error ? cause.message : String(cause),
+            }),
+        }),
+
+      deliverCommission: (payload) =>
+        Effect.tryPromise({
+          try: async () =>
+            await fetchJson<{
+              readonly commission: CommissionRecord;
+              readonly sale: SaleRecord;
+            }>(
+              `/api/commissions/${encodeURIComponent(payload.commissionId)}/deliver`,
+              {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  unitPriceMicros: payload.unitPriceMicros,
+                  notes: payload.notes,
+                }),
+              }
+            ),
+          catch: (cause) =>
+            new ClaspActionError({
+              message: cause instanceof Error ? cause.message : String(cause),
+            }),
+        }),
+
+      cancelCommission: (commissionId) =>
+        Effect.tryPromise({
+          try: async () =>
+            await fetchJson<CommissionRecord>(
+              `/api/commissions/${encodeURIComponent(commissionId)}/cancel`,
+              { method: "POST" }
+            ),
+          catch: (cause) =>
+            new ClaspActionError({
+              message: cause instanceof Error ? cause.message : String(cause),
+            }),
+        }),
+
+      createExpense: (payload) =>
+        Effect.tryPromise({
+          try: async () =>
+            await fetchJson<ShopExpense>("/api/expenses", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify(payload),
+            }),
+          catch: (cause) =>
+            new ClaspActionError({
+              message: cause instanceof Error ? cause.message : String(cause),
+            }),
+        }),
+
+      voidExpense: (expenseId) =>
+        Effect.tryPromise({
+          try: async () =>
+            await fetchJson<ShopExpense>(
+              `/api/expenses/${encodeURIComponent(expenseId)}/void`,
+              { method: "POST" }
+            ),
           catch: (cause) =>
             new ClaspActionError({
               message: cause instanceof Error ? cause.message : String(cause),
@@ -1064,6 +1320,7 @@ export class ClaspClient extends Context.Service<
               wholesalePriceMicros: payload.wholesalePriceMicros,
               retailPriceMicros: payload.retailPriceMicros,
               finishedStockQty: 0,
+              localStockQty: 0,
               notes: payload.notes,
               createdAt: "2026-12-13T00:00:00.000Z",
               updatedAt: "2026-12-13T00:00:00.000Z",
@@ -1107,6 +1364,7 @@ export class ClaspClient extends Context.Service<
             wholesalePriceMicros: payload.wholesalePriceMicros,
             retailPriceMicros: payload.retailPriceMicros,
             finishedStockQty: 0,
+            localStockQty: 0,
             notes: payload.notes,
             createdAt: "2026-12-13T00:00:00.000Z",
             updatedAt: "2026-12-13T00:00:00.000Z",
@@ -1127,6 +1385,7 @@ export class ClaspClient extends Context.Service<
             wholesalePriceMicros: null,
             retailPriceMicros: null,
             finishedStockQty: 0,
+            localStockQty: 0,
             notes: "",
             createdAt: "2026-12-13T00:00:00.000Z",
             updatedAt: "2026-12-13T00:00:00.000Z",
@@ -1154,6 +1413,7 @@ export class ClaspClient extends Context.Service<
             wholesalePriceMicros: null,
             retailPriceMicros: null,
             finishedStockQty: 0,
+            localStockQty: 0,
             notes: "",
             createdAt: "2026-12-13T00:00:00.000Z",
             updatedAt: "2026-12-13T00:00:00.000Z",
@@ -1192,6 +1452,7 @@ export class ClaspClient extends Context.Service<
               wholesalePriceMicros: null,
               retailPriceMicros: null,
               finishedStockQty: 0,
+              localStockQty: 0,
               notes: "",
               createdAt: "2026-12-13T00:00:00.000Z",
               updatedAt: "2026-12-13T00:00:00.000Z",
@@ -1259,6 +1520,7 @@ export class ClaspClient extends Context.Service<
           failedCount: 0,
         }),
       listSales: () => Effect.succeed({ sales: [], hasMore: false }),
+      listExpenses: () => Effect.succeed({ expenses: [], hasMore: false }),
       recordSale: (payload) =>
         Effect.succeed({
           id: "sal-test-1",
@@ -1266,6 +1528,10 @@ export class ClaspClient extends Context.Service<
           designName: "Test Design",
           quantitySold: payload.quantitySold,
           channel: payload.channel,
+          stockSource: payload.stockSource ?? "studio",
+          commissionId: null,
+          clientName: payload.clientName ?? "",
+          isCustom: false,
           unitPriceMicros: payload.unitPriceMicros,
           totalRevenueMicros: payload.unitPriceMicros * payload.quantitySold,
           unitCostMicros: 0,
@@ -1282,6 +1548,10 @@ export class ClaspClient extends Context.Service<
           designName: "Test Design",
           quantitySold: 1,
           channel: "direct",
+          stockSource: "studio",
+          commissionId: null,
+          clientName: "",
+          isCustom: false,
           unitPriceMicros: 100_000_000,
           totalRevenueMicros: 100_000_000,
           unitCostMicros: 0,
@@ -1301,6 +1571,7 @@ export class ClaspClient extends Context.Service<
             wholesalePriceMicros: null,
             retailPriceMicros: null,
             finishedStockQty: Math.max(0, payload.deltaQty),
+            localStockQty: 0,
             notes: "",
             createdAt: "2026-12-26T00:00:00.000Z",
             updatedAt: "2026-12-26T00:00:00.000Z",
@@ -1310,6 +1581,151 @@ export class ClaspClient extends Context.Service<
           photos: [],
           unitCostMicros: 0,
           canBuild: 0,
+        }),
+      transferLocalStock: (payload) =>
+        Effect.succeed({
+          transfers: payload.items.map((item, idx) => ({
+            id: `ltr-test-${idx + 1}`,
+            designId: item.designId,
+            designName: "Test Design",
+            direction: payload.direction,
+            quantity: item.quantity,
+            studioBalanceAfter: 0,
+            localBalanceAfter: item.quantity,
+            notes: payload.notes,
+            createdAt: "2026-12-26T00:00:00.000Z",
+          })),
+        }),
+      createCommission: (payload) =>
+        Effect.succeed({
+          id: "com-test-1",
+          clientName: payload.clientName,
+          kind: payload.kind,
+          designId: payload.designId ?? null,
+          title: payload.title ?? "Test Commission",
+          quantity: payload.quantity,
+          unitPriceMicros: payload.unitPriceMicros,
+          totalPriceMicros: payload.unitPriceMicros * payload.quantity,
+          estimatedCostMicros: payload.manualCostMicros ?? 0,
+          builtCostMicros: null,
+          materialsDeducted: false,
+          status: "pending",
+          saleId: null,
+          notes: payload.notes,
+          createdAt: "2026-12-26T00:00:00.000Z",
+          readyAt: null,
+          deliveredAt: null,
+          cancelledAt: null,
+          materials: [],
+        }),
+      buildCommission: (commissionId) =>
+        Effect.succeed({
+          id: commissionId,
+          clientName: "Clienta Test",
+          kind: "custom",
+          designId: null,
+          title: "Test Commission",
+          quantity: 1,
+          unitPriceMicros: 100_000_000,
+          totalPriceMicros: 100_000_000,
+          estimatedCostMicros: 0,
+          builtCostMicros: 0,
+          materialsDeducted: false,
+          status: "ready",
+          saleId: null,
+          notes: "",
+          createdAt: "2026-12-26T00:00:00.000Z",
+          readyAt: "2026-12-26T01:00:00.000Z",
+          deliveredAt: null,
+          cancelledAt: null,
+          materials: [],
+        }),
+      deliverCommission: (payload) =>
+        Effect.succeed({
+          commission: {
+            id: payload.commissionId,
+            clientName: "Clienta Test",
+            kind: "custom",
+            designId: null,
+            title: "Test Commission",
+            quantity: 1,
+            unitPriceMicros: payload.unitPriceMicros ?? 100_000_000,
+            totalPriceMicros: payload.unitPriceMicros ?? 100_000_000,
+            estimatedCostMicros: 0,
+            builtCostMicros: 0,
+            materialsDeducted: false,
+            status: "delivered",
+            saleId: "sal-com-1",
+            notes: payload.notes ?? "",
+            createdAt: "2026-12-26T00:00:00.000Z",
+            readyAt: "2026-12-26T01:00:00.000Z",
+            deliveredAt: "2026-12-26T02:00:00.000Z",
+            cancelledAt: null,
+            materials: [],
+          },
+          sale: {
+            id: "sal-com-1",
+            designId: "",
+            designName: "Test Commission",
+            quantitySold: 1,
+            channel: "direct",
+            stockSource: "commission",
+            commissionId: payload.commissionId,
+            clientName: "Clienta Test",
+            isCustom: true,
+            unitPriceMicros: payload.unitPriceMicros ?? 100_000_000,
+            totalRevenueMicros: payload.unitPriceMicros ?? 100_000_000,
+            unitCostMicros: 0,
+            totalCostMicros: 0,
+            status: "active",
+            notes: payload.notes ?? "",
+            soldAt: "2026-12-26T02:00:00.000Z",
+            voidedAt: null,
+          },
+        }),
+      cancelCommission: (commissionId) =>
+        Effect.succeed({
+          id: commissionId,
+          clientName: "Clienta Test",
+          kind: "custom",
+          designId: null,
+          title: "Test Commission",
+          quantity: 1,
+          unitPriceMicros: 100_000_000,
+          totalPriceMicros: 100_000_000,
+          estimatedCostMicros: 0,
+          builtCostMicros: null,
+          materialsDeducted: false,
+          status: "cancelled",
+          saleId: null,
+          notes: "",
+          createdAt: "2026-12-26T00:00:00.000Z",
+          readyAt: null,
+          deliveredAt: null,
+          cancelledAt: "2026-12-26T01:00:00.000Z",
+          materials: [],
+        }),
+      createExpense: (payload) =>
+        Effect.succeed({
+          id: "exp-test-1",
+          title: payload.title,
+          amountMicros: payload.amountMicros,
+          category: payload.category,
+          notes: payload.notes,
+          incurredAt: "2026-12-26T00:00:00.000Z",
+          status: "active",
+          voidedAt: null,
+        }),
+      voidExpense: (expenseId) =>
+        Effect.succeed({
+          id: expenseId,
+          title: "Test Expense",
+          amountMicros: 10_000_000,
+          category: "packaging",
+          notes: "",
+          incurredAt: "2026-12-26T00:00:00.000Z",
+          status: "voided",
+          voidedAt: "2026-12-26T01:00:00.000Z",
         }),
       signOut: Effect.void,
     });
@@ -1915,6 +2331,50 @@ export class LoadSalesCommand extends Command.Service<LoadSalesCommand>()(
   );
 }
 
+export class LoadExpensesCommand extends Command.Service<LoadExpensesCommand>()(
+  "argolla/LoadExpenses",
+  {
+    args: {
+      requestSeq: Schema.Finite,
+      monthKey: Schema.NullOr(Schema.String),
+      limit: Schema.Finite,
+      cursorIncurredAt: Schema.NullOr(Schema.String),
+      cursorId: Schema.NullOr(Schema.String),
+      append: Schema.Boolean,
+    },
+    success: ExpensesPageCommandResultSchema,
+  }
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const client = yield* ClaspClient;
+      return (payload) =>
+        Effect.match(
+          client.listExpenses({
+            monthKey: payload.monthKey,
+            limit: payload.limit,
+            cursorIncurredAt: payload.cursorIncurredAt,
+            cursorId: payload.cursorId,
+          }),
+          {
+            onSuccess: (res) => ({
+              ok: true as const,
+              requestSeq: payload.requestSeq,
+              expenses: [...res.expenses],
+              hasMore: res.hasMore,
+              append: payload.append,
+            }),
+            onFailure: (err) => ({
+              ok: false as const,
+              requestSeq: payload.requestSeq,
+              message: err.message,
+            }),
+          }
+        );
+    })
+  );
+}
+
 export class RecordSaleCommand extends Command.Service<RecordSaleCommand>()(
   "argolla/RecordSale",
   {
@@ -1922,6 +2382,8 @@ export class RecordSaleCommand extends Command.Service<RecordSaleCommand>()(
       designId: Schema.String,
       quantitySold: Schema.Finite,
       channel: SaleChannelSchema,
+      stockSource: Schema.optional(Schema.Literals(["studio", "local"])),
+      clientName: Schema.optional(Schema.String),
       unitPriceMicros: Schema.Finite,
       notes: Schema.String,
     },
@@ -1961,7 +2423,15 @@ export class VoidSaleCommand extends Command.Service<VoidSaleCommand>()(
         Effect.match(client.voidSale(saleId), {
           onSuccess: (sale) => ({
             ok: true as const,
-            message: `Venta anulada: volvieron ${sale.quantitySold} × «${sale.designName}» al stock.`,
+            message: (() => {
+              if (sale.stockSource === "commission") {
+                return `Venta anulada: el encargo «${sale.designName}» volvió a Lista.`;
+              }
+              if (sale.stockSource === "local") {
+                return `Venta anulada: volvieron ${sale.quantitySold} × «${sale.designName}» al local.`;
+              }
+              return `Venta anulada: volvieron ${sale.quantitySold} × «${sale.designName}» al stock.`;
+            })(),
           }),
           onFailure: (err) => ({ ok: false as const, message: err.message }),
         });
@@ -2016,6 +2486,222 @@ export class SignOutCommand extends Command.Service<SignOutCommand>()(
   );
 }
 
+export class TransferLocalStockCommand extends Command.Service<TransferLocalStockCommand>()(
+  "argolla/TransferLocalStock",
+  {
+    args: {
+      direction: LocalTransferDirectionSchema,
+      items: Schema.Array(
+        Schema.Struct({
+          designId: Schema.String,
+          quantity: Schema.Finite,
+        })
+      ),
+      notes: Schema.String,
+    },
+    success: SimpleMutationResultSchema,
+    invalidates: () => [WorkspaceQuery],
+  }
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const client = yield* ClaspClient;
+      return (payload) =>
+        Effect.match(client.transferLocalStock(payload), {
+          onSuccess: ({ transfers }) => {
+            const totalUnits = transfers.reduce(
+              (acc, t) => acc + t.quantity,
+              0
+            );
+            const verb =
+              payload.direction === "to_local"
+                ? "Llevaste al local"
+                : "Trajiste al taller";
+            return {
+              ok: true as const,
+              message: `${verb}: ${totalUnits} ${totalUnits === 1 ? "pieza" : "piezas"}.`,
+            };
+          },
+          onFailure: (err) => ({ ok: false as const, message: err.message }),
+        });
+    })
+  );
+}
+
+export class CreateCommissionCommand extends Command.Service<CreateCommissionCommand>()(
+  "argolla/CreateCommission",
+  {
+    args: {
+      clientName: Schema.String,
+      kind: CommissionKindSchema,
+      designId: Schema.optional(Schema.NullOr(Schema.String)),
+      title: Schema.optional(Schema.String),
+      quantity: Schema.Finite,
+      unitPriceMicros: Schema.Finite,
+      manualCostMicros: Schema.optional(Schema.Finite),
+      materials: Schema.optional(
+        Schema.Array(
+          Schema.Struct({
+            materialId: Schema.String,
+            qtyMillis: Schema.Finite,
+          })
+        )
+      ),
+      notes: Schema.String,
+    },
+    success: SimpleMutationResultSchema,
+    invalidates: () => [WorkspaceQuery],
+  }
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const client = yield* ClaspClient;
+      return (payload) =>
+        Effect.match(client.createCommission(payload), {
+          onSuccess: (comm) => ({
+            ok: true as const,
+            message: `Encargo creado para ${comm.clientName}: «${comm.title}».`,
+          }),
+          onFailure: (err) => ({ ok: false as const, message: err.message }),
+        });
+    })
+  );
+}
+
+export class BuildCommissionCommand extends Command.Service<BuildCommissionCommand>()(
+  "argolla/BuildCommission",
+  {
+    args: {
+      commissionId: Schema.String,
+    },
+    success: SimpleMutationResultSchema,
+    invalidates: () => [WorkspaceQuery],
+  }
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const client = yield* ClaspClient;
+      return ({ commissionId }) =>
+        Effect.match(client.buildCommission(commissionId), {
+          onSuccess: (comm) => ({
+            ok: true as const,
+            message: comm.materialsDeducted
+              ? `Encargo «${comm.title}» armado (insumos descontados).`
+              : `Encargo «${comm.title}» marcado como listo.`,
+          }),
+          onFailure: (err) => ({ ok: false as const, message: err.message }),
+        });
+    })
+  );
+}
+
+export class DeliverCommissionCommand extends Command.Service<DeliverCommissionCommand>()(
+  "argolla/DeliverCommission",
+  {
+    args: {
+      commissionId: Schema.String,
+      unitPriceMicros: Schema.optional(Schema.Finite),
+      notes: Schema.optional(Schema.String),
+    },
+    success: SimpleMutationResultSchema,
+    invalidates: () => [WorkspaceQuery],
+  }
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const client = yield* ClaspClient;
+      return (payload) =>
+        Effect.match(client.deliverCommission(payload), {
+          onSuccess: ({ commission }) => ({
+            ok: true as const,
+            message: `Entregado a ${commission.clientName}: venta directa registrada.`,
+          }),
+          onFailure: (err) => ({ ok: false as const, message: err.message }),
+        });
+    })
+  );
+}
+
+export class CancelCommissionCommand extends Command.Service<CancelCommissionCommand>()(
+  "argolla/CancelCommission",
+  {
+    args: {
+      commissionId: Schema.String,
+    },
+    success: SimpleMutationResultSchema,
+    invalidates: () => [WorkspaceQuery],
+  }
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const client = yield* ClaspClient;
+      return ({ commissionId }) =>
+        Effect.match(client.cancelCommission(commissionId), {
+          onSuccess: (comm) => ({
+            ok: true as const,
+            message: comm.materialsDeducted
+              ? `Encargo «${comm.title}» cancelado (insumos devueltos).`
+              : `Encargo «${comm.title}» cancelado.`,
+          }),
+          onFailure: (err) => ({ ok: false as const, message: err.message }),
+        });
+    })
+  );
+}
+
+export class CreateExpenseCommand extends Command.Service<CreateExpenseCommand>()(
+  "argolla/CreateExpense",
+  {
+    args: {
+      title: Schema.String,
+      amountMicros: Schema.Finite,
+      category: ShopExpenseCategorySchema,
+      notes: Schema.String,
+    },
+    success: SimpleMutationResultSchema,
+    invalidates: () => [WorkspaceQuery],
+  }
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const client = yield* ClaspClient;
+      return (payload) =>
+        Effect.match(client.createExpense(payload), {
+          onSuccess: (exp) => ({
+            ok: true as const,
+            message: `Gasto registrado: «${exp.title}».`,
+          }),
+          onFailure: (err) => ({ ok: false as const, message: err.message }),
+        });
+    })
+  );
+}
+
+export class VoidExpenseCommand extends Command.Service<VoidExpenseCommand>()(
+  "argolla/VoidExpense",
+  {
+    args: {
+      expenseId: Schema.String,
+    },
+    success: SimpleMutationResultSchema,
+    invalidates: () => [WorkspaceQuery],
+  }
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const client = yield* ClaspClient;
+      return ({ expenseId }) =>
+        Effect.match(client.voidExpense(expenseId), {
+          onSuccess: (exp) => ({
+            ok: true as const,
+            message: `Gasto eliminado: «${exp.title}».`,
+          }),
+          onFailure: (err) => ({ ok: false as const, message: err.message }),
+        });
+    })
+  );
+}
+
 export const ClaspCommandsLayer = Layer.mergeAll(
   WorkspaceQuery.layer,
   RefreshWorkspaceCommand.layer,
@@ -2038,8 +2724,16 @@ export const ClaspCommandsLayer = Layer.mergeAll(
   PreparePhotoFileCommand.layer,
   PreparePhotoFilesCommand.layer,
   LoadSalesCommand.layer,
+  LoadExpensesCommand.layer,
   RecordSaleCommand.layer,
   VoidSaleCommand.layer,
   AdjustFinishedStockCommand.layer,
+  TransferLocalStockCommand.layer,
+  CreateCommissionCommand.layer,
+  BuildCommissionCommand.layer,
+  DeliverCommissionCommand.layer,
+  CancelCommissionCommand.layer,
+  CreateExpenseCommand.layer,
+  VoidExpenseCommand.layer,
   SignOutCommand.layer
 );

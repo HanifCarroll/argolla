@@ -98,6 +98,8 @@ export const StockMovementKindSchema = Schema.Literals([
   "adjustment",
   "build",
   "build_void",
+  "commission_build",
+  "commission_cancel",
 ]);
 export type StockMovementKind = typeof StockMovementKindSchema.Type;
 
@@ -109,6 +111,47 @@ export type SaleChannel = typeof SaleChannelSchema.Type;
 
 export const SaleStatusSchema = Schema.Literals(["active", "voided"]);
 export type SaleStatus = typeof SaleStatusSchema.Type;
+
+export const SaleStockSourceSchema = Schema.Literals([
+  "studio",
+  "local",
+  "commission",
+]);
+export type SaleStockSource = typeof SaleStockSourceSchema.Type;
+
+export const LocalTransferDirectionSchema = Schema.Literals([
+  "to_local",
+  "from_local",
+]);
+export type LocalTransferDirection = typeof LocalTransferDirectionSchema.Type;
+
+export const CommissionKindSchema = Schema.Literals(["catalog", "custom"]);
+export type CommissionKind = typeof CommissionKindSchema.Type;
+
+export const CommissionStatusSchema = Schema.Literals([
+  "pending",
+  "ready",
+  "delivered",
+  "cancelled",
+]);
+export type CommissionStatus = typeof CommissionStatusSchema.Type;
+
+export const ShopExpenseCategorySchema = Schema.Literals([
+  "packaging",
+  "shipping",
+  "local_fee",
+  "other",
+]);
+export type ShopExpenseCategory = typeof ShopExpenseCategorySchema.Type;
+
+export const SHOP_EXPENSE_CATEGORY_LABELS: Readonly<
+  Record<ShopExpenseCategory, string>
+> = {
+  packaging: "Bolsas y packaging",
+  shipping: "Envíos",
+  local_fee: "Comisión / local",
+  other: "Otro gasto",
+};
 
 export const FinishedStockAdjustmentKindSchema = Schema.Literals([
   "manual",
@@ -178,6 +221,7 @@ export const DesignSchema = Schema.Struct({
   wholesalePriceMicros: Schema.NullOr(Schema.Finite),
   retailPriceMicros: Schema.NullOr(Schema.Finite),
   finishedStockQty: Schema.Finite,
+  localStockQty: Schema.Finite,
   notes: Schema.String,
   createdAt: Schema.String,
   updatedAt: Schema.String,
@@ -225,6 +269,10 @@ export const SaleRecordSchema = Schema.Struct({
   designName: Schema.String,
   quantitySold: Schema.Finite,
   channel: SaleChannelSchema,
+  stockSource: SaleStockSourceSchema,
+  commissionId: Schema.NullOr(Schema.String),
+  clientName: Schema.String,
+  isCustom: Schema.Boolean,
   unitPriceMicros: Schema.Finite,
   totalRevenueMicros: Schema.Finite,
   unitCostMicros: Schema.Finite,
@@ -267,6 +315,97 @@ export const DesignSalesTotalSchema = Schema.Struct({
 });
 export type DesignSalesTotal = typeof DesignSalesTotalSchema.Type;
 
+export const LocalStockTransferSchema = Schema.Struct({
+  id: Schema.String,
+  designId: Schema.String,
+  designName: Schema.String,
+  direction: LocalTransferDirectionSchema,
+  quantity: Schema.Finite,
+  studioBalanceAfter: Schema.Finite,
+  localBalanceAfter: Schema.Finite,
+  notes: Schema.String,
+  createdAt: Schema.String,
+});
+export type LocalStockTransfer = typeof LocalStockTransferSchema.Type;
+
+export const CommissionMaterialSchema = Schema.Struct({
+  commissionId: Schema.String,
+  materialId: Schema.String,
+  materialName: Schema.String,
+  unit: MaterialUnitSchema,
+  qtyMillis: Schema.Finite,
+  unitCostMicros: Schema.Finite,
+});
+export type CommissionMaterial = typeof CommissionMaterialSchema.Type;
+
+export const CommissionRecordSchema = Schema.Struct({
+  id: Schema.String,
+  clientName: Schema.String,
+  kind: CommissionKindSchema,
+  designId: Schema.NullOr(Schema.String),
+  title: Schema.String,
+  quantity: Schema.Finite,
+  unitPriceMicros: Schema.Finite,
+  totalPriceMicros: Schema.Finite,
+  estimatedCostMicros: Schema.Finite,
+  builtCostMicros: Schema.NullOr(Schema.Finite),
+  materialsDeducted: Schema.Boolean,
+  status: CommissionStatusSchema,
+  saleId: Schema.NullOr(Schema.String),
+  notes: Schema.String,
+  createdAt: Schema.String,
+  readyAt: Schema.NullOr(Schema.String),
+  deliveredAt: Schema.NullOr(Schema.String),
+  cancelledAt: Schema.NullOr(Schema.String),
+  materials: Schema.Array(CommissionMaterialSchema),
+});
+export type CommissionRecord = typeof CommissionRecordSchema.Type;
+
+export const ShopExpenseSchema = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String,
+  amountMicros: Schema.Finite,
+  category: ShopExpenseCategorySchema,
+  notes: Schema.String,
+  incurredAt: Schema.String,
+  status: SaleStatusSchema,
+  voidedAt: Schema.NullOr(Schema.String),
+});
+export type ShopExpense = typeof ShopExpenseSchema.Type;
+
+export const SalesDailyProfitPointSchema = Schema.Struct({
+  dayKey: Schema.String,
+  monthKey: Schema.String,
+  soldQty: Schema.Finite,
+  directRevenueMicros: Schema.Finite,
+  directCostMicros: Schema.Finite,
+  wholesaleRevenueMicros: Schema.Finite,
+  wholesaleCostMicros: Schema.Finite,
+});
+export type SalesDailyProfitPoint = typeof SalesDailyProfitPointSchema.Type;
+
+export const ExpensesMonthlyRollupSchema = Schema.Struct({
+  monthKey: Schema.String,
+  expenseCount: Schema.Finite,
+  totalAmountMicros: Schema.Finite,
+});
+export type ExpensesMonthlyRollup = typeof ExpensesMonthlyRollupSchema.Type;
+
+export const ExpensesDailyPointSchema = Schema.Struct({
+  dayKey: Schema.String,
+  monthKey: Schema.String,
+  totalAmountMicros: Schema.Finite,
+});
+export type ExpensesDailyPoint = typeof ExpensesDailyPointSchema.Type;
+
+export const MaterialPurchasesMonthlyRollupSchema = Schema.Struct({
+  monthKey: Schema.String,
+  purchaseCount: Schema.Finite,
+  totalCostMicros: Schema.Finite,
+});
+export type MaterialPurchasesMonthlyRollup =
+  typeof MaterialPurchasesMonthlyRollupSchema.Type;
+
 export const DesignLineBreakdownSchema = Schema.Struct({
   materialId: Schema.String,
   materialName: Schema.String,
@@ -291,6 +430,7 @@ export const DesignForecastSchema = Schema.Struct({
   recipeLineCount: Schema.Finite,
   canBuild: Schema.Finite,
   finishedStockQty: Schema.Finite,
+  localStockQty: Schema.Finite,
   unitCostMicros: Schema.Finite,
   wholesalePriceMicros: Schema.NullOr(Schema.Finite),
   retailPriceMicros: Schema.NullOr(Schema.Finite),

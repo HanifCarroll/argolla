@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 
 import type { D1Database } from "@cloudflare/workers-types";
-import { Effect, Layer } from "effect";
+import { Deferred, Effect, Layer } from "effect";
 import { HttpRouter } from "effect/http";
 import { Miniflare } from "miniflare";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -1245,6 +1245,925 @@ describe("Clasp D1 persistence and end-to-end HTTP workflows via Miniflare", () 
 
       const seedResult = await Effect.runPromise(runSyntheticSeed(d1));
       expect(seedResult.seeded).toBeFalsy();
+    } finally {
+      await handler.dispose();
+    }
+  });
+
+  it("handles local consignment transfers, direct catalog & custom commissions, extra expenses, and profit rollups", async () => {
+    const layer = makeServerRouterLayer({
+      document: (rendered) =>
+        `<!doctype html><html><head>${rendered.head}</head><body><div id="app">${rendered.html}</div></body></html>`,
+    }).pipe(
+      Layer.provideMerge(
+        Layer.mergeAll(AppConfig.testLayer(), Db.fromD1(d1), Auth.testLayer())
+      )
+    );
+    const handler = HttpRouter.toWebHandler(layer, { disableLogger: true });
+    await handler.ready();
+    try {
+      const matRes = await handler.handler(
+        new Request(`${ORIGIN}/api/materials`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            name: "Perla Consignación",
+            category: "pearl",
+            supplierName: "Once Perlas",
+            unit: "pcs",
+            stockQtyMillis: toQtyMillis(100),
+            lowStockThresholdMillis: toQtyMillis(10),
+            currentUnitCostMicros: toCostMicros(200),
+          }),
+        })
+      );
+      expect(matRes.status).toBe(201);
+      const mat = (await matRes.json()) as { readonly id: string };
+
+      const purchaseRes = await handler.handler(
+        new Request(`${ORIGIN}/api/materials/${mat.id}/purchases`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            quantityMillis: toQtyMillis(50),
+            totalCostMicros: toCostMicros(10_000),
+            supplierName: "Once Perlas",
+          }),
+        })
+      );
+      expect(purchaseRes.status).toBe(201);
+
+      const desRes = await handler.handler(
+        new Request(`${ORIGIN}/api/designs`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            name: "Collar Consignación",
+            category: "necklace",
+            wholesalePriceMicros: toCostMicros(15_000),
+            retailPriceMicros: toCostMicros(24_000),
+            recipe: [{ materialId: mat.id, qtyPerUnitMillis: toQtyMillis(10) }],
+          }),
+        })
+      );
+      expect(desRes.status).toBe(201);
+      const des = (await desRes.json()) as {
+        readonly design: { readonly id: string };
+      };
+
+      const buildRes = await handler.handler(
+        new Request(`${ORIGIN}/api/builds`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({ designId: des.design.id, quantityBuilt: 5 }),
+        })
+      );
+      expect(buildRes.status).toBe(201);
+
+      const toLocalRes = await handler.handler(
+        new Request(`${ORIGIN}/api/local-transfers`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            direction: "to_local",
+            items: [{ designId: des.design.id, quantity: 3 }],
+            notes: "Showroom Palermo",
+          }),
+        })
+      );
+      expect(toLocalRes.status).toBe(201);
+      const toLocalBody = (await toLocalRes.json()) as {
+        readonly transfers: ReadonlyArray<{
+          readonly studioBalanceAfter: number;
+          readonly localBalanceAfter: number;
+        }>;
+      };
+      expect(toLocalBody.transfers[0]?.studioBalanceAfter).toBe(2);
+      expect(toLocalBody.transfers[0]?.localBalanceAfter).toBe(3);
+
+      const overTransferRes = await handler.handler(
+        new Request(`${ORIGIN}/api/local-transfers`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            direction: "to_local",
+            items: [{ designId: des.design.id, quantity: 5 }],
+          }),
+        })
+      );
+      expect(overTransferRes.status).toBe(409);
+
+      const localSaleRes = await handler.handler(
+        new Request(`${ORIGIN}/api/sales`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            designId: des.design.id,
+            quantitySold: 2,
+            channel: "wholesale",
+            stockSource: "local",
+            unitPriceMicros: toCostMicros(15_000),
+          }),
+        })
+      );
+      expect(localSaleRes.status).toBe(201);
+      const localSale = (await localSaleRes.json()) as {
+        readonly id: string;
+        readonly stockSource: string;
+      };
+      expect(localSale.stockSource).toBe("local");
+
+      const voidLocalRes = await handler.handler(
+        new Request(`${ORIGIN}/api/sales/${localSale.id}/void`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(voidLocalRes.status).toBe(200);
+      const voidLocalAgain = await handler.handler(
+        new Request(`${ORIGIN}/api/sales/${localSale.id}/void`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(voidLocalAgain.status).toBe(409);
+
+      const fromLocalRes = await handler.handler(
+        new Request(`${ORIGIN}/api/local-transfers`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            direction: "from_local",
+            items: [{ designId: des.design.id, quantity: 1 }],
+          }),
+        })
+      );
+      expect(fromLocalRes.status).toBe(201);
+      const fromLocalBody = (await fromLocalRes.json()) as {
+        readonly transfers: ReadonlyArray<{
+          readonly studioBalanceAfter: number;
+          readonly localBalanceAfter: number;
+        }>;
+      };
+      expect(fromLocalBody.transfers[0]?.studioBalanceAfter).toBe(3);
+      expect(fromLocalBody.transfers[0]?.localBalanceAfter).toBe(2);
+
+      const catComRes = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            clientName: "Martina G.",
+            kind: "catalog",
+            designId: des.design.id,
+            quantity: 1,
+            unitPriceMicros: toCostMicros(26_000),
+            notes: "42 cm",
+          }),
+        })
+      );
+      expect(catComRes.status).toBe(201);
+      const catCom = (await catComRes.json()) as { readonly id: string };
+
+      const buildCatComRes = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions/${catCom.id}/build`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(buildCatComRes.status).toBe(200);
+      const builtCatCom = (await buildCatComRes.json()) as {
+        readonly status: string;
+        readonly materialsDeducted: boolean;
+      };
+      expect(builtCatCom.status).toBe("ready");
+      expect(builtCatCom.materialsDeducted).toBeTruthy();
+
+      const deliverCatComRes = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions/${catCom.id}/deliver`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({}),
+        })
+      );
+      expect(deliverCatComRes.status).toBe(200);
+      const deliveredCat = (await deliverCatComRes.json()) as {
+        readonly commission: { readonly status: string };
+        readonly sale: {
+          readonly id: string;
+          readonly channel: string;
+          readonly stockSource: string;
+          readonly clientName: string;
+        };
+      };
+      expect(deliveredCat.commission.status).toBe("delivered");
+      expect(deliveredCat.sale.channel).toBe("direct");
+      expect(deliveredCat.sale.stockSource).toBe("commission");
+      expect(deliveredCat.sale.clientName).toBe("Martina G.");
+
+      const voidComSaleRes = await handler.handler(
+        new Request(`${ORIGIN}/api/sales/${deliveredCat.sale.id}/void`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(voidComSaleRes.status).toBe(200);
+
+      const cancelCatComRes = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions/${catCom.id}/cancel`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(cancelCatComRes.status).toBe(200);
+      const cancelAgainRes = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions/${catCom.id}/cancel`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(cancelAgainRes.status).toBe(409);
+
+      const customComRes = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            clientName: "Sofi R.",
+            kind: "custom",
+            title: "Pulsera piedra verde + dije luna",
+            quantity: 1,
+            unitPriceMicros: toCostMicros(22_000),
+            materials: [{ materialId: mat.id, qtyMillis: toQtyMillis(5) }],
+          }),
+        })
+      );
+      expect(customComRes.status).toBe(201);
+      const customCom = (await customComRes.json()) as { readonly id: string };
+
+      const buildCustomRes = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions/${customCom.id}/build`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(buildCustomRes.status).toBe(200);
+
+      const deliverCustomRes = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions/${customCom.id}/deliver`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({}),
+        })
+      );
+      expect(deliverCustomRes.status).toBe(200);
+      const deliveredCustom = (await deliverCustomRes.json()) as {
+        readonly sale: {
+          readonly isCustom: boolean;
+          readonly totalRevenueMicros: number;
+          readonly totalCostMicros: number;
+        };
+      };
+      expect(deliveredCustom.sale.isCustom).toBeTruthy();
+      expect(deliveredCustom.sale.totalRevenueMicros).toBe(
+        toCostMicros(22_000)
+      );
+      expect(deliveredCustom.sale.totalCostMicros).toBe(toCostMicros(1000));
+
+      const expRes = await handler.handler(
+        new Request(`${ORIGIN}/api/expenses`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            title: "Bolsitas y tarjetas",
+            amountMicros: toCostMicros(4500),
+            category: "packaging",
+          }),
+        })
+      );
+      expect(expRes.status).toBe(201);
+      const exp = (await expRes.json()) as { readonly id: string };
+
+      const wsRes = await handler.handler(
+        new Request(`${ORIGIN}/api/workspace`)
+      );
+      expect(wsRes.status).toBe(200);
+      const ws = (await wsRes.json()) as {
+        readonly salesDailyProfitSeries: ReadonlyArray<{
+          readonly soldQty: number;
+        }>;
+        readonly expensesMonthlyRollups: ReadonlyArray<{
+          readonly totalAmountMicros: number;
+        }>;
+        readonly materialPurchasesMonthlyRollups: ReadonlyArray<{
+          readonly totalCostMicros: number;
+        }>;
+        readonly expenses: ReadonlyArray<{ readonly id: string }>;
+      };
+      expect(ws.salesDailyProfitSeries.length).toBeGreaterThan(0);
+      expect(
+        ws.expensesMonthlyRollups.some(
+          (r) => r.totalAmountMicros >= toCostMicros(4500)
+        )
+      ).toBeTruthy();
+      expect(
+        ws.materialPurchasesMonthlyRollups.some(
+          (r) => r.totalCostMicros >= toCostMicros(10_000)
+        )
+      ).toBeTruthy();
+      expect(ws.expenses.some((e) => e.id === exp.id)).toBeTruthy();
+
+      const voidExpRes = await handler.handler(
+        new Request(`${ORIGIN}/api/expenses/${exp.id}/void`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(voidExpRes.status).toBe(200);
+    } finally {
+      await handler.dispose();
+    }
+  });
+
+  it("prevents concurrent commission build, deliver, and cancel races and handles month-end 3m sales filter", async () => {
+    let pendingBatchGate: {
+      readonly hit: Deferred.Deferred<boolean>;
+      readonly release: Deferred.Deferred<boolean>;
+    } | null = null;
+    const interceptableD1 = new Proxy(d1, {
+      get(target, prop, receiver) {
+        if (prop === "batch") {
+          return async <T = unknown>(
+            statements: ReadonlyArray<D1PreparedStatement>
+          ) => {
+            if (pendingBatchGate !== null) {
+              const gate = pendingBatchGate;
+              pendingBatchGate = null;
+              Effect.runSync(Deferred.succeed(gate.hit, true));
+              await Effect.runPromise(Deferred.await(gate.release));
+            }
+            return await target.batch<T>([...statements]);
+          };
+        }
+        const value: unknown = Reflect.get(target, prop, receiver);
+        if (typeof value === "function") {
+          const bound: unknown = value.bind(target);
+          return bound;
+        }
+        return value;
+      },
+    });
+
+    const layer = makeServerRouterLayer({
+      document: (rendered) =>
+        `<!doctype html><html><head>${rendered.head}</head><body><div id="app">${rendered.html}</div></body></html>`,
+    }).pipe(
+      Layer.provideMerge(
+        Layer.mergeAll(
+          AppConfig.testLayer(),
+          Db.fromD1(interceptableD1),
+          Auth.testLayer()
+        )
+      )
+    );
+    const handler = HttpRouter.toWebHandler(layer, { disableLogger: true });
+    await handler.ready();
+    try {
+      const matRes = await handler.handler(
+        new Request(`${ORIGIN}/api/materials`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            name: "Cadena Carrera",
+            category: "chain",
+            supplierName: "Once",
+            unit: "pcs",
+            stockQtyMillis: toQtyMillis(100),
+            lowStockThresholdMillis: toQtyMillis(5),
+            currentUnitCostMicros: toCostMicros(100),
+          }),
+        })
+      );
+      expect(matRes.status).toBe(201);
+      const mat = (await matRes.json()) as { readonly id: string };
+
+      // 1. Overlapping buildCommission: only one succeeds, stock deducted once (100 -> 90)
+      const c1Res = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            clientName: "Race 1",
+            kind: "custom",
+            title: "Pulsera Race 1",
+            quantity: 1,
+            unitPriceMicros: toCostMicros(20_000),
+            materials: [{ materialId: mat.id, qtyMillis: toQtyMillis(10) }],
+          }),
+        })
+      );
+      const c1 = (await c1Res.json()) as { readonly id: string };
+      const [b1, b2] = await Promise.all([
+        handler.handler(
+          new Request(`${ORIGIN}/api/commissions/${c1.id}/build`, {
+            method: "POST",
+            headers: { origin: ORIGIN },
+          })
+        ),
+        handler.handler(
+          new Request(`${ORIGIN}/api/commissions/${c1.id}/build`, {
+            method: "POST",
+            headers: { origin: ORIGIN },
+          })
+        ),
+      ]);
+      expect([b1.status, b2.status].toSorted((a, b) => a - b)).toEqual([
+        200, 409,
+      ]);
+
+      const matAfterBuild = await d1
+        .prepare("SELECT stock_qty_millis FROM materials WHERE id = ?")
+        .bind(mat.id)
+        .first<{ readonly stock_qty_millis: number }>();
+      expect(matAfterBuild?.stock_qty_millis).toBe(toQtyMillis(90));
+
+      // 2. Overlapping deliverCommission: only one active sale created
+      const [dRes1, dRes2] = await Promise.all([
+        handler.handler(
+          new Request(`${ORIGIN}/api/commissions/${c1.id}/deliver`, {
+            method: "POST",
+            headers: { "content-type": "application/json", origin: ORIGIN },
+            body: JSON.stringify({}),
+          })
+        ),
+        handler.handler(
+          new Request(`${ORIGIN}/api/commissions/${c1.id}/deliver`, {
+            method: "POST",
+            headers: { "content-type": "application/json", origin: ORIGIN },
+            body: JSON.stringify({}),
+          })
+        ),
+      ]);
+      expect([dRes1.status, dRes2.status].toSorted((a, b) => a - b)).toEqual([
+        200, 409,
+      ]);
+      const salesCount = await d1
+        .prepare(
+          "SELECT COUNT(*) AS cnt FROM design_sales WHERE commission_id = ? AND status = 'active'"
+        )
+        .bind(c1.id)
+        .first<{ readonly cnt: number }>();
+      expect(salesCount?.cnt).toBe(1);
+
+      // 3. Overlapping deliver vs cancel on a ready commission: mutually exclusive
+      const c2Res = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            clientName: "Race 2",
+            kind: "custom",
+            title: "Pulsera Race 2",
+            quantity: 1,
+            unitPriceMicros: toCostMicros(20_000),
+            materials: [{ materialId: mat.id, qtyMillis: toQtyMillis(10) }],
+          }),
+        })
+      );
+      const c2 = (await c2Res.json()) as { readonly id: string };
+      const bC2 = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions/${c2.id}/build`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      // Stock is now 80.
+      expect(bC2.status).toBe(200);
+
+      const [delC2, canC2] = await Promise.all([
+        handler.handler(
+          new Request(`${ORIGIN}/api/commissions/${c2.id}/deliver`, {
+            method: "POST",
+            headers: { "content-type": "application/json", origin: ORIGIN },
+            body: JSON.stringify({}),
+          })
+        ),
+        handler.handler(
+          new Request(`${ORIGIN}/api/commissions/${c2.id}/cancel`, {
+            method: "POST",
+            headers: { origin: ORIGIN },
+          })
+        ),
+      ]);
+      expect([delC2.status, canC2.status].toSorted((a, b) => a - b)).toEqual([
+        200, 409,
+      ]);
+      const matAfterRace2 = await d1
+        .prepare("SELECT stock_qty_millis FROM materials WHERE id = ?")
+        .bind(mat.id)
+        .first<{ readonly stock_qty_millis: number }>();
+      const expectedAfterRace2 =
+        delC2.status === 200 ? toQtyMillis(80) : toQtyMillis(90);
+      expect(matAfterRace2?.stock_qty_millis).toBe(expectedAfterRace2);
+
+      // 4. Overlapping build vs cancel on a pending commission: stock stays consistent
+      const c3Res = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            clientName: "Race 3",
+            kind: "custom",
+            title: "Pulsera Race 3",
+            quantity: 1,
+            unitPriceMicros: toCostMicros(20_000),
+            materials: [{ materialId: mat.id, qtyMillis: toQtyMillis(10) }],
+          }),
+        })
+      );
+      const c3 = (await c3Res.json()) as { readonly id: string };
+      const [bC3, canC3] = await Promise.all([
+        handler.handler(
+          new Request(`${ORIGIN}/api/commissions/${c3.id}/build`, {
+            method: "POST",
+            headers: { origin: ORIGIN },
+          })
+        ),
+        handler.handler(
+          new Request(`${ORIGIN}/api/commissions/${c3.id}/cancel`, {
+            method: "POST",
+            headers: { origin: ORIGIN },
+          })
+        ),
+      ]);
+      expect([bC3.status, canC3.status].toSorted((a, b) => a - b)).toEqual([
+        200, 409,
+      ]);
+      const matAfterRace3 = await d1
+        .prepare("SELECT stock_qty_millis FROM materials WHERE id = ?")
+        .bind(mat.id)
+        .first<{ readonly stock_qty_millis: number }>();
+      const expectedAfterRace3 =
+        bC3.status === 200
+          ? expectedAfterRace2 - toQtyMillis(10)
+          : expectedAfterRace2;
+      expect(matAfterRace3?.stock_qty_millis).toBe(expectedAfterRace3);
+
+      // 5. Verify 3-month sales filter route runs without SQL overflow
+      const sales3mRes = await handler.handler(
+        new Request(`${ORIGIN}/api/sales?month=__3m__`)
+      );
+      expect(sales3mRes.status).toBe(200);
+      const sales3m = (await sales3mRes.json()) as {
+        readonly sales: ReadonlyArray<{ readonly id: string }>;
+      };
+      expect(sales3m.sales.length).toBeGreaterThanOrEqual(1);
+
+      // 6. Active custom commissions protect their materials against delete and archive
+      const cProtectRes = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            clientName: "Protegida",
+            kind: "custom",
+            title: "Collar Protegido",
+            quantity: 1,
+            unitPriceMicros: toCostMicros(25_000),
+            materials: [{ materialId: mat.id, qtyMillis: toQtyMillis(5) }],
+          }),
+        })
+      );
+      expect(cProtectRes.status).toBe(201);
+      const cProtect = (await cProtectRes.json()) as { readonly id: string };
+
+      const delMatBlocked = await handler.handler(
+        new Request(`${ORIGIN}/api/materials/${mat.id}`, {
+          method: "DELETE",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(delMatBlocked.status).toBe(400);
+
+      const archMatBlocked = await handler.handler(
+        new Request(`${ORIGIN}/api/materials/${mat.id}`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({ archived: true }),
+        })
+      );
+      expect(archMatBlocked.status).toBe(400);
+
+      const cancelProtect = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions/${cProtect.id}/cancel`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(cancelProtect.status).toBe(200);
+
+      // 7. Reject unsafe monetary inputs so workspace rollups can never overflow SQLite INT64
+      const unsafeCommRes = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            clientName: "Overflow",
+            kind: "custom",
+            title: "Costo Invalido",
+            quantity: 1,
+            unitPriceMicros: toCostMicros(10_000),
+            manualCostMicros: 5_000_000_000_000_000_000,
+          }),
+        })
+      );
+      expect(unsafeCommRes.status).toBe(400);
+
+      const wsHealthy = await handler.handler(
+        new Request(`${ORIGIN}/api/workspace`)
+      );
+      expect(wsHealthy.status).toBe(200);
+
+      // 8. Period-filtered and cursor-paginated expenses return older months past the global page size
+      await d1
+        .prepare(
+          `INSERT INTO shop_expenses (id, title, amount_micros, category, notes, incurred_at, status, voided_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, NULL),
+                  (?, ?, ?, ?, ?, ?, ?, NULL),
+                  (?, ?, ?, ?, ?, ?, ?, NULL)`
+        )
+        .bind(
+          "exp-old-1",
+          "Envio viejo 1",
+          toCostMicros(1000),
+          "shipping",
+          "",
+          "2025-01-10T15:00:00.000Z",
+          "active",
+          "exp-old-2",
+          "Envio viejo 2",
+          toCostMicros(2000),
+          "shipping",
+          "",
+          "2025-01-12T15:00:00.000Z",
+          "active",
+          "exp-old-3",
+          "Envio viejo 3",
+          toCostMicros(3000),
+          "shipping",
+          "",
+          "2025-01-15T15:00:00.000Z",
+          "active"
+        )
+        .run();
+
+      const expPage1Res = await handler.handler(
+        new Request(`${ORIGIN}/api/expenses?month=2025-01&limit=2`)
+      );
+      expect(expPage1Res.status).toBe(200);
+      const expPage1 = (await expPage1Res.json()) as {
+        readonly expenses: ReadonlyArray<{
+          readonly id: string;
+          readonly incurredAt: string;
+        }>;
+        readonly hasMore: boolean;
+      };
+      expect(expPage1.expenses.map((e) => e.id)).toEqual([
+        "exp-old-3",
+        "exp-old-2",
+      ]);
+      expect(expPage1.hasMore).toBeTruthy();
+
+      const lastP1 = expPage1.expenses.at(-1);
+      const expPage2Res = await handler.handler(
+        new Request(
+          `${ORIGIN}/api/expenses?month=2025-01&limit=2&cursorIncurredAt=${encodeURIComponent(lastP1?.incurredAt ?? "")}&cursorId=${encodeURIComponent(lastP1?.id ?? "")}`
+        )
+      );
+      expect(expPage2Res.status).toBe(200);
+      const expPage2 = (await expPage2Res.json()) as {
+        readonly expenses: ReadonlyArray<{ readonly id: string }>;
+        readonly hasMore: boolean;
+      };
+      expect(expPage2.expenses.map((e) => e.id)).toEqual(["exp-old-1"]);
+      expect(expPage2.hasMore).toBeFalsy();
+
+      // 9. Deliver -> delete material -> void sale -> cancel restores material visibly in workspace
+      const matTempRes = await handler.handler(
+        new Request(`${ORIGIN}/api/materials`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            name: "Broche Reapertura",
+            category: "clasp",
+            supplierName: "Proveedor",
+            unit: "pcs",
+            stockQtyMillis: toQtyMillis(20),
+            lowStockThresholdMillis: 0,
+            currentUnitCostMicros: toCostMicros(500),
+          }),
+        })
+      );
+      expect(matTempRes.status).toBe(201);
+      const matTemp = (await matTempRes.json()) as { readonly id: string };
+
+      const cReopenRes = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            clientName: "Reapertura",
+            kind: "custom",
+            title: "Collar Reapertura",
+            quantity: 1,
+            unitPriceMicros: toCostMicros(15_000),
+            materials: [{ materialId: matTemp.id, qtyMillis: toQtyMillis(4) }],
+          }),
+        })
+      );
+      expect(cReopenRes.status).toBe(201);
+      const cReopen = (await cReopenRes.json()) as { readonly id: string };
+
+      const buildReopenRes = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions/${cReopen.id}/build`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(buildReopenRes.status).toBe(200);
+      const delivReopenRes = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions/${cReopen.id}/deliver`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({}),
+        })
+      );
+      expect(delivReopenRes.status).toBe(200);
+      const delivReopen = (await delivReopenRes.json()) as {
+        readonly sale: { readonly id: string };
+      };
+
+      const delTempMatRes = await handler.handler(
+        new Request(`${ORIGIN}/api/materials/${matTemp.id}`, {
+          method: "DELETE",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(delTempMatRes.status).toBe(200);
+
+      const pauseNextBatch = () => {
+        const hit = Deferred.makeUnsafe<boolean>();
+        const release = Deferred.makeUnsafe<boolean>();
+        pendingBatchGate = { hit, release };
+        return {
+          waitUntilPaused: async () => {
+            await Effect.runPromise(Deferred.await(hit));
+          },
+          release: () => {
+            Effect.runSync(Deferred.succeed(release, true));
+          },
+        };
+      };
+
+      // Interleaving A: delayed explicit archive PATCH (read while archived) completes after voidSale reopens commission -> must fail 400
+      const gateA = pauseNextBatch();
+      const delayedArchivePromise = handler.handler(
+        new Request(`${ORIGIN}/api/materials/${matTemp.id}`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({ archived: true }),
+        })
+      );
+      await gateA.waitUntilPaused();
+
+      const voidReopenRes = await handler.handler(
+        new Request(`${ORIGIN}/api/sales/${delivReopen.sale.id}/void`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(voidReopenRes.status).toBe(200);
+
+      gateA.release();
+      const delayedArchiveRes = await delayedArchivePromise;
+      expect(delayedArchiveRes.status).toBe(400);
+
+      const matAfterOverlap = await d1
+        .prepare("SELECT archived_at FROM materials WHERE id = ?")
+        .bind(matTemp.id)
+        .first<{ readonly archived_at: string | null }>();
+      expect(matAfterOverlap?.archived_at).toBeNull();
+
+      // Re-deliver and delete material so Interleaving B deterministically reads a non-null archived_at
+      const redeliverRes = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions/${cReopen.id}/deliver`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({}),
+        })
+      );
+      expect(redeliverRes.status).toBe(200);
+      const redeliver = (await redeliverRes.json()) as {
+        readonly sale: { readonly id: string };
+      };
+      const delTempMatAgainRes = await handler.handler(
+        new Request(`${ORIGIN}/api/materials/${matTemp.id}`, {
+          method: "DELETE",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(delTempMatAgainRes.status).toBe(200);
+
+      // Interleaving B: delayed notes-only PATCH (read while archived) completes after voidSale + cancelCommission -> preserves unarchived + 20 stock
+      const gateB = pauseNextBatch();
+      const delayedNotesPromise = handler.handler(
+        new Request(`${ORIGIN}/api/materials/${matTemp.id}`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({ notes: "Nota concurrente" }),
+        })
+      );
+      await gateB.waitUntilPaused();
+
+      const voidReopenRes2 = await handler.handler(
+        new Request(`${ORIGIN}/api/sales/${redeliver.sale.id}/void`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(voidReopenRes2.status).toBe(200);
+
+      const cancelReopenRes = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions/${cReopen.id}/cancel`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(cancelReopenRes.status).toBe(200);
+
+      gateB.release();
+      const delayedNotesRes = await delayedNotesPromise;
+      expect(delayedNotesRes.status).toBe(200);
+      const delayedNotesMat = (await delayedNotesRes.json()) as {
+        readonly archivedAt: string | null;
+        readonly stockQtyMillis: number;
+        readonly notes: string;
+      };
+      expect(delayedNotesMat.archivedAt).toBeNull();
+      expect(delayedNotesMat.stockQtyMillis).toBe(toQtyMillis(20));
+      expect(delayedNotesMat.notes).toBe("Nota concurrente");
+
+      const matRestored = await d1
+        .prepare(
+          "SELECT stock_qty_millis, archived_at, notes FROM materials WHERE id = ?"
+        )
+        .bind(matTemp.id)
+        .first<{
+          readonly stock_qty_millis: number;
+          readonly archived_at: string | null;
+          readonly notes: string;
+        }>();
+      expect(matRestored?.archived_at).toBeNull();
+      expect(matRestored?.stock_qty_millis).toBe(toQtyMillis(20));
+      expect(matRestored?.notes).toBe("Nota concurrente");
+
+      // 10. buildCommission rejects recalculated cost exceeding MAX_MONEY_MICROS before deducting stock
+      const cCostRes = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            clientName: "Costo Alto",
+            kind: "custom",
+            title: "Collar Costo Alto",
+            quantity: 1,
+            unitPriceMicros: toCostMicros(10_000),
+            materials: [{ materialId: matTemp.id, qtyMillis: toQtyMillis(2) }],
+          }),
+        })
+      );
+      expect(cCostRes.status).toBe(201);
+      const cCost = (await cCostRes.json()) as { readonly id: string };
+
+      await d1
+        .prepare(
+          "UPDATE materials SET current_unit_cost_micros = ? WHERE id = ?"
+        )
+        .bind(6_000_000_000_000, matTemp.id)
+        .run();
+
+      const buildTooExpensive = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions/${cCost.id}/build`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(buildTooExpensive.status).toBe(400);
+      const matUnchanged = await d1
+        .prepare("SELECT stock_qty_millis FROM materials WHERE id = ?")
+        .bind(matTemp.id)
+        .first<{ readonly stock_qty_millis: number }>();
+      expect(matUnchanged?.stock_qty_millis).toBe(toQtyMillis(20));
     } finally {
       await handler.dispose();
     }

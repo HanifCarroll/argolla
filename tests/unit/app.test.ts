@@ -16,8 +16,10 @@ import {
   ClaspClient,
   ClaspCommandsLayer,
   EMPTY_WORKSPACE,
+  LoadExpensesCommand,
   LoadSalesCommand,
   AdjustFinishedStockCommand,
+  CreateExpenseCommand,
   RecordSaleCommand,
   RefreshWorkspaceCommand,
   VoidSaleCommand,
@@ -62,6 +64,7 @@ const sampleForecast = {
   recipeLineCount: 1,
   canBuild: 2,
   finishedStockQty: 0,
+  localStockQty: 0,
   unitCostMicros: toCostMicros(6300),
   wholesalePriceMicros: toCostMicros(18_000),
   retailPriceMicros: toCostMicros(28_000),
@@ -88,6 +91,7 @@ const makeTestCommands = () =>
               wholesalePriceMicros: toCostMicros(18_000),
               retailPriceMicros: toCostMicros(28_000),
               finishedStockQty: 0,
+              localStockQty: 0,
               notes: "Se puede usar largo o con doble vuelta.",
               createdAt: "2026-12-13T00:00:00.000Z",
               updatedAt: "2026-12-13T00:00:00.000Z",
@@ -120,6 +124,10 @@ const makeTestSaleRecord = (
   designName: "Pulsera Alba",
   quantitySold: 1,
   channel,
+  stockSource: "studio",
+  commissionId: null,
+  clientName: "",
+  isCustom: false,
   unitPriceMicros: toCostMicros(12_000),
   totalRevenueMicros: toCostMicros(12_000),
   unitCostMicros: toCostMicros(4000),
@@ -806,6 +814,7 @@ describe("Warehouse UI and PWA runtime", () => {
                 wholesalePriceMicros: toCostMicros(18_000),
                 retailPriceMicros: toCostMicros(28_000),
                 finishedStockQty: 0,
+                localStockQty: 0,
                 notes: "Se puede usar largo o con doble vuelta.",
                 createdAt: "2026-12-13T00:00:00.000Z",
                 updatedAt: "2026-12-13T00:00:00.000Z",
@@ -911,6 +920,7 @@ describe("Warehouse UI and PWA runtime", () => {
         wholesalePriceMicros: toCostMicros(18_000),
         retailPriceMicros: toCostMicros(28_000),
         finishedStockQty: 0,
+        localStockQty: 0,
         notes: "Se puede usar largo o con doble vuelta.",
         createdAt: "2026-12-13T00:00:00.000Z",
         updatedAt: "2026-12-13T00:00:00.000Z",
@@ -1401,6 +1411,7 @@ describe("Warehouse UI and PWA runtime", () => {
         wholesalePriceMicros: toCostMicros(5000),
         retailPriceMicros: toCostMicros(8900),
         finishedStockQty: 0,
+        localStockQty: 0,
         notes: "Cadena fina regulable.",
         createdAt: "2026-12-13T00:00:00.000Z",
         updatedAt: "2026-12-13T00:00:00.000Z",
@@ -1427,6 +1438,7 @@ describe("Warehouse UI and PWA runtime", () => {
         wholesalePriceMicros: toCostMicros(18_000),
         retailPriceMicros: toCostMicros(28_000),
         finishedStockQty: 0,
+        localStockQty: 0,
         notes: "Se puede usar largo o con doble vuelta.",
         createdAt: "2026-12-13T00:00:00.000Z",
         updatedAt: "2026-12-13T00:00:00.000Z",
@@ -1548,6 +1560,7 @@ describe("Warehouse UI and PWA runtime", () => {
                   wholesalePriceMicros: toCostMicros(16_000),
                   retailPriceMicros: toCostMicros(24_000),
                   finishedStockQty: 4,
+                  localStockQty: 0,
                   notes: "",
                   createdAt: "2026-12-26T00:00:00.000Z",
                   updatedAt: "2026-12-26T00:00:00.000Z",
@@ -1642,6 +1655,10 @@ describe("Warehouse UI and PWA runtime", () => {
                 designName: "Collar Perla Barroca",
                 quantitySold: 1,
                 channel: "wholesale",
+                stockSource: "studio",
+                commissionId: null,
+                clientName: "",
+                isCustom: false,
                 unitPriceMicros: toCostMicros(16_000),
                 totalRevenueMicros: toCostMicros(16_000),
                 unitCostMicros: toCostMicros(8400),
@@ -1688,6 +1705,10 @@ describe("Warehouse UI and PWA runtime", () => {
                 designName: "Collar Perla Barroca",
                 quantitySold: 2,
                 channel: "wholesale",
+                stockSource: "studio",
+                commissionId: null,
+                clientName: "",
+                isCustom: false,
                 unitPriceMicros: toCostMicros(16_000),
                 totalRevenueMicros: toCostMicros(32_000),
                 unitCostMicros: toCostMicros(8400),
@@ -1714,6 +1735,13 @@ describe("Warehouse UI and PWA runtime", () => {
             ok: true,
             requestSeq: story.model.salesRequestSeq,
             sales: [],
+            hasMore: false,
+            append: false,
+          });
+          story.resolve(LoadExpensesCommand, {
+            ok: true,
+            requestSeq: story.model.expensesRequestSeq,
+            expenses: [],
             hasMore: false,
             append: false,
           });
@@ -1901,6 +1929,7 @@ describe("Warehouse UI and PWA runtime", () => {
         wholesalePriceMicros: toCostMicros(15_000),
         retailPriceMicros: toCostMicros(22_000),
         finishedStockQty: 3,
+        localStockQty: 0,
         notes: "",
         createdAt: "2026-12-26T00:00:00.000Z",
         updatedAt: "2026-12-26T00:00:00.000Z",
@@ -1917,6 +1946,10 @@ describe("Warehouse UI and PWA runtime", () => {
       designName: "Collar Aura",
       quantitySold: 1,
       channel: "wholesale",
+      stockSource: "studio",
+      commissionId: null,
+      clientName: "",
+      isCustom: false,
       unitPriceMicros: toCostMicros(15_000),
       totalRevenueMicros: toCostMicros(15_000),
       unitCostMicros: toCostMicros(5000),
@@ -2111,6 +2144,7 @@ describe("Warehouse UI and PWA runtime", () => {
         wholesalePriceMicros: toCostMicros(10_000),
         retailPriceMicros: toCostMicros(18_000),
         finishedStockQty: 3,
+        localStockQty: 0,
         notes: "",
         createdAt: "2026-12-26T00:00:00.000Z",
         updatedAt: "2026-12-26T00:00:00.000Z",
@@ -2545,6 +2579,343 @@ describe("Warehouse UI and PWA runtime", () => {
           )
         )
       )
+    );
+  });
+
+  it("renders accumulated net profit hero card, local consignment section, Encargos tab, and expense modal", async () => {
+    const ws: WorkspaceSnapshot = {
+      ...EMPTY_WORKSPACE,
+      serverNowIso: "2026-12-27T15:00:00.000Z",
+      materials: [
+        {
+          id: "mat-ui-1",
+          name: "Perla 6mm",
+          category: "pearl",
+          supplierName: "Once",
+          supplierCode: "P6",
+          unit: "pcs",
+          stockQtyMillis: toQtyMillis(80),
+          lowStockThresholdMillis: toQtyMillis(10),
+          currentUnitCostMicros: toCostMicros(300),
+          currency: "ARS",
+          notes: "",
+          photoUrl: null,
+          createdAt: "2026-12-01T00:00:00.000Z",
+          updatedAt: "2026-12-01T00:00:00.000Z",
+          archivedAt: null,
+        },
+      ],
+      designs: [
+        {
+          design: {
+            id: "des-ui-1",
+            name: "Collar Perla Barroca",
+            sku: "CPB-1",
+            category: "necklace",
+            wholesalePriceMicros: toCostMicros(18_000),
+            retailPriceMicros: toCostMicros(28_000),
+            finishedStockQty: 4,
+            localStockQty: 3,
+            notes: "",
+            createdAt: "2026-12-01T00:00:00.000Z",
+            updatedAt: "2026-12-01T00:00:00.000Z",
+            archivedAt: null,
+          },
+          recipe: [],
+          photos: [],
+          unitCostMicros: toCostMicros(6000),
+          canBuild: 5,
+        },
+      ],
+      salesMonthlyRollups: [
+        {
+          monthKey: "2026-12",
+          channel: "direct",
+          saleCount: 2,
+          unitsSold: 2,
+          revenueMicros: toCostMicros(56_000),
+          costMicros: toCostMicros(12_000),
+        },
+        {
+          monthKey: "2026-12",
+          channel: "wholesale",
+          saleCount: 1,
+          unitsSold: 2,
+          revenueMicros: toCostMicros(36_000),
+          costMicros: toCostMicros(12_000),
+        },
+      ],
+      salesDailyProfitSeries: [
+        {
+          dayKey: "2026-12-10",
+          monthKey: "2026-12",
+          soldQty: 2,
+          directRevenueMicros: toCostMicros(56_000),
+          directCostMicros: toCostMicros(12_000),
+          wholesaleRevenueMicros: 0,
+          wholesaleCostMicros: 0,
+        },
+        {
+          dayKey: "2026-12-20",
+          monthKey: "2026-12",
+          soldQty: 2,
+          directRevenueMicros: 0,
+          directCostMicros: 0,
+          wholesaleRevenueMicros: toCostMicros(36_000),
+          wholesaleCostMicros: toCostMicros(12_000),
+        },
+      ],
+      expensesMonthlyRollups: [
+        {
+          monthKey: "2026-12",
+          expenseCount: 1,
+          totalAmountMicros: toCostMicros(8000),
+        },
+      ],
+      expensesDailySeries: [
+        {
+          dayKey: "2026-12-15",
+          monthKey: "2026-12",
+          totalAmountMicros: toCostMicros(8000),
+        },
+      ],
+      materialPurchasesMonthlyRollups: [
+        {
+          monthKey: "2026-12",
+          purchaseCount: 1,
+          totalCostMicros: toCostMicros(40_000),
+        },
+      ],
+      commissions: [
+        {
+          id: "com-ui-1",
+          clientName: "Martina G.",
+          kind: "custom",
+          designId: null,
+          title: "Pulsera piedra verde",
+          quantity: 1,
+          unitPriceMicros: toCostMicros(24_000),
+          totalPriceMicros: toCostMicros(24_000),
+          estimatedCostMicros: toCostMicros(7000),
+          builtCostMicros: toCostMicros(7000),
+          materialsDeducted: true,
+          status: "ready",
+          saleId: null,
+          notes: "17 cm",
+          createdAt: "2026-12-25T00:00:00.000Z",
+          readyAt: "2026-12-26T00:00:00.000Z",
+          deliveredAt: null,
+          cancelledAt: null,
+          materials: [],
+        },
+      ],
+      expenses: [
+        {
+          id: "exp-ui-1",
+          title: "Bolsitas",
+          amountMicros: toCostMicros(8000),
+          category: "packaging",
+          notes: "",
+          incurredAt: "2026-12-15T00:00:00.000Z",
+          status: "active",
+          voidedAt: null,
+        },
+      ],
+    };
+
+    const layer = Layer.mergeAll(
+      Router.memory({ routes: AppRoute, url: "/stock" }),
+      TestHost.layer(),
+      TestClock.layer(),
+      ClaspCommandsLayer.pipe(Layer.provide(ClaspClient.testLayer(ws)))
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play.expect(Locator.text("+$60.000")).toExist();
+        yield* play.expect(Locator.text("En el local (3)")).toExist();
+        yield* play
+          .expect(Locator.text("Compras de insumos: $40.000"))
+          .toExist();
+
+        yield* play.click(HtmlLocator.role("button", { name: "Se vendió" }));
+        yield* play.expect(Locator.text("3 disponibles en el local")).toExist();
+        yield* play.click(HtmlLocator.role("button", { name: "Cerrar" }));
+
+        yield* play.click(HtmlLocator.role("tab", { name: "Encargos (1)" }));
+        yield* play.expect(Locator.text("Martina G.")).toExist();
+        yield* play.expect(Locator.text("Pulsera piedra verde")).toExist();
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Entregar y cobrar" }))
+          .toExist();
+
+        yield* play.click(HtmlLocator.role("button", { name: "+ Encargo" }));
+        const commDialog = HtmlLocator.role("dialog", {
+          name: "Nuevo encargo",
+        });
+        yield* play
+          .expect(
+            Locator.inside(commDialog, Locator.text("Modelo del catálogo"))
+          )
+          .toExist();
+        yield* play
+          .expect(Locator.inside(commDialog, Locator.text("A medida")))
+          .toExist();
+        yield* play
+          .expect(Locator.inside(commDialog, Locator.text("Seña")))
+          .toBeAbsent();
+        yield* play
+          .expect(Locator.inside(commDialog, Locator.text("Fecha de entrega")))
+          .toBeAbsent();
+        yield* play.click(
+          Locator.inside(
+            commDialog,
+            HtmlLocator.role("button", { name: "Cerrar" })
+          )
+        );
+
+        yield* play.click(HtmlLocator.role("button", { name: "+ Gasto" }));
+        yield* play
+          .expect(HtmlLocator.role("dialog", { name: "Registrar gasto extra" }))
+          .toExist();
+      }).pipe(Effect.scoped, Effect.provide(layer))
+    );
+  });
+
+  it("shows save error and stale refresh alert inside expense modal and reconciles failed batch transfers on refresh", async () => {
+    const ws: WorkspaceSnapshot = {
+      ...EMPTY_WORKSPACE,
+      serverNowIso: "2026-12-27T15:00:00.000Z",
+    };
+    let attempts = 0;
+    const offlineLayer = Layer.mergeAll(
+      Router.memory({ routes: AppRoute, url: "/stock" }),
+      TestHost.layer(),
+      TestClock.layer(),
+      ClaspCommandsLayer.pipe(Layer.provide(ClaspClient.testLayer(ws))),
+      WorkspaceQuery.toLayer(() =>
+        Effect.suspend(() => {
+          attempts += 1;
+          if (attempts === 1) return Effect.succeed(ws);
+          return Effect.fail("Sin conexión");
+        })
+      ),
+      CreateExpenseCommand.toLayer(() =>
+        Effect.succeed({
+          ok: false as const,
+          message: "No se pudo guardar el gasto.",
+        })
+      )
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play.click(HtmlLocator.role("button", { name: "+ Gasto" }));
+        const dialog = HtmlLocator.role("dialog", {
+          name: "Registrar gasto extra",
+        });
+        yield* play.type(
+          Locator.inside(
+            dialog,
+            HtmlLocator.placeholder("Ej: Bolsitas y tarjetas, envío moto...")
+          ),
+          "Bolsitas"
+        );
+        yield* play.type(
+          Locator.inside(dialog, HtmlLocator.placeholder("Ej: 18000")),
+          "5000"
+        );
+        yield* play.click(
+          Locator.inside(
+            dialog,
+            HtmlLocator.role("button", { name: "Guardar gasto" })
+          )
+        );
+        yield* play
+          .expect(
+            Locator.inside(dialog, Locator.text("No se pudo guardar el gasto."))
+          )
+          .toExist();
+        yield* play
+          .expect(
+            Locator.inside(
+              dialog,
+              HtmlLocator.role("button", { name: "Guardar gasto" })
+            )
+          )
+          .toBeDisabled();
+      }).pipe(Effect.scoped, Effect.provide(offlineLayer))
+    );
+
+    // Reconcile batch transfer selections when a refresh drops one design to 0 stock
+    const d1: WorkspaceSnapshot["designs"][number] = {
+      design: {
+        id: "des-tr-1",
+        name: "Collar A",
+        sku: "A-1",
+        category: "Collares",
+        wholesalePriceMicros: toCostMicros(10_000),
+        retailPriceMicros: toCostMicros(15_000),
+        finishedStockQty: 2,
+        localStockQty: 0,
+        notes: "",
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-01T00:00:00.000Z",
+        archivedAt: null,
+      },
+      recipe: [],
+      photos: [],
+      unitCostMicros: toCostMicros(3000),
+      canBuild: 0,
+    };
+    const d2: WorkspaceSnapshot["designs"][number] = {
+      ...d1,
+      design: {
+        ...d1.design,
+        id: "des-tr-2",
+        name: "Collar B",
+        sku: "B-1",
+        finishedStockQty: 3,
+      },
+    };
+    const wsBefore: WorkspaceSnapshot = {
+      ...EMPTY_WORKSPACE,
+      serverNowIso: "2026-12-27T15:00:00.000Z",
+      designs: [d1, d2],
+    };
+    const wsAfterRefresh: WorkspaceSnapshot = {
+      ...wsBefore,
+      designs: [{ ...d1, design: { ...d1.design, finishedStockQty: 0 } }, d2],
+    };
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const story = (yield* Story.make(App, {
+          route: AppRoute.Stock(),
+        })).loaded("workspace", wsBefore);
+        story.send(
+          AppMessage.OpenedLocalTransferModal({ direction: "to_local" })
+        );
+        story.send(
+          AppMessage.UpdatedLocalTransferQty({
+            designId: "des-tr-1",
+            value: "2",
+          })
+        );
+        story.send(
+          AppMessage.UpdatedLocalTransferQty({
+            designId: "des-tr-2",
+            value: "1",
+          })
+        );
+        story.loaded("workspace", wsAfterRefresh);
+        expect(
+          story.model.localTransferForm.quantities["des-tr-1"]
+        ).toBeUndefined();
+        expect(story.model.localTransferForm.quantities["des-tr-2"]).toBe("1");
+      }).pipe(Effect.scoped)
     );
   });
 });

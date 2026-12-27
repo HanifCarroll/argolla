@@ -26,6 +26,8 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
             forecast,
             salesPage,
             salesAggregates,
+            commissions,
+            expensesPage,
           ] = yield* Effect.all([
             db.listMaterials(),
             db.listDesigns,
@@ -34,6 +36,8 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
             db.getForecastSnapshot,
             db.listSales({ limit: 50 }),
             db.getSalesAggregates,
+            db.listCommissions(),
+            db.listExpenses({ limit: 50 }),
           ]).pipe(Effect.mapError(toActionError));
 
           const snapshot: WorkspaceSnapshot = {
@@ -50,6 +54,15 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
             salesHasMore: salesPage.hasMore,
             salesMonthlyRollups: [...salesAggregates.monthlyRollups],
             salesDesignTotals: [...salesAggregates.designTotals],
+            salesDailyProfitSeries: [...salesAggregates.dailyProfitSeries],
+            expensesMonthlyRollups: [...salesAggregates.expensesMonthlyRollups],
+            expensesDailySeries: [...salesAggregates.expensesDailySeries],
+            materialPurchasesMonthlyRollups: [
+              ...salesAggregates.materialPurchasesMonthlyRollups,
+            ],
+            commissions: [...commissions],
+            expenses: [...expensesPage.expenses],
+            expensesHasMore: expensesPage.hasMore,
           };
           return snapshot;
         }),
@@ -289,6 +302,21 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
             })
             .pipe(Effect.mapError(toActionError)),
 
+        listExpenses: (payload) => {
+          const opts: {
+            monthKey?: string;
+            limit?: number;
+            cursorIncurredAt?: string;
+            cursorId?: string;
+          } = { limit: payload.limit };
+          if (payload.monthKey !== null) opts.monthKey = payload.monthKey;
+          if (payload.cursorIncurredAt !== null) {
+            opts.cursorIncurredAt = payload.cursorIncurredAt;
+          }
+          if (payload.cursorId !== null) opts.cursorId = payload.cursorId;
+          return db.listExpenses(opts).pipe(Effect.mapError(toActionError));
+        },
+
         recordSale: (payload) =>
           db.recordSale(payload).pipe(
             Effect.mapError(
@@ -336,6 +364,92 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
                   })
               )
             ),
+
+        transferLocalStock: (payload) =>
+          db.transferLocalStock(payload).pipe(
+            Effect.mapError(
+              (failure) =>
+                new ClaspActionError({
+                  message:
+                    failure._tag === "NotFoundError"
+                      ? `${failure.entity} not found`
+                      : failure.message,
+                })
+            )
+          ),
+
+        createCommission: (payload) =>
+          db.createCommission(payload).pipe(
+            Effect.mapError(
+              (failure) =>
+                new ClaspActionError({
+                  message:
+                    failure._tag === "NotFoundError"
+                      ? `${failure.entity} not found`
+                      : failure.message,
+                })
+            )
+          ),
+
+        buildCommission: (commissionId) =>
+          db.buildCommission(commissionId).pipe(
+            Effect.mapError(
+              (failure) =>
+                new ClaspActionError({
+                  message:
+                    failure._tag === "NotFoundError"
+                      ? `${failure.entity} not found`
+                      : failure.message,
+                })
+            )
+          ),
+
+        deliverCommission: (payload) =>
+          db
+            .deliverCommission(payload.commissionId, {
+              unitPriceMicros: payload.unitPriceMicros,
+              notes: payload.notes,
+            })
+            .pipe(
+              Effect.mapError(
+                (failure) =>
+                  new ClaspActionError({
+                    message:
+                      failure._tag === "NotFoundError"
+                        ? `${failure.entity} not found`
+                        : failure.message,
+                  })
+              )
+            ),
+
+        cancelCommission: (commissionId) =>
+          db.cancelCommission(commissionId).pipe(
+            Effect.mapError(
+              (failure) =>
+                new ClaspActionError({
+                  message:
+                    failure._tag === "NotFoundError"
+                      ? `${failure.entity} not found`
+                      : failure.message,
+                })
+            )
+          ),
+
+        createExpense: (payload) =>
+          db.createExpense(payload).pipe(Effect.mapError(toActionError)),
+
+        voidExpense: (expenseId) =>
+          db.voidExpense(expenseId).pipe(
+            Effect.mapError(
+              (failure) =>
+                new ClaspActionError({
+                  message:
+                    failure._tag === "NotFoundError"
+                      ? `${failure.entity} not found`
+                      : failure.message,
+                })
+            )
+          ),
 
         signOut: Effect.void,
       };
