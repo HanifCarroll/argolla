@@ -112,10 +112,6 @@ jobs:
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
           ALLOWED_EMAILS: ${{ secrets.ALLOWED_EMAILS }}
-          VISION_PROVIDER: ${{ vars.VISION_PROVIDER }}
-          VISION_MODEL: ${{ vars.VISION_MODEL }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: bunx alchemy deploy --stage staging --yes --no-input
 
   deploy-production:
@@ -144,10 +140,6 @@ jobs:
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
           ALLOWED_EMAILS: ${{ secrets.ALLOWED_EMAILS }}
-          VISION_PROVIDER: ${{ vars.VISION_PROVIDER }}
-          VISION_MODEL: ${{ vars.VISION_MODEL }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: bunx alchemy deploy --stage production --yes --no-input
       - env:
           SITE_ORIGIN: ${{ vars.SITE_ORIGIN }}

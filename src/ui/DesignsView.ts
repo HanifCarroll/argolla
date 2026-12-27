@@ -2,6 +2,7 @@ import { Button, Combobox, FileDrop, Input } from "@effect/ui-kit";
 import type { Html } from "@effect/ui/html";
 import { Function, Option } from "effect";
 
+import { toDesignSalesMap } from "../domain/sales.ts";
 import {
   CUSTOM_DESIGN_CATEGORY_VALUE,
   DESIGN_CATEGORIES,
@@ -874,6 +875,60 @@ const renderDesignCard = (
           )
         ),
 
+      (() => {
+        const soldTotals = toDesignSalesMap(
+          model.workspace.salesDesignTotals
+        ).get(entry.design.id);
+        const soldQty = soldTotals?.soldQty ?? 0;
+        const soldRev = soldTotals?.soldRevenueMicros ?? 0;
+        return h.div
+          .class(
+            "flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-background/70 px-3.5 py-2.5 text-xs tabular-nums"
+          )
+          .children(
+            h.div
+              .class("flex flex-wrap items-center gap-2")
+              .children(
+                h.span
+                  .class(
+                    entry.design.finishedStockQty > 0
+                      ? ds.badge.success
+                      : ds.badge.neutral
+                  )
+                  .children(`${entry.design.finishedStockQty} en stock`),
+                h.span
+                  .class("font-medium text-muted-foreground")
+                  .children(
+                    soldQty > 0
+                      ? `${soldQty} ${soldQty === 1 ? "vendida" : "vendidas"} (${formatMoneyMicros(soldRev)})`
+                      : "Sin ventas todavía"
+                  )
+              ),
+            h.div.class("flex items-center gap-1.5").children(
+              Button(h, {
+                props: { disabled: model.busy },
+                onPress: AppMessage.OpenedFinishedStockAdjustModal({
+                  designId: entry.design.id,
+                }),
+              })
+                .class(`${ds.btn.secondary} min-h-8 px-2.5 text-xs`)
+                .children("Ajustar stock"),
+              Button(h, {
+                props: {
+                  disabled: model.busy || entry.design.finishedStockQty <= 0,
+                },
+                onPress: AppMessage.OpenedSellModal({
+                  designId: entry.design.id,
+                }),
+              })
+                .class(
+                  `${ds.btn.primaryPill} min-h-8 px-3 text-xs disabled:opacity-40`
+                )
+                .children("Vender")
+            )
+          );
+      })(),
+
       entry.photos.length > 0
         ? h.div.class("flex gap-2.5 overflow-x-auto pb-1").children(
             ...entry.photos.map((photo, index) =>
@@ -1304,7 +1359,16 @@ const renderDesignShelfCard = (
             ? null
             : h.span.class("text-muted-foreground/70").children("·"),
           h.span.class("truncate").children(priceText)
-        )
+        ),
+      entry.design.finishedStockQty > 0
+        ? h.div
+            .class("mt-1.5 flex items-center gap-1")
+            .children(
+              h.span
+                .class(ds.badge.success)
+                .children(`${entry.design.finishedStockQty} en stock`)
+            )
+        : null
     );
 };
 

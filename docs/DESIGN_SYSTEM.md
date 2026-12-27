@@ -1,6 +1,6 @@
 # Warehouse Design System (`Grafito y Peonía`)
 
-Warehouse uses a single-source-of-truth token and component system so palette, typography, radii, and button updates apply consistently across every screen (`Hacer`, `Insumos`, `Modelos`, `Foto IA`, and `Ingresar`).
+Warehouse uses a single-source-of-truth token and component system so palette, typography, radii, and button updates apply consistently across every screen (`Hacer`, `Stock`, `Insumos`, `Modelos`, and `Ingresar`).
 
 ## Where to Edit
 

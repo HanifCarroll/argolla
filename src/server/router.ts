@@ -18,7 +18,6 @@ import { Auth } from "../services/Auth.ts";
 import { ClaspCommandsLayer } from "../services/ClaspClient.ts";
 import { ClaspClientServerLayer } from "../services/ClaspServer.ts";
 import { Db } from "../services/Db.ts";
-import { VisionEstimator } from "../services/VisionEstimator.ts";
 import { AppApi } from "./api.ts";
 import { injectRuntimeIntoHtml } from "./html-runtime.ts";
 import { SECURITY_HEADERS, verifySameOriginRequest } from "./security.ts";
@@ -95,11 +94,9 @@ const SystemHandlers = HttpApiBuilder.group(AppApi, "system", (handlers) =>
     .handle("health", () =>
       Effect.gen(function* () {
         const db = yield* Db;
-        const appConfig = yield* AppConfig;
         const auth = yield* Auth;
-        const [dbOk, cfg, authConfigured] = yield* Effect.all([
+        const [dbOk, authConfigured] = yield* Effect.all([
           db.ping.pipe(Effect.orElseSucceed(() => false)),
-          appConfig.current,
           auth.isConfigured,
         ]);
 
@@ -107,7 +104,6 @@ const SystemHandlers = HttpApiBuilder.group(AppApi, "system", (handlers) =>
           ok: true,
           runtime: "effect-ui" as const,
           dbOk,
-          visionProvider: cfg.visionProvider,
           authConfigured,
         };
       })
@@ -138,7 +134,8 @@ const SystemHandlers = HttpApiBuilder.group(AppApi, "system", (handlers) =>
           customDesignTypes,
           suppliers,
           forecast,
-          benchmarks,
+          salesPage,
+          salesAggregates,
         ] = yield* Effect.all([
           auth.authenticateRequest(webRequest),
           db.listMaterials(),
@@ -146,11 +143,13 @@ const SystemHandlers = HttpApiBuilder.group(AppApi, "system", (handlers) =>
           db.listDesignTypes,
           db.listSuppliers,
           db.getForecastSnapshot,
-          db.listVisionBenchmarks,
+          db.listSales({ limit: 50 }),
+          db.getSalesAggregates,
         ]);
 
         return {
           user: checked._tag === "Authenticated" ? checked.user : null,
+          serverNowIso: salesAggregates.serverNowIso,
           materials: [...materials],
           designs: [...designs],
           customDesignTypes: [...customDesignTypes],
@@ -158,8 +157,10 @@ const SystemHandlers = HttpApiBuilder.group(AppApi, "system", (handlers) =>
           forecasts: [...forecast.forecasts],
           lowStockMaterials: [...forecast.lowStockMaterials],
           recentBuilds: [...forecast.recentBuilds],
-          benchmarkSummary: benchmarks.summary,
-          benchmarks: [...benchmarks.benchmarks],
+          sales: [...salesPage.sales],
+          salesHasMore: salesPage.hasMore,
+          salesMonthlyRollups: [...salesAggregates.monthlyRollups],
+          salesDesignTotals: [...salesAggregates.designTotals],
         };
       })
     )
@@ -331,30 +332,44 @@ const ProductionHandlers = HttpApiBuilder.group(
       )
 );
 
-const VisionHandlers = HttpApiBuilder.group(AppApi, "vision", (handlers) =>
+const SalesHandlers = HttpApiBuilder.group(AppApi, "sales", (handlers) =>
   handlers
-    .handle("estimate", ({ payload }) =>
+    .handle("listSales", ({ query }) =>
       Effect.gen(function* () {
         const db = yield* Db;
-        const vision = yield* VisionEstimator;
-        const catalog = yield* db.listMaterials();
-        return yield* vision.estimateFromPhoto({
-          imageBase64: payload.imageBase64,
-          mimeType: payload.mimeType,
-          catalog,
+        const trimmedLimit = query.limit?.trim() ?? "";
+        const parsedLimit =
+          trimmedLimit.length === 0 ? undefined : Number(trimmedLimit);
+        const limit =
+          parsedLimit !== undefined && Number.isFinite(parsedLimit)
+            ? parsedLimit
+            : 50;
+        const page = yield* db.listSales({
+          limit,
+          monthKey: query.month,
+          channel: query.channel,
+          cursorSoldAt: query.cursorSoldAt,
+          cursorId: query.cursorId,
         });
+        return { sales: [...page.sales], hasMore: page.hasMore };
       })
     )
-    .handle("listBenchmarks", () =>
+    .handle("recordSale", ({ payload }) =>
       Effect.gen(function* () {
         const db = yield* Db;
-        return yield* db.listVisionBenchmarks;
+        return yield* db.recordSale(payload);
       })
     )
-    .handle("saveBenchmark", ({ payload }) =>
+    .handle("voidSale", ({ params }) =>
       Effect.gen(function* () {
         const db = yield* Db;
-        return yield* db.saveVisionBenchmark(payload);
+        return yield* db.voidSale(params.id);
+      })
+    )
+    .handle("adjustFinishedStock", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const db = yield* Db;
+        return yield* db.adjustFinishedStock(params.id, payload);
       })
     )
 );
@@ -372,7 +387,7 @@ const ApiLayerLive = HttpApiBuilder.layer(AppApi).pipe(
       MaterialsHandlers,
       DesignsHandlers,
       ProductionHandlers,
-      VisionHandlers
+      SalesHandlers
     )
   ),
   Layer.provide(HttpServer.layerServices),
@@ -726,7 +741,7 @@ export function makeServerRouterLayer(options: AppServerOptions) {
         Home: () => false,
         Materials: () => false,
         Designs: () => false,
-        Vision: () => false,
+        Stock: () => false,
         Login: () => false,
         NotFound: () => true,
       });

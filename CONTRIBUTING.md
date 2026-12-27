@@ -18,7 +18,6 @@ For local development without Google OAuth credentials, copy `.env.example` to `
 
 ```env
 DEV_ALLOW_INSECURE=true
-VISION_PROVIDER=mock
 ```
 
 Note: `DEV_ALLOW_INSECURE=true` only applies when requests arrive on `localhost` or `127.0.0.1` and fails closed on all other hosts.

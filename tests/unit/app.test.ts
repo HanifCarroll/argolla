@@ -15,6 +15,7 @@ import { EFFECT_UI_CSP } from "../../src/server/security.ts";
 import {
   ClaspClient,
   ClaspCommandsLayer,
+  LoadSalesCommand,
 } from "../../src/services/ClaspClient.ts";
 import {
   filterDesigns,
@@ -53,6 +54,7 @@ const sampleForecast = {
   coverPhotoUrl: null,
   recipeLineCount: 1,
   canBuild: 2,
+  finishedStockQty: 0,
   unitCostMicros: toCostMicros(6300),
   wholesalePriceMicros: toCostMicros(18_000),
   retailPriceMicros: toCostMicros(28_000),
@@ -78,6 +80,7 @@ const makeTestCommands = () =>
               category: "necklace",
               wholesalePriceMicros: toCostMicros(18_000),
               retailPriceMicros: toCostMicros(28_000),
+              finishedStockQty: 0,
               notes: "Se puede usar largo o con doble vuelta.",
               createdAt: "2026-12-13T00:00:00.000Z",
               updatedAt: "2026-12-13T00:00:00.000Z",
@@ -149,13 +152,13 @@ describe("Warehouse UI and PWA runtime", () => {
         story.send(AppMessage.SetAdjustmentDirection({ direction: "add" }));
         expect(story.model.adjustmentForm.direction).toBe("add");
 
-        story.send(AppMessage.ChangedRoute({ route: AppRoute.Vision() }));
-        expect(story.model.route._tag).toBe("Vision");
+        story.send(AppMessage.ChangedRoute({ route: AppRoute.Stock() }));
+        expect(story.model.route._tag).toBe("Stock");
       }).pipe(Effect.provide(Router.memory({ routes: AppRoute, url: "/" })))
     );
   });
 
-  it("renders Hacer, Insumos, Modelos, Foto IA, and Ingresar via HtmlPlay and SSR", async () => {
+  it("renders Hacer, Stock, Insumos, Modelos, and Ingresar via HtmlPlay and SSR", async () => {
     await Effect.runPromise(
       Effect.gen(function* () {
         const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
@@ -219,8 +222,8 @@ describe("Warehouse UI and PWA runtime", () => {
         serverText: "Modelos",
       },
       {
-        url: "/vision",
-        serverText: "Foto IA",
+        url: "/stock",
+        serverText: "Stock y ventas",
       },
       {
         url: "/login",
@@ -644,6 +647,7 @@ describe("Warehouse UI and PWA runtime", () => {
             ok: true,
             snapshot: {
               user: null,
+              serverNowIso: "2026-12-26T15:00:00.000Z",
               materials: [pearl],
               designs: [],
               customDesignTypes: [],
@@ -651,15 +655,13 @@ describe("Warehouse UI and PWA runtime", () => {
               forecasts: [],
               lowStockMaterials: [],
               recentBuilds: [],
-              benchmarkSummary: {
-                totalBenchmarks: 0,
-                verifiedCount: 0,
-                avgExactMatchPct: null,
-                avgMapePct: null,
-                avgRecallPct: null,
-                avgPrecisionPct: null,
-              },
-              benchmarks: [],
+              sales: [],
+
+              salesHasMore: false,
+
+              salesMonthlyRollups: [],
+
+              salesDesignTotals: [],
             },
             error: Option.none(),
           })
@@ -775,6 +777,7 @@ describe("Warehouse UI and PWA runtime", () => {
                 category: "necklace",
                 wholesalePriceMicros: toCostMicros(18_000),
                 retailPriceMicros: toCostMicros(28_000),
+                finishedStockQty: 0,
                 notes: "Se puede usar largo o con doble vuelta.",
                 createdAt: "2026-12-13T00:00:00.000Z",
                 updatedAt: "2026-12-13T00:00:00.000Z",
@@ -879,6 +882,7 @@ describe("Warehouse UI and PWA runtime", () => {
         category: "necklace" as const,
         wholesalePriceMicros: toCostMicros(18_000),
         retailPriceMicros: toCostMicros(28_000),
+        finishedStockQty: 0,
         notes: "Se puede usar largo o con doble vuelta.",
         createdAt: "2026-12-13T00:00:00.000Z",
         updatedAt: "2026-12-13T00:00:00.000Z",
@@ -920,6 +924,7 @@ describe("Warehouse UI and PWA runtime", () => {
             ok: true,
             snapshot: {
               user: null,
+              serverNowIso: "2026-12-26T15:00:00.000Z",
               materials: [pearl, strandMaterial],
               designs: [designWithPhoto],
               customDesignTypes: [],
@@ -927,15 +932,13 @@ describe("Warehouse UI and PWA runtime", () => {
               forecasts: [sampleForecast],
               lowStockMaterials: [],
               recentBuilds: [],
-              benchmarkSummary: {
-                totalBenchmarks: 0,
-                verifiedCount: 0,
-                avgExactMatchPct: null,
-                avgMapePct: null,
-                avgRecallPct: null,
-                avgPrecisionPct: null,
-              },
-              benchmarks: [],
+              sales: [],
+
+              salesHasMore: false,
+
+              salesMonthlyRollups: [],
+
+              salesDesignTotals: [],
             },
             error: Option.none(),
           })
@@ -1381,6 +1384,7 @@ describe("Warehouse UI and PWA runtime", () => {
         category: "bracelet",
         wholesalePriceMicros: toCostMicros(5000),
         retailPriceMicros: toCostMicros(8900),
+        finishedStockQty: 0,
         notes: "Cadena fina regulable.",
         createdAt: "2026-12-13T00:00:00.000Z",
         updatedAt: "2026-12-13T00:00:00.000Z",
@@ -1406,6 +1410,7 @@ describe("Warehouse UI and PWA runtime", () => {
         category: "necklace",
         wholesalePriceMicros: toCostMicros(18_000),
         retailPriceMicros: toCostMicros(28_000),
+        finishedStockQty: 0,
         notes: "Se puede usar largo o con doble vuelta.",
         createdAt: "2026-12-13T00:00:00.000Z",
         updatedAt: "2026-12-13T00:00:00.000Z",
@@ -1498,5 +1503,254 @@ describe("Warehouse UI and PWA runtime", () => {
     expect(EFFECT_UI_CSP).toContain("script-src 'self'");
     expect(EFFECT_UI_CSP).toContain("img-src 'self' data: blob: https:");
     expect(EFFECT_UI_CSP).toContain("frame-ancestors 'none'");
+  });
+
+  it("opens sell modal, switches sale channel pricing, and adjusts finished stock on Stock view", async () => {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const story = yield* Story.make(App, { route: AppRoute.Stock() });
+          story.send(
+            AppMessage.CompletedLoadWorkspace({
+              ok: true,
+              snapshot: {
+                user: null,
+                serverNowIso: "2026-12-26T15:00:00.000Z",
+                materials: [],
+                designs: [
+                  {
+                    design: {
+                      id: "des-stock-1",
+                      name: "Collar Perla Barroca",
+                      sku: "CP-01",
+                      category: "necklace",
+                      wholesalePriceMicros: toCostMicros(16_000),
+                      retailPriceMicros: toCostMicros(24_000),
+                      finishedStockQty: 4,
+                      notes: "",
+                      createdAt: "2026-12-26T00:00:00.000Z",
+                      updatedAt: "2026-12-26T00:00:00.000Z",
+                      archivedAt: null,
+                    },
+                    recipe: [],
+                    photos: [],
+                    unitCostMicros: toCostMicros(8400),
+                    canBuild: 6,
+                  },
+                ],
+                customDesignTypes: [],
+                suppliers: [],
+                forecasts: [],
+                lowStockMaterials: [],
+                recentBuilds: [],
+                sales: [],
+
+                salesHasMore: false,
+
+                salesMonthlyRollups: [],
+
+                salesDesignTotals: [],
+              },
+              error: Option.none(),
+            })
+          );
+
+          story.send(AppMessage.OpenedSellModal({ designId: "des-stock-1" }));
+          expect(story.model.sellForm.open).toBeTruthy();
+          expect(story.model.sellForm.channel).toBe("direct");
+          expect(story.model.sellForm.unitPrice).toBe("24000");
+
+          story.send(AppMessage.SelectedSellChannel({ channel: "wholesale" }));
+          expect(story.model.sellForm.channel).toBe("wholesale");
+          expect(story.model.sellForm.unitPrice).toBe("16000");
+
+          story.send(AppMessage.SteppedSellQty({ delta: 2 }));
+          expect(story.model.sellForm.quantity).toBe("3");
+
+          story.send(AppMessage.SteppedSellQty({ delta: 10 }));
+          expect(story.model.sellForm.quantity).toBe("4");
+
+          story.send(AppMessage.ClosedSellModal());
+          expect(story.model.sellForm.open).toBeFalsy();
+
+          // Fractional and over-stock quantities are rejected without submitting
+          story.send(AppMessage.OpenedSellModal({ designId: "des-stock-1" }));
+          story.send(
+            AppMessage.UpdatedSellField({ field: "quantity", value: "1.5" })
+          );
+          story.send(AppMessage.SubmittedSale());
+          expect(story.model.busy).toBeFalsy();
+          expect(Option.isSome(story.model.statusBanner)).toBeTruthy();
+
+          story.send(
+            AppMessage.UpdatedSellField({ field: "quantity", value: "9" })
+          );
+          story.send(AppMessage.SubmittedSale());
+          expect(story.model.busy).toBeFalsy();
+          expect(
+            Option.match(story.model.statusBanner, {
+              onNone: () => "",
+              onSome: (b) => b.message,
+            })
+          ).toBe("Solo tenés 4 en stock.");
+
+          // Unsaved model edits are preserved when a sale mutation succeeds
+          story.send(
+            AppMessage.OpenedDesignEditor({ designId: "des-stock-1" })
+          );
+          story.send(
+            AppMessage.UpdatedEditDesignField({
+              field: "name",
+              value: "Collar Editado Sin Guardar",
+            })
+          );
+          story.send(
+            AppMessage.CompletedMutation({
+              ok: true,
+              message: "Venta registrada",
+              reload: false,
+              resetScope: "sell",
+            })
+          );
+          expect(story.model.sellForm.open).toBeFalsy();
+          expect(story.model.designEditForm.name).toBe(
+            "Collar Editado Sin Guardar"
+          );
+
+          story.send(AppMessage.SelectedStockTabMode({ mode: "sold" }));
+          expect(story.model.stockTabMode).toBe("sold");
+          story.send(
+            AppMessage.SelectedSalesChannelFilter({ channel: "wholesale" })
+          );
+          expect(story.model.salesChannelFilter).toBe("wholesale");
+          const expectedSeq = story.model.salesRequestSeq;
+          story.resolve(LoadSalesCommand, {
+            ok: true,
+            requestSeq: expectedSeq,
+            sales: [
+              {
+                id: "sal-wh-1",
+                designId: "des-stock-1",
+                designName: "Collar Perla Barroca",
+                quantitySold: 1,
+                channel: "wholesale",
+                unitPriceMicros: toCostMicros(16_000),
+                totalRevenueMicros: toCostMicros(16_000),
+                unitCostMicros: toCostMicros(8400),
+                totalCostMicros: toCostMicros(8400),
+                status: "active",
+                notes: "",
+                soldAt: "2026-12-26T14:00:00.000Z",
+                voidedAt: null,
+              },
+            ],
+            hasMore: true,
+            append: false,
+          });
+          expect(story.model.salesLoading).toBeFalsy();
+          expect(story.model.workspace.sales.map((s) => s.id)).toEqual([
+            "sal-wh-1",
+          ]);
+
+          // Stale out-of-order response with older requestSeq is ignored
+          story.send(
+            AppMessage.CompletedLoadSales({
+              ok: true,
+              requestSeq: expectedSeq - 1,
+              sales: [],
+              hasMore: false,
+              append: false,
+              error: Option.none(),
+            })
+          );
+          expect(story.model.workspace.sales.map((s) => s.id)).toEqual([
+            "sal-wh-1",
+          ]);
+          expect(story.model.workspace.salesHasMore).toBeTruthy();
+
+          // Load more appends next page
+          story.send(AppMessage.RequestedLoadMoreSales());
+          story.resolve(LoadSalesCommand, {
+            ok: true,
+            requestSeq: story.model.salesRequestSeq,
+            sales: [
+              {
+                id: "sal-wh-2",
+                designId: "des-stock-1",
+                designName: "Collar Perla Barroca",
+                quantitySold: 2,
+                channel: "wholesale",
+                unitPriceMicros: toCostMicros(16_000),
+                totalRevenueMicros: toCostMicros(32_000),
+                unitCostMicros: toCostMicros(8400),
+                totalCostMicros: toCostMicros(16_800),
+                status: "active",
+                notes: "",
+                soldAt: "2026-12-25T14:00:00.000Z",
+                voidedAt: null,
+              },
+            ],
+            hasMore: false,
+            append: true,
+          });
+          expect(story.model.workspace.sales.map((s) => s.id)).toEqual([
+            "sal-wh-1",
+            "sal-wh-2",
+          ]);
+          expect(story.model.workspace.salesHasMore).toBeFalsy();
+
+          // Stale selected month filter is cleared when reload rollups no longer contain it
+          story.send(
+            AppMessage.SelectedSalesMonthFilter({ monthKey: "2026-10" })
+          );
+          story.resolve(LoadSalesCommand, {
+            ok: true,
+            requestSeq: story.model.salesRequestSeq,
+            sales: [],
+            hasMore: false,
+            append: false,
+          });
+          story.send(
+            AppMessage.CompletedLoadWorkspace({
+              ok: true,
+              snapshot: {
+                ...story.model.workspace,
+                salesMonthlyRollups: [],
+              },
+              error: Option.none(),
+            })
+          );
+          expect(story.model.salesMonthFilter).toBe("");
+          story.resolve(LoadSalesCommand, {
+            ok: true,
+            requestSeq: story.model.salesRequestSeq,
+            sales: [],
+            hasMore: false,
+            append: false,
+          });
+
+          story.send(
+            AppMessage.OpenedFinishedStockAdjustModal({
+              designId: "des-stock-1",
+            })
+          );
+          expect(story.model.finishedStockAdjustForm.open).toBeTruthy();
+          story.send(
+            AppMessage.UpdatedFinishedStockAdjustField({
+              field: "direction",
+              value: "remove",
+            })
+          );
+          expect(story.model.finishedStockAdjustForm.direction).toBe("remove");
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Router.memory({ routes: AppRoute, url: "/stock" }),
+              ClaspCommandsLayer.pipe(Layer.provide(ClaspClient.testLayer()))
+            )
+          )
+        )
+      )
+    );
   });
 });

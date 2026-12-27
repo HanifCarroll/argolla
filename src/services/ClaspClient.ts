@@ -8,17 +8,17 @@ import {
   DesignCategorySchema,
   DesignForecastSchema,
   DesignPhotoUploadSchema,
+  DesignSalesTotalSchema,
   DesignWithRecipeSchema,
   MaterialCategorySchema,
   MaterialPriceHistorySchema,
   MaterialSchema,
   MaterialUnitSchema,
+  SaleChannelSchema,
+  SaleRecordSchema,
+  SalesMonthlyRollupSchema,
   SessionUserSchema,
   StockMovementSchema,
-  VisionBenchmarkRecordSchema,
-  VisionBenchmarkSummarySchema,
-  VisionEstimateResultSchema,
-  VisionProviderSchema,
   type BatchPlanResult,
   type BuildRecord,
   type DesignCategory,
@@ -28,10 +28,9 @@ import {
   type MaterialCategory,
   type MaterialPriceHistory,
   type MaterialUnit,
+  type SaleChannel,
+  type SaleRecord,
   type StockMovement,
-  type VisionBenchmarkRecord,
-  type VisionEstimateResult,
-  type VisionProvider,
 } from "../domain/types.ts";
 
 export class ClaspActionError extends Schema.TaggedError<
@@ -43,6 +42,7 @@ export class ClaspActionError extends Schema.TaggedError<
 
 export const WorkspaceSnapshotSchema = Schema.Struct({
   user: Schema.NullOr(SessionUserSchema),
+  serverNowIso: Schema.String,
   materials: Schema.Array(MaterialSchema),
   designs: Schema.Array(DesignWithRecipeSchema),
   customDesignTypes: Schema.Array(Schema.String),
@@ -50,8 +50,10 @@ export const WorkspaceSnapshotSchema = Schema.Struct({
   forecasts: Schema.Array(DesignForecastSchema),
   lowStockMaterials: Schema.Array(MaterialSchema),
   recentBuilds: Schema.Array(BuildRecordSchema),
-  benchmarkSummary: VisionBenchmarkSummarySchema,
-  benchmarks: Schema.Array(VisionBenchmarkRecordSchema),
+  sales: Schema.Array(SaleRecordSchema),
+  salesHasMore: Schema.Boolean,
+  salesMonthlyRollups: Schema.Array(SalesMonthlyRollupSchema),
+  salesDesignTotals: Schema.Array(DesignSalesTotalSchema),
 });
 export type WorkspaceSnapshot = typeof WorkspaceSnapshotSchema.Type;
 
@@ -179,19 +181,6 @@ export const AddSupplierCommandResultSchema = Schema.Union([
 export type AddSupplierCommandResult =
   typeof AddSupplierCommandResultSchema.Type;
 
-export const VisionEstimateCommandResultSchema = Schema.Union([
-  Schema.Struct({
-    ok: Schema.Literal(true),
-    estimate: VisionEstimateResultSchema,
-  }),
-  Schema.Struct({
-    ok: Schema.Literal(false),
-    message: Schema.String,
-  }),
-]);
-export type VisionEstimateCommandResult =
-  typeof VisionEstimateCommandResultSchema.Type;
-
 export interface CreateMaterialPayload {
   readonly name: string;
   readonly category: MaterialCategory;
@@ -275,21 +264,42 @@ export interface SaveRecipePayload {
   }>;
 }
 
-export interface SaveBenchmarkPayload {
-  readonly designId: string | null;
-  readonly designName: string;
-  readonly provider: VisionProvider;
-  readonly model: string;
+export const SalesPageCommandResultSchema = Schema.Union([
+  Schema.Struct({
+    ok: Schema.Literal(true),
+    requestSeq: Schema.Finite,
+    sales: Schema.Array(SaleRecordSchema),
+    hasMore: Schema.Boolean,
+    append: Schema.Boolean,
+  }),
+  Schema.Struct({
+    ok: Schema.Literal(false),
+    requestSeq: Schema.Finite,
+    message: Schema.String,
+  }),
+]);
+export type SalesPageCommandResult = typeof SalesPageCommandResultSchema.Type;
+
+export interface ListSalesPayload {
+  readonly monthKey: string | null;
+  readonly channel: SaleChannel | null;
+  readonly limit: number;
+  readonly cursorSoldAt: string | null;
+  readonly cursorId: string | null;
+}
+
+export interface RecordSalePayload {
+  readonly designId: string;
+  readonly quantitySold: number;
+  readonly channel: SaleChannel;
+  readonly unitPriceMicros: number;
   readonly notes: string;
-  readonly lines: ReadonlyArray<{
-    readonly materialId: string | null;
-    readonly materialName: string;
-    readonly unit: MaterialUnit;
-    readonly estimatedQtyMillis: number;
-    readonly actualQtyMillis: number;
-    readonly confidence: number;
-    readonly reasoning: string;
-  }>;
+}
+
+export interface AdjustFinishedStockPayload {
+  readonly designId: string;
+  readonly deltaQty: number;
+  readonly notes: string;
 }
 
 export interface ClaspClientService {
@@ -374,14 +384,22 @@ export interface ClaspClientService {
   readonly preparePhotoFiles: (
     files: ReadonlyArray<File>
   ) => Effect.Effect<PreparedPhotoBatchResult, ClaspActionError>;
-  readonly estimateVision: (payload: {
-    readonly imageBase64: string;
-    readonly mimeType: string;
-    readonly designId: string | null;
-  }) => Effect.Effect<VisionEstimateResult, ClaspActionError>;
-  readonly saveVisionBenchmark: (
-    payload: SaveBenchmarkPayload
-  ) => Effect.Effect<VisionBenchmarkRecord, ClaspActionError>;
+  readonly listSales: (payload: ListSalesPayload) => Effect.Effect<
+    {
+      readonly sales: ReadonlyArray<SaleRecord>;
+      readonly hasMore: boolean;
+    },
+    ClaspActionError
+  >;
+  readonly recordSale: (
+    payload: RecordSalePayload
+  ) => Effect.Effect<SaleRecord, ClaspActionError>;
+  readonly voidSale: (
+    saleId: string
+  ) => Effect.Effect<SaleRecord, ClaspActionError>;
+  readonly adjustFinishedStock: (
+    payload: AdjustFinishedStockPayload
+  ) => Effect.Effect<DesignWithRecipe, ClaspActionError>;
   readonly signOut: Effect.Effect<void, ClaspActionError>;
 }
 
@@ -495,6 +513,7 @@ const readAndResizeImageFile = async (
 
 export const EMPTY_WORKSPACE: WorkspaceSnapshot = {
   user: null,
+  serverNowIso: "",
   materials: [],
   designs: [],
   customDesignTypes: [],
@@ -502,15 +521,10 @@ export const EMPTY_WORKSPACE: WorkspaceSnapshot = {
   forecasts: [],
   lowStockMaterials: [],
   recentBuilds: [],
-  benchmarkSummary: {
-    totalBenchmarks: 0,
-    verifiedCount: 0,
-    avgExactMatchPct: null,
-    avgMapePct: null,
-    avgRecallPct: null,
-    avgPrecisionPct: null,
-  },
-  benchmarks: [],
+  sales: [],
+  salesHasMore: false,
+  salesMonthlyRollups: [],
+  salesDesignTotals: [],
 };
 
 export class ClaspClient extends Context.Service<
@@ -850,10 +864,31 @@ export class ClaspClient extends Context.Service<
           })
         ),
 
-      estimateVision: (payload) =>
+      listSales: (payload) =>
+        Effect.tryPromise({
+          try: async () => {
+            const params = new URLSearchParams();
+            params.set("limit", String(payload.limit));
+            if (payload.monthKey) params.set("month", payload.monthKey);
+            if (payload.channel) params.set("channel", payload.channel);
+            if (payload.cursorSoldAt)
+              params.set("cursorSoldAt", payload.cursorSoldAt);
+            if (payload.cursorId) params.set("cursorId", payload.cursorId);
+            return await fetchJson<{
+              readonly sales: ReadonlyArray<SaleRecord>;
+              readonly hasMore: boolean;
+            }>(`/api/sales?${params.toString()}`);
+          },
+          catch: (cause) =>
+            new ClaspActionError({
+              message: cause instanceof Error ? cause.message : String(cause),
+            }),
+        }),
+
+      recordSale: (payload) =>
         Effect.tryPromise({
           try: async () =>
-            await fetchJson<VisionEstimateResult>("/api/vision/estimate", {
+            await fetchJson<SaleRecord>("/api/sales", {
               method: "POST",
               headers: { "content-type": "application/json" },
               body: JSON.stringify(payload),
@@ -864,14 +899,35 @@ export class ClaspClient extends Context.Service<
             }),
         }),
 
-      saveVisionBenchmark: (payload) =>
+      voidSale: (saleId) =>
         Effect.tryPromise({
           try: async () =>
-            await fetchJson<VisionBenchmarkRecord>("/api/vision/benchmarks", {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify(payload),
+            await fetchJson<SaleRecord>(
+              `/api/sales/${encodeURIComponent(saleId)}/void`,
+              { method: "POST" }
+            ),
+          catch: (cause) =>
+            new ClaspActionError({
+              message: cause instanceof Error ? cause.message : String(cause),
             }),
+        }),
+
+      adjustFinishedStock: (payload) =>
+        Effect.tryPromise({
+          try: async () => {
+            const res = await fetchJson<{ readonly design: DesignWithRecipe }>(
+              `/api/designs/${encodeURIComponent(payload.designId)}/finished-stock`,
+              {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  deltaQty: payload.deltaQty,
+                  notes: payload.notes,
+                }),
+              }
+            );
+            return res.design;
+          },
           catch: (cause) =>
             new ClaspActionError({
               message: cause instanceof Error ? cause.message : String(cause),
@@ -1019,6 +1075,7 @@ export class ClaspClient extends Context.Service<
               category: payload.category,
               wholesalePriceMicros: payload.wholesalePriceMicros,
               retailPriceMicros: payload.retailPriceMicros,
+              finishedStockQty: 0,
               notes: payload.notes,
               createdAt: "2026-12-13T00:00:00.000Z",
               updatedAt: "2026-12-13T00:00:00.000Z",
@@ -1061,6 +1118,7 @@ export class ClaspClient extends Context.Service<
             category: payload.category,
             wholesalePriceMicros: payload.wholesalePriceMicros,
             retailPriceMicros: payload.retailPriceMicros,
+            finishedStockQty: 0,
             notes: payload.notes,
             createdAt: "2026-12-13T00:00:00.000Z",
             updatedAt: "2026-12-13T00:00:00.000Z",
@@ -1080,6 +1138,7 @@ export class ClaspClient extends Context.Service<
             category: "necklace",
             wholesalePriceMicros: null,
             retailPriceMicros: null,
+            finishedStockQty: 0,
             notes: "",
             createdAt: "2026-12-13T00:00:00.000Z",
             updatedAt: "2026-12-13T00:00:00.000Z",
@@ -1106,6 +1165,7 @@ export class ClaspClient extends Context.Service<
             category: "necklace",
             wholesalePriceMicros: null,
             retailPriceMicros: null,
+            finishedStockQty: 0,
             notes: "",
             createdAt: "2026-12-13T00:00:00.000Z",
             updatedAt: "2026-12-13T00:00:00.000Z",
@@ -1143,6 +1203,7 @@ export class ClaspClient extends Context.Service<
               category: "necklace",
               wholesalePriceMicros: null,
               retailPriceMicros: null,
+              finishedStockQty: 0,
               notes: "",
               createdAt: "2026-12-13T00:00:00.000Z",
               updatedAt: "2026-12-13T00:00:00.000Z",
@@ -1171,6 +1232,7 @@ export class ClaspClient extends Context.Service<
           designId: payload.designId,
           designName: "Test Design",
           quantityBuilt: payload.quantityBuilt,
+          finishedStockAdded: payload.quantityBuilt,
           totalCostMicros: 50_000,
           status: "active",
           notes: payload.notes,
@@ -1184,6 +1246,7 @@ export class ClaspClient extends Context.Service<
           designId: "des-test-1",
           designName: "Test Design",
           quantityBuilt: 1,
+          finishedStockAdded: 1,
           totalCostMicros: 50_000,
           status: "voided",
           notes: "",
@@ -1207,30 +1270,58 @@ export class ClaspClient extends Context.Service<
           })),
           failedCount: 0,
         }),
-      estimateVision: () =>
+      listSales: () => Effect.succeed({ sales: [], hasMore: false }),
+      recordSale: (payload) =>
         Effect.succeed({
-          provider: "mock",
-          model: "mock-v1",
-          notes: "Mock test vision result",
-          lines: [],
-        }),
-      saveVisionBenchmark: (payload) =>
-        Effect.succeed({
-          id: "vb-test-1",
+          id: "sal-test-1",
           designId: payload.designId,
-          designName: payload.designName,
-          provider: payload.provider,
-          model: payload.model,
-          status: "verified",
-          overallExactMatchPct: 100,
-          overallMapePct: 0,
-          recallPct: 100,
-          precisionPct: 100,
-          estimatedCostMicros: 0,
-          actualCostMicros: 0,
+          designName: "Test Design",
+          quantitySold: payload.quantitySold,
+          channel: payload.channel,
+          unitPriceMicros: payload.unitPriceMicros,
+          totalRevenueMicros: payload.unitPriceMicros * payload.quantitySold,
+          unitCostMicros: 0,
+          totalCostMicros: 0,
+          status: "active",
           notes: payload.notes,
-          createdAt: "2026-12-13T00:00:00.000Z",
-          lines: [],
+          soldAt: "2026-12-26T00:00:00.000Z",
+          voidedAt: null,
+        }),
+      voidSale: (saleId) =>
+        Effect.succeed({
+          id: saleId,
+          designId: "des-test-1",
+          designName: "Test Design",
+          quantitySold: 1,
+          channel: "direct",
+          unitPriceMicros: 100_000_000,
+          totalRevenueMicros: 100_000_000,
+          unitCostMicros: 0,
+          totalCostMicros: 0,
+          status: "voided",
+          notes: "",
+          soldAt: "2026-12-26T00:00:00.000Z",
+          voidedAt: "2026-12-26T01:00:00.000Z",
+        }),
+      adjustFinishedStock: (payload) =>
+        Effect.succeed({
+          design: {
+            id: payload.designId,
+            name: "Test Design",
+            sku: "",
+            category: "necklace",
+            wholesalePriceMicros: null,
+            retailPriceMicros: null,
+            finishedStockQty: Math.max(0, payload.deltaQty),
+            notes: "",
+            createdAt: "2026-12-26T00:00:00.000Z",
+            updatedAt: "2026-12-26T00:00:00.000Z",
+            archivedAt: null,
+          },
+          recipe: [],
+          photos: [],
+          unitCostMicros: 0,
+          canBuild: 0,
         }),
       signOut: Effect.void,
     });
@@ -1761,49 +1852,61 @@ export class AddDesignTypeCommand extends Command.Service<AddDesignTypeCommand>(
   );
 }
 
-export class EstimateVisionCommand extends Command.Service<EstimateVisionCommand>()(
-  "argolla/EstimateVision",
+export class LoadSalesCommand extends Command.Service<LoadSalesCommand>()(
+  "argolla/LoadSales",
   {
     args: {
-      imageBase64: Schema.String,
-      mimeType: Schema.String,
-      designId: Schema.NullOr(Schema.String),
+      requestSeq: Schema.Finite,
+      monthKey: Schema.NullOr(Schema.String),
+      channel: Schema.NullOr(SaleChannelSchema),
+      limit: Schema.Finite,
+      cursorSoldAt: Schema.NullOr(Schema.String),
+      cursorId: Schema.NullOr(Schema.String),
+      append: Schema.Boolean,
     },
-    success: VisionEstimateCommandResultSchema,
+    success: SalesPageCommandResultSchema,
   }
 ) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const client = yield* ClaspClient;
       return (payload) =>
-        Effect.match(client.estimateVision(payload), {
-          onSuccess: (estimate) => ({ ok: true as const, estimate }),
-          onFailure: (err) => ({ ok: false as const, message: err.message }),
-        });
+        Effect.match(
+          client.listSales({
+            monthKey: payload.monthKey,
+            channel: payload.channel,
+            limit: payload.limit,
+            cursorSoldAt: payload.cursorSoldAt,
+            cursorId: payload.cursorId,
+          }),
+          {
+            onSuccess: (res) => ({
+              ok: true as const,
+              requestSeq: payload.requestSeq,
+              sales: [...res.sales],
+              hasMore: res.hasMore,
+              append: payload.append,
+            }),
+            onFailure: (err) => ({
+              ok: false as const,
+              requestSeq: payload.requestSeq,
+              message: err.message,
+            }),
+          }
+        );
     })
   );
 }
 
-export class SaveVisionBenchmarkCommand extends Command.Service<SaveVisionBenchmarkCommand>()(
-  "argolla/SaveVisionBenchmark",
+export class RecordSaleCommand extends Command.Service<RecordSaleCommand>()(
+  "argolla/RecordSale",
   {
     args: {
-      designId: Schema.NullOr(Schema.String),
-      designName: Schema.String,
-      provider: VisionProviderSchema,
-      model: Schema.String,
+      designId: Schema.String,
+      quantitySold: Schema.Finite,
+      channel: SaleChannelSchema,
+      unitPriceMicros: Schema.Finite,
       notes: Schema.String,
-      lines: Schema.Array(
-        Schema.Struct({
-          materialId: Schema.NullOr(Schema.String),
-          materialName: Schema.String,
-          unit: MaterialUnitSchema,
-          estimatedQtyMillis: Schema.Finite,
-          actualQtyMillis: Schema.Finite,
-          confidence: Schema.Finite,
-          reasoning: Schema.String,
-        })
-      ),
     },
     success: SimpleMutationResultSchema,
   }
@@ -1812,10 +1915,60 @@ export class SaveVisionBenchmarkCommand extends Command.Service<SaveVisionBenchm
     Effect.gen(function* () {
       const client = yield* ClaspClient;
       return (payload) =>
-        Effect.match(client.saveVisionBenchmark(payload), {
-          onSuccess: (bench) => ({
+        Effect.match(client.recordSale(payload), {
+          onSuccess: (sale) => ({
             ok: true as const,
-            message: `Prueba de «${bench.designName}» guardada.`,
+            message: `Venta registrada: ${sale.quantitySold} × «${sale.designName}».`,
+          }),
+          onFailure: (err) => ({ ok: false as const, message: err.message }),
+        });
+    })
+  );
+}
+
+export class VoidSaleCommand extends Command.Service<VoidSaleCommand>()(
+  "argolla/VoidSale",
+  {
+    args: {
+      saleId: Schema.String,
+    },
+    success: SimpleMutationResultSchema,
+  }
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const client = yield* ClaspClient;
+      return ({ saleId }) =>
+        Effect.match(client.voidSale(saleId), {
+          onSuccess: (sale) => ({
+            ok: true as const,
+            message: `Venta anulada: volvieron ${sale.quantitySold} × «${sale.designName}» al stock.`,
+          }),
+          onFailure: (err) => ({ ok: false as const, message: err.message }),
+        });
+    })
+  );
+}
+
+export class AdjustFinishedStockCommand extends Command.Service<AdjustFinishedStockCommand>()(
+  "argolla/AdjustFinishedStock",
+  {
+    args: {
+      designId: Schema.String,
+      deltaQty: Schema.Finite,
+      notes: Schema.String,
+    },
+    success: SimpleMutationResultSchema,
+  }
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const client = yield* ClaspClient;
+      return (payload) =>
+        Effect.match(client.adjustFinishedStock(payload), {
+          onSuccess: (d) => ({
+            ok: true as const,
+            message: `Stock actualizado: «${d.design.name}» ahora tiene ${d.design.finishedStockQty} en stock.`,
           }),
           onFailure: (err) => ({ ok: false as const, message: err.message }),
         });
@@ -1862,7 +2015,9 @@ export const ClaspCommandsLayer = Layer.mergeAll(
   VoidBuildCommand.layer,
   PreparePhotoFileCommand.layer,
   PreparePhotoFilesCommand.layer,
-  EstimateVisionCommand.layer,
-  SaveVisionBenchmarkCommand.layer,
+  LoadSalesCommand.layer,
+  RecordSaleCommand.layer,
+  VoidSaleCommand.layer,
+  AdjustFinishedStockCommand.layer,
   SignOutCommand.layer
 );

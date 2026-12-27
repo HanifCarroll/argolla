@@ -8,9 +8,9 @@ import {
   MaterialCategorySchema,
   MaterialPriceHistorySchema,
   MaterialUnitSchema,
+  SaleChannelSchema,
+  SaleRecordSchema,
   StockMovementSchema,
-  VisionEstimateResultSchema,
-  VisionProviderSchema,
   formatUnitShort,
   toCostMicros,
   toQtyMillis,
@@ -147,32 +147,35 @@ export const RecipeEditorStateSchema = Schema.Struct({
 });
 export type RecipeEditorState = typeof RecipeEditorStateSchema.Type;
 
-export const VisionDraftLineSchema = Schema.Struct({
-  materialId: Schema.NullOr(Schema.String),
-  materialName: Schema.String,
-  unit: MaterialUnitSchema,
-  estimatedQtyMillis: Schema.Finite,
-  actualQtyInput: Schema.String,
-  confidence: Schema.Finite,
-  reasoning: Schema.String,
-});
-export type VisionDraftLine = typeof VisionDraftLineSchema.Type;
+export const StockTabModeSchema = Schema.Literals(["in_stock", "sold"]);
+export type StockTabMode = typeof StockTabModeSchema.Type;
 
-export const VisionLabStateSchema = Schema.Struct({
-  selectedDesignId: Schema.String,
-  customDesignName: Schema.String,
-  photoName: Schema.NullOr(Schema.String),
-  photoMimeType: Schema.NullOr(Schema.String),
-  photoDataUrl: Schema.NullOr(Schema.String),
-  estimating: Schema.Boolean,
-  savingBenchmark: Schema.Boolean,
-  provider: VisionProviderSchema,
-  model: Schema.String,
-  estimateNotes: Schema.String,
-  lines: Schema.Array(VisionDraftLineSchema),
-  benchmarkNotes: Schema.String,
+export const SalesChannelFilterSchema = Schema.Literals([
+  "all",
+  "direct",
+  "wholesale",
+]);
+export type SalesChannelFilter = typeof SalesChannelFilterSchema.Type;
+
+export const SellFormStateSchema = Schema.Struct({
+  open: Schema.Boolean,
+  designId: Schema.NullOr(Schema.String),
+  quantity: Schema.String,
+  channel: SaleChannelSchema,
+  unitPrice: Schema.String,
+  notes: Schema.String,
 });
-export type VisionLabState = typeof VisionLabStateSchema.Type;
+export type SellFormState = typeof SellFormStateSchema.Type;
+
+export const FinishedStockAdjustFormStateSchema = Schema.Struct({
+  open: Schema.Boolean,
+  designId: Schema.String,
+  direction: Schema.Literals(["add", "remove"]),
+  amount: Schema.String,
+  notes: Schema.String,
+});
+export type FinishedStockAdjustFormState =
+  typeof FinishedStockAdjustFormStateSchema.Type;
 
 export const AppModel = Schema.Struct({
   route: AppRoute,
@@ -211,7 +214,15 @@ export const AppModel = Schema.Struct({
   designEditForm: DesignEditFormStateSchema,
   recipeEditor: RecipeEditorStateSchema,
 
-  visionLab: VisionLabStateSchema,
+  stockTabMode: StockTabModeSchema,
+  stockSearch: Schema.String,
+  stockShowZero: Schema.Boolean,
+  salesChannelFilter: SalesChannelFilterSchema,
+  salesMonthFilter: Schema.String,
+  salesLoading: Schema.Boolean,
+  salesRequestSeq: Schema.Finite,
+  sellForm: SellFormStateSchema,
+  finishedStockAdjustForm: FinishedStockAdjustFormStateSchema,
 });
 export type AppModel = typeof AppModel.Type;
 
@@ -391,34 +402,50 @@ export const AppMessage = UiSchema.TaggedEnum({
   RemovedRecipeDraftLine: { materialId: Schema.String },
   SubmittedRecipe: {},
 
-  SelectedVisionDesign: { designId: Schema.String },
-  UpdatedVisionCustomName: { value: Schema.String },
-  UpdatedVisionNotes: { value: Schema.String },
-  PickedVisionPhoto: {
-    file: Schema.declare((u): u is File => u instanceof File),
-  },
-  RejectedVisionPhoto: { reason: Schema.String },
-  CompletedPreparePhoto: {
+  SelectedStockTabMode: { mode: StockTabModeSchema },
+  UpdatedStockSearch: { value: Schema.String },
+  ToggledStockShowZero: {},
+  SelectedSalesChannelFilter: { channel: SalesChannelFilterSchema },
+  SelectedSalesMonthFilter: { monthKey: Schema.String },
+  RequestedLoadMoreSales: {},
+  CompletedLoadSales: {
     ok: Schema.Boolean,
-    fileName: Schema.String,
-    mimeType: Schema.String,
-    imageBase64: Schema.String,
+    requestSeq: Schema.Finite,
+    sales: Schema.Array(SaleRecordSchema),
+    hasMore: Schema.Boolean,
+    append: Schema.Boolean,
     error: Schema.Option(Schema.String),
   },
-  RequestedVisionEstimate: {},
-  CompletedVisionEstimate: {
-    ok: Schema.Boolean,
-    estimate: Schema.NullOr(VisionEstimateResultSchema),
-    error: Schema.Option(Schema.String),
+
+  OpenedSellModal: { designId: Schema.String },
+  ClosedSellModal: {},
+  SteppedSellQty: { delta: Schema.Finite },
+  SelectedSellChannel: { channel: SaleChannelSchema },
+  UpdatedSellField: {
+    field: Schema.Literals(["quantity", "unitPrice", "notes"]),
+    value: Schema.String,
   },
-  UpdatedVisionActualQty: { index: Schema.Finite, value: Schema.String },
-  RequestedSaveVisionBenchmark: {},
-  RequestedApplyVisionToRecipe: {},
+  SubmittedSale: {},
+  RequestedVoidSale: { saleId: Schema.String },
+
+  OpenedFinishedStockAdjustModal: {
+    designId: Schema.NullOr(Schema.String),
+  },
+  ClosedFinishedStockAdjustModal: {},
+  SteppedFinishedStockAdjustAmount: { delta: Schema.Finite },
+  UpdatedFinishedStockAdjustField: {
+    field: Schema.Literals(["designId", "direction", "amount", "notes"]),
+    value: Schema.String,
+  },
+  SubmittedFinishedStockAdjust: {},
 
   CompletedMutation: {
     ok: Schema.Boolean,
     message: Schema.String,
     reload: Schema.Boolean,
+    resetScope: Schema.optional(
+      Schema.Literals(["all", "sell", "finishedStockAdjust"])
+    ),
   },
 });
 export type AppMessage = typeof AppMessage.Type;
@@ -517,19 +544,31 @@ export const EMPTY_RECIPE_EDITOR: RecipeEditorState = {
   addQty: "",
 };
 
-export const EMPTY_VISION_LAB: VisionLabState = {
-  selectedDesignId: "",
-  customDesignName: "",
-  photoName: null,
-  photoMimeType: null,
-  photoDataUrl: null,
-  estimating: false,
-  savingBenchmark: false,
-  provider: "mock",
-  model: "",
-  estimateNotes: "",
-  lines: [],
-  benchmarkNotes: "",
+export const EMPTY_SELL_FORM: SellFormState = {
+  open: false,
+  designId: null,
+  quantity: "1",
+  channel: "direct",
+  unitPrice: "",
+  notes: "",
+};
+
+export const EMPTY_FINISHED_STOCK_ADJUST_FORM: FinishedStockAdjustFormState = {
+  open: false,
+  designId: "",
+  direction: "add",
+  amount: "1",
+  notes: "",
+};
+
+const STRICT_INT_RE = /^\d+$/u;
+
+export const parseStrictPositiveInt = (raw: string): Option.Option<number> => {
+  const trimmed = raw.trim();
+  if (!STRICT_INT_RE.test(trimmed)) return Option.none();
+  const num = Number(trimmed);
+  if (!Number.isSafeInteger(num) || num <= 0) return Option.none();
+  return Option.some(num);
 };
 
 const normalizeDecimalInput = (raw: string): string =>

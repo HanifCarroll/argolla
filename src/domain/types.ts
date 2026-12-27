@@ -104,19 +104,18 @@ export type StockMovementKind = typeof StockMovementKindSchema.Type;
 export const BuildStatusSchema = Schema.Literals(["active", "voided"]);
 export type BuildStatus = typeof BuildStatusSchema.Type;
 
-export const VisionProviderSchema = Schema.Literals([
-  "workers-ai",
-  "gemini",
-  "openai",
-  "mock",
-]);
-export type VisionProvider = typeof VisionProviderSchema.Type;
+export const SaleChannelSchema = Schema.Literals(["direct", "wholesale"]);
+export type SaleChannel = typeof SaleChannelSchema.Type;
 
-export const BenchmarkStatusSchema = Schema.Literals([
-  "verified",
-  "estimate_only",
+export const SaleStatusSchema = Schema.Literals(["active", "voided"]);
+export type SaleStatus = typeof SaleStatusSchema.Type;
+
+export const FinishedStockAdjustmentKindSchema = Schema.Literals([
+  "manual",
+  "sale_void",
 ]);
-export type BenchmarkStatus = typeof BenchmarkStatusSchema.Type;
+export type FinishedStockAdjustmentKind =
+  typeof FinishedStockAdjustmentKindSchema.Type;
 
 export const MaterialSchema = Schema.Struct({
   id: Schema.String,
@@ -178,6 +177,7 @@ export const DesignSchema = Schema.Struct({
   category: DesignCategorySchema,
   wholesalePriceMicros: Schema.NullOr(Schema.Finite),
   retailPriceMicros: Schema.NullOr(Schema.Finite),
+  finishedStockQty: Schema.Finite,
   notes: Schema.String,
   createdAt: Schema.String,
   updatedAt: Schema.String,
@@ -209,6 +209,7 @@ export const BuildRecordSchema = Schema.Struct({
   designId: Schema.String,
   designName: Schema.String,
   quantityBuilt: Schema.Finite,
+  finishedStockAdded: Schema.Finite,
   totalCostMicros: Schema.Finite,
   status: BuildStatusSchema,
   notes: Schema.String,
@@ -218,65 +219,53 @@ export const BuildRecordSchema = Schema.Struct({
 });
 export type BuildRecord = typeof BuildRecordSchema.Type;
 
-export const VisionEstimateLineSchema = Schema.Struct({
-  materialId: Schema.NullOr(Schema.String),
-  materialName: Schema.String,
-  unit: MaterialUnitSchema,
-  estimatedQtyMillis: Schema.Finite,
-  confidence: Schema.Finite,
-  reasoning: Schema.String,
-});
-export type VisionEstimateLine = typeof VisionEstimateLineSchema.Type;
-
-export const VisionEstimateResultSchema = Schema.Struct({
-  provider: VisionProviderSchema,
-  model: Schema.String,
-  notes: Schema.String,
-  lines: Schema.Array(VisionEstimateLineSchema),
-});
-export type VisionEstimateResult = typeof VisionEstimateResultSchema.Type;
-
-export const VisionBenchmarkLineSchema = Schema.Struct({
+export const SaleRecordSchema = Schema.Struct({
   id: Schema.String,
-  benchmarkId: Schema.String,
-  materialId: Schema.NullOr(Schema.String),
-  materialName: Schema.String,
-  unit: MaterialUnitSchema,
-  estimatedQtyMillis: Schema.Finite,
-  actualQtyMillis: Schema.Finite,
-  confidence: Schema.Finite,
-  reasoning: Schema.String,
-});
-export type VisionBenchmarkLine = typeof VisionBenchmarkLineSchema.Type;
-
-export const VisionBenchmarkRecordSchema = Schema.Struct({
-  id: Schema.String,
-  designId: Schema.NullOr(Schema.String),
+  designId: Schema.String,
   designName: Schema.String,
-  provider: VisionProviderSchema,
-  model: Schema.String,
-  status: BenchmarkStatusSchema,
-  overallExactMatchPct: Schema.NullOr(Schema.Finite),
-  overallMapePct: Schema.NullOr(Schema.Finite),
-  recallPct: Schema.NullOr(Schema.Finite),
-  precisionPct: Schema.NullOr(Schema.Finite),
-  estimatedCostMicros: Schema.Finite,
-  actualCostMicros: Schema.Finite,
+  quantitySold: Schema.Finite,
+  channel: SaleChannelSchema,
+  unitPriceMicros: Schema.Finite,
+  totalRevenueMicros: Schema.Finite,
+  unitCostMicros: Schema.Finite,
+  totalCostMicros: Schema.Finite,
+  status: SaleStatusSchema,
+  notes: Schema.String,
+  soldAt: Schema.String,
+  voidedAt: Schema.NullOr(Schema.String),
+});
+export type SaleRecord = typeof SaleRecordSchema.Type;
+
+export const FinishedStockAdjustmentSchema = Schema.Struct({
+  id: Schema.String,
+  designId: Schema.String,
+  designName: Schema.String,
+  kind: FinishedStockAdjustmentKindSchema,
+  deltaQty: Schema.Finite,
+  balanceAfter: Schema.Finite,
+  referenceId: Schema.NullOr(Schema.String),
   notes: Schema.String,
   createdAt: Schema.String,
-  lines: Schema.Array(VisionBenchmarkLineSchema),
 });
-export type VisionBenchmarkRecord = typeof VisionBenchmarkRecordSchema.Type;
+export type FinishedStockAdjustment = typeof FinishedStockAdjustmentSchema.Type;
 
-export const VisionBenchmarkSummarySchema = Schema.Struct({
-  totalBenchmarks: Schema.Finite,
-  verifiedCount: Schema.Finite,
-  avgExactMatchPct: Schema.NullOr(Schema.Finite),
-  avgMapePct: Schema.NullOr(Schema.Finite),
-  avgRecallPct: Schema.NullOr(Schema.Finite),
-  avgPrecisionPct: Schema.NullOr(Schema.Finite),
+export const SalesMonthlyRollupSchema = Schema.Struct({
+  monthKey: Schema.String,
+  channel: SaleChannelSchema,
+  saleCount: Schema.Finite,
+  unitsSold: Schema.Finite,
+  revenueMicros: Schema.Finite,
+  costMicros: Schema.Finite,
 });
-export type VisionBenchmarkSummary = typeof VisionBenchmarkSummarySchema.Type;
+export type SalesMonthlyRollup = typeof SalesMonthlyRollupSchema.Type;
+
+export const DesignSalesTotalSchema = Schema.Struct({
+  designId: Schema.String,
+  soldQty: Schema.Finite,
+  soldRevenueMicros: Schema.Finite,
+  soldCostMicros: Schema.Finite,
+});
+export type DesignSalesTotal = typeof DesignSalesTotalSchema.Type;
 
 export const DesignLineBreakdownSchema = Schema.Struct({
   materialId: Schema.String,
@@ -301,6 +290,7 @@ export const DesignForecastSchema = Schema.Struct({
   coverPhotoUrl: Schema.NullOr(Schema.String),
   recipeLineCount: Schema.Finite,
   canBuild: Schema.Finite,
+  finishedStockQty: Schema.Finite,
   unitCostMicros: Schema.Finite,
   wholesalePriceMicros: Schema.NullOr(Schema.Finite),
   retailPriceMicros: Schema.NullOr(Schema.Finite),

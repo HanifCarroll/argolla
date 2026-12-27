@@ -59,16 +59,11 @@ export default Alchemy.Stack(
       workersDev: { enabled: !isProduction, previewsEnabled: false },
       env: {
         DB: db,
-        AI: Cloudflare.Workers.AI(),
         SITE_ORIGIN: isProduction ? APP_RECIPE.origin : "http://127.0.0.1:5173",
         GOOGLE_CLIENT_ID: optionalSecret("GOOGLE_CLIENT_ID"),
         GOOGLE_CLIENT_SECRET: optionalSecret("GOOGLE_CLIENT_SECRET"),
         SESSION_SECRET: optionalSecret("SESSION_SECRET"),
         ALLOWED_EMAILS: optionalSecret("ALLOWED_EMAILS"),
-        VISION_PROVIDER: optionalSecret("VISION_PROVIDER"),
-        VISION_MODEL: optionalSecret("VISION_MODEL"),
-        OPENAI_API_KEY: optionalSecret("OPENAI_API_KEY"),
-        GEMINI_API_KEY: optionalSecret("GEMINI_API_KEY"),
       },
     }).pipe(adoptExisting);
 

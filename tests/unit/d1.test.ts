@@ -13,7 +13,6 @@ import { makeServerRouterLayer } from "../../src/server/router.ts";
 import { AppConfig } from "../../src/services/AppConfig.ts";
 import { Auth } from "../../src/services/Auth.ts";
 import { Db } from "../../src/services/Db.ts";
-import { VisionEstimator } from "../../src/services/VisionEstimator.ts";
 
 const ORIGIN = "https://argolla.hanifcarroll.com";
 
@@ -31,6 +30,158 @@ const runMigrations = async (db: D1Database): Promise<void> => {
       .map((stmt) => `${stmt};`);
   });
   await db.exec(allStatements.join("\n"));
+};
+
+const verifyLateMaterialsAndPaginatedSales = async (
+  d1: D1Database,
+  handler: { readonly handler: (req: Request) => Promise<Response> },
+  designId: string
+): Promise<void> => {
+  // Material outside alphabetical top-200 still yields exact non-zero cost on sale snapshot
+  const bulkStmts = [];
+  for (let i = 0; i < 205; i += 1) {
+    const idx = String(i).padStart(3, "0");
+    bulkStmts.push(
+      d1
+        .prepare(
+          `INSERT INTO materials (id, name, category, supplier_name, supplier_code, unit, stock_qty_millis, low_stock_threshold_millis, current_unit_cost_micros, currency, notes, created_at, updated_at, archived_at)
+               VALUES (?, ?, 'bead', 'Bulk Store', '', 'pcs', 10000, 1000, 10000, 'ARS', '', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z', NULL)`
+        )
+        .bind(`mat-aaa-${idx}`, `AAA Filler ${idx}`)
+    );
+  }
+  await d1.batch(bulkStmts);
+  const zMatRes = await handler.handler(
+    new Request(`${ORIGIN}/api/materials`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: ORIGIN },
+      body: JSON.stringify({
+        name: "ZZZ Late Alphabet Clasp",
+        category: "clasp",
+        supplierName: "Libertad",
+        unit: "pcs",
+        stockQtyMillis: toQtyMillis(10),
+        lowStockThresholdMillis: toQtyMillis(2),
+        currentUnitCostMicros: toCostMicros(500),
+      }),
+    })
+  );
+  const zMat = (await zMatRes.json()) as { readonly id: string };
+  const zDesignRes = await handler.handler(
+    new Request(`${ORIGIN}/api/designs`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: ORIGIN },
+      body: JSON.stringify({
+        name: "ZZZ Necklace",
+        category: "necklace",
+        retailPriceMicros: toCostMicros(2000),
+        recipe: [{ materialId: zMat.id, qtyPerUnitMillis: toQtyMillis(2) }],
+      }),
+    })
+  );
+  const zDesign = (await zDesignRes.json()) as {
+    readonly design: { readonly id: string };
+  };
+  await handler.handler(
+    new Request(`${ORIGIN}/api/designs/${zDesign.design.id}/finished-stock`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: ORIGIN },
+      body: JSON.stringify({ deltaQty: 1 }),
+    })
+  );
+  const zSaleRes = await handler.handler(
+    new Request(`${ORIGIN}/api/sales`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: ORIGIN },
+      body: JSON.stringify({
+        designId: zDesign.design.id,
+        quantitySold: 1,
+        channel: "direct",
+        unitPriceMicros: toCostMicros(2000),
+      }),
+    })
+  );
+  expect(zSaleRes.status).toBe(201);
+  const zSale = (await zSaleRes.json()) as {
+    readonly unitCostMicros: number;
+  };
+  expect(zSale.unitCostMicros).toBe(toCostMicros(1000));
+
+  // Workspace designs and forecasts must ALSO reflect the exact cost and canBuild past 200 materials
+  const wsLateMatRes = await handler.handler(
+    new Request(`${ORIGIN}/api/workspace`)
+  );
+  const wsLateMat = (await wsLateMatRes.json()) as {
+    readonly designs: ReadonlyArray<{
+      readonly design: { readonly id: string };
+      readonly unitCostMicros: number;
+      readonly canBuild: number;
+    }>;
+    readonly forecasts: ReadonlyArray<{
+      readonly designId: string;
+      readonly unitCostMicros: number;
+      readonly canBuild: number;
+    }>;
+  };
+  const wsZDesign = wsLateMat.designs.find(
+    (d) => d.design.id === zDesign.design.id
+  );
+  expect(wsZDesign?.unitCostMicros).toBe(toCostMicros(1000));
+  expect(wsZDesign?.canBuild).toBe(5);
+  const wsZForecast = wsLateMat.forecasts.find(
+    (f) => f.designId === zDesign.design.id
+  );
+  expect(wsZForecast?.unitCostMicros).toBe(toCostMicros(1000));
+  expect(wsZForecast?.canBuild).toBe(5);
+
+  // Filtered + keyset-paginated GET /api/sales retrieves older months regardless of page size
+  await d1.batch([
+    d1
+      .prepare(
+        `INSERT INTO design_sales (id, design_id, design_name, quantity_sold, channel, unit_price_micros, total_revenue_micros, unit_cost_micros, total_cost_micros, status, notes, sold_at, voided_at)
+             VALUES ('sal-oct-1', ?, 'Perla Strand', 1, 'direct', 240000000, 240000000, 80000000, 80000000, 'active', 'Oct 1', '2026-10-15T15:00:00.000Z', NULL)`
+      )
+      .bind(designId),
+    d1
+      .prepare(
+        `INSERT INTO design_sales (id, design_id, design_name, quantity_sold, channel, unit_price_micros, total_revenue_micros, unit_cost_micros, total_cost_micros, status, notes, sold_at, voided_at)
+             VALUES ('sal-oct-2', ?, 'Perla Strand', 2, 'direct', 240000000, 480000000, 80000000, 160000000, 'active', 'Oct 2', '2026-10-16T15:00:00.000Z', NULL)`
+      )
+      .bind(designId),
+  ]);
+  const octPage1Res = await handler.handler(
+    new Request(`${ORIGIN}/api/sales?month=2026-10&channel=direct&limit=1`)
+  );
+  expect(octPage1Res.status).toBe(200);
+  const octPage1 = (await octPage1Res.json()) as {
+    readonly sales: ReadonlyArray<{
+      readonly id: string;
+      readonly soldAt: string;
+    }>;
+    readonly hasMore: boolean;
+  };
+  expect(octPage1.sales.map((s) => s.id)).toEqual(["sal-oct-2"]);
+  expect(octPage1.hasMore).toBeTruthy();
+
+  const [cursorRow] = octPage1.sales;
+  const octPage2Res = await handler.handler(
+    new Request(
+      `${ORIGIN}/api/sales?month=2026-10&channel=direct&limit=1&cursorSoldAt=${encodeURIComponent(cursorRow?.soldAt ?? "")}&cursorId=${encodeURIComponent(cursorRow?.id ?? "")}`
+    )
+  );
+  const octPage2 = (await octPage2Res.json()) as {
+    readonly sales: ReadonlyArray<{ readonly id: string }>;
+    readonly hasMore: boolean;
+  };
+  expect(octPage2.sales.map((s) => s.id)).toEqual(["sal-oct-1"]);
+  expect(octPage2.hasMore).toBeFalsy();
+
+  await d1.batch([
+    d1.prepare(
+      "DELETE FROM design_sales WHERE id IN ('sal-oct-1', 'sal-oct-2')"
+    ),
+    d1.prepare("DELETE FROM materials WHERE id LIKE 'mat-aaa-%'"),
+  ]);
 };
 
 describe("Clasp D1 persistence and end-to-end HTTP workflows via Miniflare", () => {
@@ -69,18 +220,13 @@ describe("Clasp D1 persistence and end-to-end HTTP workflows via Miniflare", () 
     await mf.dispose();
   });
 
-  it("handles materials, purchases with price history, recipes, builds, idempotent voids, and vision benchmarks", async () => {
+  it("handles materials, purchases, recipes, builds, finished stock, sales, and idempotent voids", async () => {
     const layer = makeServerRouterLayer({
       document: (rendered) =>
         `<!doctype html><html><head>${rendered.head}</head><body><div id="app">${rendered.html}</div></body></html>`,
     }).pipe(
       Layer.provideMerge(
-        Layer.mergeAll(
-          AppConfig.testLayer(),
-          Db.fromD1(d1),
-          Auth.testLayer(),
-          VisionEstimator.testLayer()
-        )
+        Layer.mergeAll(AppConfig.testLayer(), Db.fromD1(d1), Auth.testLayer())
       )
     );
 
@@ -303,51 +449,309 @@ describe("Clasp D1 persistence and end-to-end HTTP workflows via Miniflare", () 
       };
       expect(restoredBody.material.stockQtyMillis).toBe(toQtyMillis(100));
 
-      const estRes = await handler.handler(
-        new Request(`${ORIGIN}/api/vision/estimate`, {
+      // Foto IA endpoints are removed and return 404
+      const removedVisionRes = await handler.handler(
+        new Request(`${ORIGIN}/api/vision/benchmarks`)
+      );
+      expect(removedVisionRes.status).toBe(404);
+
+      // Build increments finished stock automatically
+      const buildForStockRes = await handler.handler(
+        new Request(`${ORIGIN}/api/builds`, {
           method: "POST",
           headers: { "content-type": "application/json", origin: ORIGIN },
           body: JSON.stringify({
-            imageBase64: "dGVzdA==",
-            mimeType: "image/jpeg",
             designId: designWrap.design.id,
+            quantityBuilt: 2,
+            notes: "Stock inicial por armado",
           }),
         })
       );
-      expect(estRes.status).toBe(200);
+      expect(buildForStockRes.status).toBe(201);
 
-      const saveBenchRes = await handler.handler(
-        new Request(`${ORIGIN}/api/vision/benchmarks`, {
+      // Manual adjustment adds 3 more finished pieces without changing raw materials
+      const adjStockRes = await handler.handler(
+        new Request(
+          `${ORIGIN}/api/designs/${designWrap.design.id}/finished-stock`,
+          {
+            method: "POST",
+            headers: { "content-type": "application/json", origin: ORIGIN },
+            body: JSON.stringify({
+              deltaQty: 3,
+              notes: "Piezas ya armadas",
+            }),
+          }
+        )
+      );
+      expect(adjStockRes.status).toBe(200);
+      const adjStockBody = (await adjStockRes.json()) as {
+        readonly design: {
+          readonly design: { readonly finishedStockQty: number };
+        };
+        readonly adjustment: { readonly balanceAfter: number };
+      };
+      expect(adjStockBody.design.design.finishedStockQty).toBe(5);
+      expect(adjStockBody.adjustment.balanceAfter).toBe(5);
+
+      // Reject adjusting finished stock below zero
+      const negStockRes = await handler.handler(
+        new Request(
+          `${ORIGIN}/api/designs/${designWrap.design.id}/finished-stock`,
+          {
+            method: "POST",
+            headers: { "content-type": "application/json", origin: ORIGIN },
+            body: JSON.stringify({ deltaQty: -10 }),
+          }
+        )
+      );
+      expect(negStockRes.status).toBe(409);
+
+      // Record a direct sale of 2 units
+      const saleRes = await handler.handler(
+        new Request(`${ORIGIN}/api/sales`, {
           method: "POST",
           headers: { "content-type": "application/json", origin: ORIGIN },
           body: JSON.stringify({
             designId: designWrap.design.id,
-            designName: "Perla Strand",
-            provider: "mock",
-            model: "mock-v1",
-            lines: [
-              {
-                materialId: pearl.id,
-                materialName: "6mm Freshwater Pearl",
-                unit: "pcs",
-                estimatedQtyMillis: toQtyMillis(38),
-                actualQtyMillis: toQtyMillis(40),
-                confidence: 0.9,
-              },
+            quantitySold: 2,
+            channel: "direct",
+            unitPriceMicros: toCostMicros(24_000),
+            notes: "Feria Palermo",
+          }),
+        })
+      );
+      expect(saleRes.status).toBe(201);
+      const saleBody = (await saleRes.json()) as {
+        readonly id: string;
+        readonly quantitySold: number;
+        readonly totalRevenueMicros: number;
+        readonly status: string;
+      };
+      expect(saleBody.quantitySold).toBe(2);
+      expect(saleBody.totalRevenueMicros).toBe(toCostMicros(48_000));
+      expect(saleBody.status).toBe("active");
+
+      // Reject overselling remaining 3 units
+      const oversellRes = await handler.handler(
+        new Request(`${ORIGIN}/api/sales`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            designId: designWrap.design.id,
+            quantitySold: 4,
+            channel: "wholesale",
+            unitPriceMicros: toCostMicros(16_000),
+          }),
+        })
+      );
+      expect(oversellRes.status).toBe(409);
+
+      // List sales and verify workspace includes them
+      const listSalesRes = await handler.handler(
+        new Request(`${ORIGIN}/api/sales`)
+      );
+      expect(listSalesRes.status).toBe(200);
+      const listedSales = (await listSalesRes.json()) as {
+        readonly sales: ReadonlyArray<{ readonly id: string }>;
+      };
+      expect(listedSales.sales.map((s) => s.id)).toContain(saleBody.id);
+
+      // Void sale restores finished stock and is idempotent (second void -> 409)
+      const voidSaleRes = await handler.handler(
+        new Request(`${ORIGIN}/api/sales/${saleBody.id}/void`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(voidSaleRes.status).toBe(200);
+      const voidSaleTwiceRes = await handler.handler(
+        new Request(`${ORIGIN}/api/sales/${saleBody.id}/void`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(voidSaleTwiceRes.status).toBe(409);
+      const voidSaleTwiceBody = (await voidSaleTwiceRes.json()) as {
+        readonly message?: string;
+      };
+      expect(voidSaleTwiceBody.message).toContain("anulada");
+
+      // Legacy pre-migration build (finished_stock_added = 0): voiding does NOT subtract from finished stock
+      await d1
+        .prepare(
+          `INSERT INTO builds (id, design_id, design_name, quantity_built, finished_stock_added, total_cost_micros, status, notes, built_at, voided_at)
+           VALUES ('bld-legacy-1', ?, 'Perla Strand', 3, 0, 1000, 'active', 'legacy', '2026-12-01T10:00:00.000Z', NULL)`
+        )
+        .bind(designWrap.design.id)
+        .run();
+      const voidLegacyRes = await handler.handler(
+        new Request(`${ORIGIN}/api/builds/bld-legacy-1/void`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(voidLegacyRes.status).toBe(200);
+
+      // Sell all 5 in stock -> voiding the post-migration build fails with 409 instead of clamping to 0
+      const sellAllRes = await handler.handler(
+        new Request(`${ORIGIN}/api/sales`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            designId: designWrap.design.id,
+            quantitySold: 5,
+            channel: "wholesale",
+            unitPriceMicros: toCostMicros(16_000),
+            notes: "Vaciar stock",
+          }),
+        })
+      );
+      expect(sellAllRes.status).toBe(201);
+      const soldAllBody = (await sellAllRes.json()) as { readonly id: string };
+      const buildForStockBody = (await buildForStockRes.json()) as {
+        readonly id: string;
+      };
+      const voidSoldBuildRes = await handler.handler(
+        new Request(`${ORIGIN}/api/builds/${buildForStockBody.id}/void`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(voidSoldBuildRes.status).toBe(409);
+
+      // Restore the 5 sold units so the subsequent checks keep stock = 5
+      const undoSellAllRes = await handler.handler(
+        new Request(`${ORIGIN}/api/sales/${soldAllBody.id}/void`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(undoSellAllRes.status).toBe(200);
+
+      // Argentina UTC-3 SQL rollup check: 2027-01-01T01:30:00.000Z is Dec 31 22:30 ART -> month_key '2026-12'
+      await d1
+        .prepare(
+          `INSERT INTO design_sales (id, design_id, design_name, quantity_sold, channel, unit_price_micros, total_revenue_micros, unit_cost_micros, total_cost_micros, status, notes, sold_at, voided_at)
+           VALUES ('sal-nye-art', ?, 'Perla Strand', 1, 'direct', 240000000, 240000000, 80000000, 80000000, 'active', 'NYE ART', '2027-01-01T01:30:00.000Z', NULL)`
+        )
+        .bind(designWrap.design.id)
+        .run();
+      const wsRollupRes = await handler.handler(
+        new Request(`${ORIGIN}/api/workspace`)
+      );
+      const wsRollup = (await wsRollupRes.json()) as {
+        readonly serverNowIso: string;
+        readonly salesMonthlyRollups: ReadonlyArray<{
+          readonly monthKey: string;
+          readonly unitsSold: number;
+        }>;
+        readonly salesDesignTotals: ReadonlyArray<{
+          readonly designId: string;
+          readonly soldQty: number;
+        }>;
+      };
+      expect(wsRollup.serverNowIso.length).toBeGreaterThan(10);
+      expect(
+        wsRollup.salesMonthlyRollups.some(
+          (r) => r.monthKey === "2026-12" && r.unitsSold >= 1
+        )
+      ).toBeTruthy();
+      expect(
+        wsRollup.salesMonthlyRollups.some((r) => r.monthKey === "2027-01")
+      ).toBeFalsy();
+      expect(
+        wsRollup.salesDesignTotals.find(
+          (d) => d.designId === designWrap.design.id
+        )?.soldQty
+      ).toBe(1);
+      await d1
+        .prepare("DELETE FROM design_sales WHERE id = 'sal-nye-art'")
+        .run();
+
+      // Archived design rejects builds and sales with 404
+      const archDesignRes = await handler.handler(
+        new Request(`${ORIGIN}/api/designs`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            name: "Archivable Ring",
+            category: "ring",
+            retailPriceMicros: toCostMicros(10_000),
+            recipe: [
+              { materialId: pearl.id, qtyPerUnitMillis: toQtyMillis(1) },
             ],
           }),
         })
       );
-      expect(saveBenchRes.status).toBe(201);
-
-      const listBenchRes = await handler.handler(
-        new Request(`${ORIGIN}/api/vision/benchmarks`)
-      );
-      expect(listBenchRes.status).toBe(200);
-      const benches = (await listBenchRes.json()) as {
-        readonly summary: { readonly verifiedCount: number };
+      const archDesign = (await archDesignRes.json()) as {
+        readonly design: { readonly id: string };
       };
-      expect(benches.summary.verifiedCount).toBe(1);
+      await handler.handler(
+        new Request(`${ORIGIN}/api/designs/${archDesign.design.id}`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({ archived: true }),
+        })
+      );
+      const archBuildRes = await handler.handler(
+        new Request(`${ORIGIN}/api/builds`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            designId: archDesign.design.id,
+            quantityBuilt: 1,
+          }),
+        })
+      );
+      expect(archBuildRes.status).toBe(404);
+      const archSaleRes = await handler.handler(
+        new Request(`${ORIGIN}/api/sales`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            designId: archDesign.design.id,
+            quantitySold: 1,
+            channel: "direct",
+            unitPriceMicros: toCostMicros(10_000),
+          }),
+        })
+      );
+      expect(archSaleRes.status).toBe(404);
+
+      await verifyLateMaterialsAndPaginatedSales(
+        d1,
+        handler,
+        designWrap.design.id
+      );
+
+      // Confirm finished stock returned to 5 after voiding sale
+      const wsAfterVoidRes = await handler.handler(
+        new Request(`${ORIGIN}/api/workspace`)
+      );
+      const wsAfterVoid = (await wsAfterVoidRes.json()) as {
+        readonly designs: ReadonlyArray<{
+          readonly design: {
+            readonly id: string;
+            readonly finishedStockQty: number;
+          };
+        }>;
+      };
+      const updatedDesign = wsAfterVoid.designs.find(
+        (d) => d.design.id === designWrap.design.id
+      );
+      expect(updatedDesign?.design.finishedStockQty).toBe(5);
+
+      // Verify index usage on design_sales query plan
+      const planRows = await d1
+        .prepare(
+          "EXPLAIN QUERY PLAN SELECT id FROM design_sales ORDER BY sold_at DESC, id DESC LIMIT 200"
+        )
+        .all<{ readonly detail: string }>();
+      expect(
+        planRows.results.some((r) =>
+          r.detail.includes("idx_design_sales_sold_at")
+        )
+      ).toBeTruthy();
 
       const customTypeRes = await handler.handler(
         new Request(`${ORIGIN}/api/design-types`, {

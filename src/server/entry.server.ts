@@ -4,7 +4,6 @@ import { document } from "virtual:@effect/ui/document";
 import { AppConfig } from "../services/AppConfig.ts";
 import { Auth } from "../services/Auth.ts";
 import { Db } from "../services/Db.ts";
-import { VisionEstimator } from "../services/VisionEstimator.ts";
 import { makeServerRouterLayer } from "./router.ts";
 
 const BaseServices = Layer.mergeAll(
@@ -12,10 +11,7 @@ const BaseServices = Layer.mergeAll(
   Db.cloudflareLayer
 );
 
-const AllServices = Layer.mergeAll(
-  Auth.cloudflareLayer,
-  VisionEstimator.cloudflareLayer
-).pipe(Layer.provideMerge(BaseServices));
+const AllServices = Auth.cloudflareLayer.pipe(Layer.provideMerge(BaseServices));
 
 export default makeServerRouterLayer({
   document,

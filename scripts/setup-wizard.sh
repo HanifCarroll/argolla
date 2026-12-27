@@ -219,7 +219,7 @@ else
 fi
 
 stage "Cloudflare API credentials"
-say "Create or copy a Cloudflare API Token with Workers + D1 + Workers AI + Account permissions."
+say "Create or copy a Cloudflare API Token with Workers + D1 + Account permissions."
 open_url "https://dash.cloudflare.com/profile/api-tokens"
 step "Copy your Cloudflare Account ID from the dashboard URL or sidebar."
 ask CLOUDFLARE_ACCOUNT_ID "Paste CLOUDFLARE_ACCOUNT_ID:"
@@ -263,22 +263,6 @@ set_secret GOOGLE_CLIENT_ID "$GOOGLE_CLIENT_ID"
 set_secret GOOGLE_CLIENT_SECRET "$GOOGLE_CLIENT_SECRET"
 set_secret ALLOWED_EMAILS "$ALLOWED_EMAILS"
 set_secret SESSION_SECRET "$SESSION_SECRET"
-
-stage "AI Vision provider"
-say "Default is Cloudflare Workers AI (@cf/meta/llama-3.2-11b-vision-instruct) using your Worker AI binding."
-ask VISION_PROVIDER "VISION_PROVIDER (workers-ai / gemini / openai) [workers-ai]:"
-[[ -z "$VISION_PROVIDER" ]] && VISION_PROVIDER="workers-ai"
-write_env VISION_PROVIDER "$VISION_PROVIDER"
-set_var VISION_PROVIDER "$VISION_PROVIDER"
-if [[ "$VISION_PROVIDER" == "gemini" ]]; then
-  ask_secret GEMINI_API_KEY "Paste GEMINI_API_KEY:"
-  write_env GEMINI_API_KEY "$GEMINI_API_KEY"
-  set_secret GEMINI_API_KEY "$GEMINI_API_KEY"
-elif [[ "$VISION_PROVIDER" == "openai" ]]; then
-  ask_secret OPENAI_API_KEY "Paste OPENAI_API_KEY:"
-  write_env OPENAI_API_KEY "$OPENAI_API_KEY"
-  set_secret OPENAI_API_KEY "$OPENAI_API_KEY"
-fi
 
 finish
 }

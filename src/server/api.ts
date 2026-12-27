@@ -17,29 +17,28 @@ import {
   MaterialPriceHistorySchema,
   MaterialSchema,
   MaterialUnitSchema,
+  FinishedStockAdjustmentSchema,
+  SaleChannelSchema,
+  SaleRecordSchema,
   SessionUserSchema,
   StockMovementSchema,
-  VisionBenchmarkRecordSchema,
-  VisionBenchmarkSummarySchema,
-  VisionEstimateResultSchema,
-  VisionProviderSchema,
 } from "../domain/types.ts";
 import { WorkspaceSnapshotSchema } from "../services/ClaspClient.ts";
 import {
   BuildAlreadyVoidedError,
   DbQueryError,
   DbUnavailableError,
+  InsufficientFinishedStockError,
   InsufficientStockError,
   NotFoundError,
+  SaleAlreadyVoidedError,
   ValidationError,
 } from "../services/Db.ts";
-import { VisionEstimatorError } from "../services/VisionEstimator.ts";
 
 export const HealthResponseSchema = Schema.Struct({
   ok: Schema.Boolean,
   runtime: Schema.Literal("effect-ui"),
   dbOk: Schema.Boolean,
-  visionProvider: VisionProviderSchema,
   authConfigured: Schema.Boolean,
 });
 
@@ -192,34 +191,27 @@ export const LogBuildPayloadSchema = Schema.Struct({
   notes: Schema.optional(Schema.String),
 });
 
-export const VisionEstimatePayloadSchema = Schema.Struct({
-  imageBase64: Schema.String,
-  mimeType: Schema.String,
-  designId: Schema.NullOr(Schema.String),
+export const SalesListResponseSchema = Schema.Struct({
+  sales: Schema.Array(SaleRecordSchema),
+  hasMore: Schema.Boolean,
 });
 
-export const VisionBenchmarksResponseSchema = Schema.Struct({
-  summary: VisionBenchmarkSummarySchema,
-  benchmarks: Schema.Array(VisionBenchmarkRecordSchema),
-});
-
-export const SaveVisionBenchmarkPayloadSchema = Schema.Struct({
-  designId: Schema.NullOr(Schema.String),
-  designName: Schema.String,
-  provider: VisionProviderSchema,
-  model: Schema.String,
+export const RecordSalePayloadSchema = Schema.Struct({
+  designId: Schema.String,
+  quantitySold: Schema.Finite,
+  channel: SaleChannelSchema,
+  unitPriceMicros: Schema.Finite,
   notes: Schema.optional(Schema.String),
-  lines: Schema.Array(
-    Schema.Struct({
-      materialId: Schema.NullOr(Schema.String),
-      materialName: Schema.String,
-      unit: MaterialUnitSchema,
-      estimatedQtyMillis: Schema.Finite,
-      actualQtyMillis: Schema.Finite,
-      confidence: Schema.Finite,
-      reasoning: Schema.optional(Schema.String),
-    })
-  ),
+});
+
+export const AdjustFinishedStockPayloadSchema = Schema.Struct({
+  deltaQty: Schema.Finite,
+  notes: Schema.optional(Schema.String),
+});
+
+export const AdjustFinishedStockResponseSchema = Schema.Struct({
+  design: DesignWithRecipeSchema,
+  adjustment: FinishedStockAdjustmentSchema,
 });
 
 const DB_ERRORS = [
@@ -459,37 +451,65 @@ export class AppApi extends HttpApi.make("clasp")
           error: [
             NotFoundError.pipe(HttpApiSchema.status(404)),
             BuildAlreadyVoidedError.pipe(HttpApiSchema.status(409)),
+            InsufficientFinishedStockError.pipe(HttpApiSchema.status(409)),
             ...DB_ERRORS,
           ],
         })
       )
   )
   .add(
-    HttpApiGroup.make("vision")
+    HttpApiGroup.make("sales")
       .add(
-        HttpApiEndpoint.post("estimate", "/api/vision/estimate", {
-          payload: VisionEstimatePayloadSchema,
-          success: VisionEstimateResultSchema,
-          error: [
-            VisionEstimatorError.pipe(HttpApiSchema.status(502)),
-            ...DB_ERRORS,
-          ],
-        })
-      )
-      .add(
-        HttpApiEndpoint.get("listBenchmarks", "/api/vision/benchmarks", {
-          success: VisionBenchmarksResponseSchema,
+        HttpApiEndpoint.get("listSales", "/api/sales", {
+          query: {
+            month: Schema.optional(Schema.String),
+            channel: Schema.optional(SaleChannelSchema),
+            limit: Schema.optional(Schema.String),
+            cursorSoldAt: Schema.optional(Schema.String),
+            cursorId: Schema.optional(Schema.String),
+          },
+          success: SalesListResponseSchema,
           error: [...DB_ERRORS],
         })
       )
       .add(
-        HttpApiEndpoint.post("saveBenchmark", "/api/vision/benchmarks", {
-          payload: SaveVisionBenchmarkPayloadSchema,
-          success: VisionBenchmarkRecordSchema.pipe(HttpApiSchema.status(201)),
+        HttpApiEndpoint.post("recordSale", "/api/sales", {
+          payload: RecordSalePayloadSchema,
+          success: SaleRecordSchema.pipe(HttpApiSchema.status(201)),
           error: [
             ValidationError.pipe(HttpApiSchema.status(400)),
+            NotFoundError.pipe(HttpApiSchema.status(404)),
+            InsufficientFinishedStockError.pipe(HttpApiSchema.status(409)),
             ...DB_ERRORS,
           ],
         })
+      )
+      .add(
+        HttpApiEndpoint.post("voidSale", "/api/sales/:id/void", {
+          params: { id: Schema.String },
+          success: SaleRecordSchema,
+          error: [
+            NotFoundError.pipe(HttpApiSchema.status(404)),
+            SaleAlreadyVoidedError.pipe(HttpApiSchema.status(409)),
+            ...DB_ERRORS,
+          ],
+        })
+      )
+      .add(
+        HttpApiEndpoint.post(
+          "adjustFinishedStock",
+          "/api/designs/:id/finished-stock",
+          {
+            params: { id: Schema.String },
+            payload: AdjustFinishedStockPayloadSchema,
+            success: AdjustFinishedStockResponseSchema,
+            error: [
+              ValidationError.pipe(HttpApiSchema.status(400)),
+              NotFoundError.pipe(HttpApiSchema.status(404)),
+              InsufficientFinishedStockError.pipe(HttpApiSchema.status(409)),
+              ...DB_ERRORS,
+            ],
+          }
+        )
       )
   ) {}
