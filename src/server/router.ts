@@ -710,11 +710,15 @@ const SecurityAndAuthMiddlewareLive = HttpRouter.middleware(
         const enrichedHtml = injectRuntimeIntoHtml(rawHtml, {
           siteOrigin: cfg.siteOrigin,
         });
-        response = HttpServerResponse.text(enrichedHtml, {
-          status: response.status,
-          headers: response.headers,
-          contentType: "text/html",
-        });
+        response = HttpServerResponse.setHeader(
+          HttpServerResponse.text(enrichedHtml, {
+            status: response.status,
+            headers: response.headers,
+            contentType: "text/html",
+          }),
+          "cache-control",
+          "private, no-store"
+        );
       }
 
       if (Option.isSome(refreshCookieHeader)) {
@@ -733,7 +737,7 @@ const SecurityAndAuthMiddlewareLive = HttpRouter.middleware(
 export function makeServerRouterLayer(options: AppServerOptions) {
   const PagesLayer = htmlLayerHttp(App, {
     routes: AppRoute,
-    budget: "300 millis",
+    budget: "1 second",
     document: options.document,
     ...(options.base === undefined ? {} : { base: options.base }),
     status: (route, rendered) => {

@@ -10,7 +10,7 @@ import {
 } from "../domain/types.ts";
 import { AppRoute } from "../routes.ts";
 import { makeCheckCircleIcon } from "./icons.ts";
-import { AppMessage, type AppModel } from "./model.ts";
+import { AppMessage, type ViewModel } from "./model.ts";
 
 const stepClass = (done: boolean): string =>
   `flex items-center justify-between gap-3 rounded-xl border p-3.5 ${
@@ -141,7 +141,7 @@ const renderForecastPriceCell = (
 const renderForecastCard = (
   h: Html.H<AppMessage>,
   forecast: DesignForecast,
-  model: AppModel
+  model: ViewModel
 ) => {
   const buildQtyStr = model.buildQuantities[forecast.designId] ?? "1";
   const parsedQty = Math.floor(Number(buildQtyStr));
@@ -387,7 +387,7 @@ const renderBuildRow = (
     );
 };
 
-export function renderDashboardView(h: Html.H<AppMessage>, model: AppModel) {
+export function renderDashboardView(h: Html.H<AppMessage>, model: ViewModel) {
   const { forecasts, materials } = model.workspace;
   const readyDesigns = forecasts.filter((f) => f.canBuild > 0).length;
   const hasReadyRecipe = forecasts.some((f) => f.recipeLineCount > 0);

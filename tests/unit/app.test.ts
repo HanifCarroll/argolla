@@ -15,7 +15,14 @@ import { EFFECT_UI_CSP } from "../../src/server/security.ts";
 import {
   ClaspClient,
   ClaspCommandsLayer,
+  EMPTY_WORKSPACE,
   LoadSalesCommand,
+  AdjustFinishedStockCommand,
+  RecordSaleCommand,
+  RefreshWorkspaceCommand,
+  VoidSaleCommand,
+  WorkspaceQuery,
+  type WorkspaceSnapshot,
 } from "../../src/services/ClaspClient.ts";
 import {
   filterDesigns,
@@ -103,11 +110,34 @@ const makeTestCommands = () =>
     )
   );
 
+const makeTestSaleRecord = (
+  id: string,
+  channel: "direct" | "wholesale",
+  soldAt: string
+): WorkspaceSnapshot["sales"][number] => ({
+  id,
+  designId: "des-pg-1",
+  designName: "Pulsera Alba",
+  quantitySold: 1,
+  channel,
+  unitPriceMicros: toCostMicros(12_000),
+  totalRevenueMicros: toCostMicros(12_000),
+  unitCostMicros: toCostMicros(4000),
+  totalCostMicros: toCostMicros(4000),
+  status: "active",
+  notes: "",
+  soldAt,
+  voidedAt: null,
+});
+
 describe("Warehouse UI and PWA runtime", () => {
   it("tracks theme, stepper, total-cost mode with Argentine comma, adjust direction, and routes in Story", async () => {
     await Effect.runPromise(
       Effect.sync(() => {
-        const story = Story.start(App, { route: AppRoute.Home() });
+        const story = Story.start(App, { route: AppRoute.Home() }).loaded(
+          "workspace",
+          EMPTY_WORKSPACE
+        );
         expect(story.model.darkMode).toBeFalsy();
         story.send(AppMessage.ToggledTheme({ darkMode: true }));
         expect(story.model.darkMode).toBeTruthy();
@@ -257,8 +287,10 @@ describe("Warehouse UI and PWA runtime", () => {
       expect(item.rendered.html).toContain("hidden border-b border-border");
       expect(item.rendered.html).toContain("sm:block");
       expect(item.rendered.html).toContain("env(safe-area-inset-top)");
+      expect(item.rendered.html).not.toContain("Empezá en 3 pasos simples");
       expect(item.rendered.adopted.length).toBeGreaterThan(0);
     }
+    expect(ssrChecks[0]?.rendered.html).toContain("Collar Perla Clásico");
   });
 
   it("does not intercept Google Sign-In link with BrowserRouter NotFound", async () => {
@@ -332,7 +364,10 @@ describe("Warehouse UI and PWA runtime", () => {
   it("supports multiple photos and persistent custom types on Nuevo modelo", async () => {
     await Effect.runPromise(
       Effect.sync(() => {
-        const story = Story.start(App, { route: AppRoute.Designs() });
+        const story = Story.start(App, { route: AppRoute.Designs() }).loaded(
+          "workspace",
+          EMPTY_WORKSPACE
+        );
         story.send(AppMessage.ToggledNewDesignForm());
         expect(story.model.designForm.open).toBeTruthy();
 
@@ -403,7 +438,7 @@ describe("Warehouse UI and PWA runtime", () => {
           })
         );
 
-        expect(story.model.workspace.customDesignTypes).toEqual(["Choker"]);
+        expect(story.model.optimisticDesignTypes).toEqual(["Choker"]);
         expect(story.model.designForm.category).toBe("Choker");
         expect(story.model.designForm.open).toBeTruthy();
         expect(story.model.designForm.name).toBe("Choker Luna");
@@ -466,7 +501,10 @@ describe("Warehouse UI and PWA runtime", () => {
   it("tracks three prices and notes on new and edited designs", async () => {
     await Effect.runPromise(
       Effect.sync(() => {
-        const story = Story.start(App, { route: AppRoute.Designs() });
+        const story = Story.start(App, { route: AppRoute.Designs() }).loaded(
+          "workspace",
+          EMPTY_WORKSPACE
+        );
         story.send(AppMessage.ToggledNewDesignForm());
         story.send(
           AppMessage.UpdatedNewDesignField({
@@ -554,7 +592,10 @@ describe("Warehouse UI and PWA runtime", () => {
   it("supports material editing, duplicating, photos, notes, and strand unit", async () => {
     await Effect.runPromise(
       Effect.sync(() => {
-        const story = Story.start(App, { route: AppRoute.Materials() });
+        const story = Story.start(App, { route: AppRoute.Materials() }).loaded(
+          "workspace",
+          EMPTY_WORKSPACE
+        );
         story.send(AppMessage.ToggledNewMaterialForm());
         story.send(
           AppMessage.UpdatedNewMaterialField({
@@ -644,30 +685,14 @@ describe("Warehouse UI and PWA runtime", () => {
   it("keeps recipe add inputs blank and supports supplier dropdown and material deletion UI", async () => {
     await Effect.runPromise(
       Effect.sync(() => {
-        const story = Story.start(App, { route: AppRoute.Designs() });
-        story.send(
-          AppMessage.CompletedLoadWorkspace({
-            ok: true,
-            snapshot: {
-              user: null,
-              serverNowIso: "2026-12-26T15:00:00.000Z",
-              materials: [pearl],
-              designs: [],
-              customDesignTypes: [],
-              suppliers: ["Once Perlas"],
-              forecasts: [],
-              lowStockMaterials: [],
-              recentBuilds: [],
-              sales: [],
-
-              salesHasMore: false,
-
-              salesMonthlyRollups: [],
-
-              salesDesignTotals: [],
-            },
-            error: Option.none(),
-          })
+        const story = Story.start(App, { route: AppRoute.Designs() }).loaded(
+          "workspace",
+          {
+            ...EMPTY_WORKSPACE,
+            serverNowIso: "2026-12-26T15:00:00.000Z",
+            materials: [pearl],
+            suppliers: ["Once Perlas"],
+          }
         );
         story.send(AppMessage.OpenedRecipeEditor({ designId: "des-1" }));
         expect(story.model.recipeEditor.addMaterialId).toBe("");
@@ -921,30 +946,16 @@ describe("Warehouse UI and PWA runtime", () => {
 
     await Effect.runPromise(
       Effect.sync(() => {
-        const story = Story.start(App, { route: AppRoute.Designs() });
-        story.send(
-          AppMessage.CompletedLoadWorkspace({
-            ok: true,
-            snapshot: {
-              user: null,
-              serverNowIso: "2026-12-26T15:00:00.000Z",
-              materials: [pearl, strandMaterial],
-              designs: [designWithPhoto],
-              customDesignTypes: [],
-              suppliers: ["Once Perlas"],
-              forecasts: [sampleForecast],
-              lowStockMaterials: [],
-              recentBuilds: [],
-              sales: [],
-
-              salesHasMore: false,
-
-              salesMonthlyRollups: [],
-
-              salesDesignTotals: [],
-            },
-            error: Option.none(),
-          })
+        const story = Story.start(App, { route: AppRoute.Designs() }).loaded(
+          "workspace",
+          {
+            ...EMPTY_WORKSPACE,
+            serverNowIso: "2026-12-26T15:00:00.000Z",
+            materials: [pearl, strandMaterial],
+            designs: [designWithPhoto],
+            suppliers: ["Once Perlas"],
+            forecasts: [sampleForecast],
+          }
         );
 
         story.send(AppMessage.DuplicatedDesign({ designId: "des-1" }));
@@ -1216,7 +1227,10 @@ describe("Warehouse UI and PWA runtime", () => {
     // Flow C: half-filled pending insumo input warns instead of silently dropping on save
     await Effect.runPromise(
       Effect.sync(() => {
-        const story = Story.start(App, { route: AppRoute.Designs() });
+        const story = Story.start(App, { route: AppRoute.Designs() }).loaded(
+          "workspace",
+          EMPTY_WORKSPACE
+        );
         story.send(AppMessage.ToggledNewDesignForm());
         story.send(
           AppMessage.UpdatedNewDesignField({
@@ -1239,7 +1253,6 @@ describe("Warehouse UI and PWA runtime", () => {
           AppMessage.CompletedMutation({
             ok: true,
             message: "Insumo «Perla» guardado.",
-            reload: false,
           })
         );
         expect(story.model.designForm.open).toBeTruthy();
@@ -1512,51 +1525,44 @@ describe("Warehouse UI and PWA runtime", () => {
     await Effect.runPromise(
       Effect.scoped(
         Effect.gen(function* () {
-          const story = yield* Story.make(App, { route: AppRoute.Stock() });
-          story.send(
-            AppMessage.CompletedLoadWorkspace({
-              ok: true,
-              snapshot: {
-                user: null,
-                serverNowIso: "2026-12-26T15:00:00.000Z",
-                materials: [],
-                designs: [
-                  {
-                    design: {
-                      id: "des-stock-1",
-                      name: "Collar Perla Barroca",
-                      sku: "CP-01",
-                      category: "necklace",
-                      wholesalePriceMicros: toCostMicros(16_000),
-                      retailPriceMicros: toCostMicros(24_000),
-                      finishedStockQty: 4,
-                      notes: "",
-                      createdAt: "2026-12-26T00:00:00.000Z",
-                      updatedAt: "2026-12-26T00:00:00.000Z",
-                      archivedAt: null,
-                    },
-                    recipe: [],
-                    photos: [],
-                    unitCostMicros: toCostMicros(8400),
-                    canBuild: 6,
-                  },
-                ],
-                customDesignTypes: [],
-                suppliers: [],
-                forecasts: [],
-                lowStockMaterials: [],
-                recentBuilds: [],
-                sales: [],
-
-                salesHasMore: false,
-
-                salesMonthlyRollups: [],
-
-                salesDesignTotals: [],
+          const stockSnapshot = {
+            ...EMPTY_WORKSPACE,
+            serverNowIso: "2026-12-26T15:00:00.000Z",
+            salesMonthlyRollups: [
+              {
+                monthKey: "2026-10",
+                channel: "wholesale" as const,
+                saleCount: 1,
+                unitsSold: 1,
+                revenueMicros: toCostMicros(16_000),
+                costMicros: toCostMicros(8400),
               },
-              error: Option.none(),
-            })
-          );
+            ],
+            designs: [
+              {
+                design: {
+                  id: "des-stock-1",
+                  name: "Collar Perla Barroca",
+                  sku: "CP-01",
+                  category: "necklace",
+                  wholesalePriceMicros: toCostMicros(16_000),
+                  retailPriceMicros: toCostMicros(24_000),
+                  finishedStockQty: 4,
+                  notes: "",
+                  createdAt: "2026-12-26T00:00:00.000Z",
+                  updatedAt: "2026-12-26T00:00:00.000Z",
+                  archivedAt: null,
+                },
+                recipe: [],
+                photos: [],
+                unitCostMicros: toCostMicros(8400),
+                canBuild: 6,
+              },
+            ],
+          };
+          const story = (yield* Story.make(App, {
+            route: AppRoute.Stock(),
+          })).loaded("workspace", stockSnapshot);
 
           story.send(AppMessage.OpenedSellModal({ designId: "des-stock-1" }));
           expect(story.model.sellForm.open).toBeTruthy();
@@ -1611,7 +1617,6 @@ describe("Warehouse UI and PWA runtime", () => {
             AppMessage.CompletedMutation({
               ok: true,
               message: "Venta registrada",
-              reload: false,
               resetScope: "sell",
             })
           );
@@ -1651,9 +1656,9 @@ describe("Warehouse UI and PWA runtime", () => {
             append: false,
           });
           expect(story.model.salesLoading).toBeFalsy();
-          expect(story.model.workspace.sales.map((s) => s.id)).toEqual([
-            "sal-wh-1",
-          ]);
+          expect(story.model.salesPageOverride?.sales.map((s) => s.id)).toEqual(
+            ["sal-wh-1"]
+          );
 
           // Stale out-of-order response with older requestSeq is ignored
           story.send(
@@ -1666,10 +1671,10 @@ describe("Warehouse UI and PWA runtime", () => {
               error: Option.none(),
             })
           );
-          expect(story.model.workspace.sales.map((s) => s.id)).toEqual([
-            "sal-wh-1",
-          ]);
-          expect(story.model.workspace.salesHasMore).toBeTruthy();
+          expect(story.model.salesPageOverride?.sales.map((s) => s.id)).toEqual(
+            ["sal-wh-1"]
+          );
+          expect(story.model.salesPageOverride?.hasMore).toBeTruthy();
 
           // Load more appends next page
           story.send(AppMessage.RequestedLoadMoreSales());
@@ -1696,13 +1701,12 @@ describe("Warehouse UI and PWA runtime", () => {
             hasMore: false,
             append: true,
           });
-          expect(story.model.workspace.sales.map((s) => s.id)).toEqual([
-            "sal-wh-1",
-            "sal-wh-2",
-          ]);
-          expect(story.model.workspace.salesHasMore).toBeFalsy();
+          expect(story.model.salesPageOverride?.sales.map((s) => s.id)).toEqual(
+            ["sal-wh-1", "sal-wh-2"]
+          );
+          expect(story.model.salesPageOverride?.hasMore).toBeFalsy();
 
-          // Stale selected month filter is cleared when reload rollups no longer contain it
+          // Stale selected month filter is cleared when workspace query refreshes without it
           story.send(
             AppMessage.SelectedSalesMonthFilter({ monthKey: "2026-10" })
           );
@@ -1713,16 +1717,10 @@ describe("Warehouse UI and PWA runtime", () => {
             hasMore: false,
             append: false,
           });
-          story.send(
-            AppMessage.CompletedLoadWorkspace({
-              ok: true,
-              snapshot: {
-                ...story.model.workspace,
-                salesMonthlyRollups: [],
-              },
-              error: Option.none(),
-            })
-          );
+          story.loaded("workspace", {
+            ...stockSnapshot,
+            salesMonthlyRollups: [],
+          });
           expect(story.model.salesMonthFilter).toBe("");
           story.resolve(LoadSalesCommand, {
             ok: true,
@@ -1745,6 +1743,799 @@ describe("Warehouse UI and PWA runtime", () => {
             })
           );
           expect(story.model.finishedStockAdjustForm.direction).toBe("remove");
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Router.memory({ routes: AppRoute, url: "/stock" }),
+              ClaspCommandsLayer.pipe(Layer.provide(ClaspClient.testLayer()))
+            )
+          )
+        )
+      )
+    );
+  });
+
+  it("renders a loading skeleton instead of onboarding or empty states when SSR misses budget, and shows onboarding only for genuinely empty workspaces", async () => {
+    const emptyCommands = ClaspCommandsLayer.pipe(
+      Layer.provide(ClaspClient.testLayer())
+    );
+    const slowCommands = Layer.merge(
+      emptyCommands,
+      WorkspaceQuery.toLayer(() => Effect.never)
+    );
+
+    // Budget miss on every workspace route shows calm loading skeleton, never onboarding or empty copy
+    const budgetMissedRenders = await Promise.all(
+      ["/", "/materials", "/designs", "/stock"].map(
+        async (url) =>
+          await Effect.runPromise(
+            ssr(App, Router.props(AppRoute), { budget: "0 millis" }).pipe(
+              Effect.scoped,
+              Effect.provide(
+                Layer.mergeAll(
+                  Router.memory({ routes: AppRoute, url }),
+                  TestHost.layer(),
+                  TestClock.layer(),
+                  slowCommands
+                )
+              )
+            )
+          )
+      )
+    );
+    for (const rendered of budgetMissedRenders) {
+      expect(rendered.html).toContain('role="status"');
+      expect(rendered.html).toContain("Cargando tu taller...");
+      expect(rendered.html).not.toContain("Empezá en 3 pasos simples");
+      expect(rendered.html).not.toContain("Todavía no cargaste insumos");
+      expect(rendered.html).not.toContain("Todavía no hay modelos");
+      expect(rendered.html).not.toContain("Todavía no cargaste ningún modelo");
+    }
+
+    // Genuinely empty workspace still renders the 3-step onboarding card once loaded
+    const emptyRendered = await Effect.runPromise(
+      ssr(App, Router.props(AppRoute), { budget: "300 millis" }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            emptyCommands
+          )
+        )
+      )
+    );
+    expect(emptyRendered.html).toContain("Empezá en 3 pasos simples");
+    expect(emptyRendered.html).not.toContain("Cargando tu taller...");
+
+    // Failed initial workspace load renders error state with Reintentar button
+    const failingCommands = Layer.merge(
+      emptyCommands,
+      WorkspaceQuery.toLayer(() =>
+        Effect.fail("D1 temporalmente no disponible")
+      )
+    );
+    const errorRendered = await Effect.runPromise(
+      ssr(App, Router.props(AppRoute), { budget: "300 millis" }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            failingCommands
+          )
+        )
+      )
+    );
+    expect(errorRendered.html).toContain(
+      "No pudimos cargar los datos de tu taller"
+    );
+    expect(errorRendered.html).toContain("D1 temporalmente no disponible");
+    expect(errorRendered.html).toContain("Reintentar");
+    expect(errorRendered.html).not.toContain("Empezá en 3 pasos simples");
+
+    // Clicking Reintentar issues RefreshWorkspaceCommand (invalidating WorkspaceQuery)
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const story = (yield* Story.make(App, {
+            route: AppRoute.Home(),
+          })).loadFailed("workspace", "Error de red");
+          story.send(AppMessage.RequestedLoadWorkspace());
+          story.resolve(RefreshWorkspaceCommand, undefined);
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Router.memory({ routes: AppRoute, url: "/" }),
+              emptyCommands
+            )
+          )
+        )
+      )
+    );
+  });
+
+  it("never queries workspace on /login or 404, clears overlays on settle, and handles stale refresh failure and filtered sales recovery", async () => {
+    // 1. /login and 404 routes must perform zero WorkspaceQuery fetches
+    let unexpectedLoads = 0;
+    const countingCommands = Layer.merge(
+      ClaspCommandsLayer.pipe(Layer.provide(ClaspClient.testLayer())),
+      WorkspaceQuery.toLayer(() =>
+        Effect.sync(() => {
+          unexpectedLoads += 1;
+          return EMPTY_WORKSPACE;
+        })
+      )
+    );
+    const noLoadRenders = await Promise.all(
+      ["/login", "/ruta-inexistente"].map(
+        async (url) =>
+          await Effect.runPromise(
+            ssr(App, Router.props(AppRoute), { budget: "300 millis" }).pipe(
+              Effect.scoped,
+              Effect.provide(
+                Layer.mergeAll(
+                  Router.memory({ routes: AppRoute, url }),
+                  TestHost.layer(),
+                  TestClock.layer(),
+                  countingCommands
+                )
+              )
+            )
+          )
+      )
+    );
+    expect(unexpectedLoads).toBe(0);
+    expect(noLoadRenders[0]?.html).toContain("Continuar con Google");
+    expect(noLoadRenders[1]?.html).toContain("Página no encontrada");
+
+    // 2. Real mutation invalidation -> failed workspace refetch shows error banner, disables mutations, and recovers on Reintentar
+    const designStock: WorkspaceSnapshot["designs"][number] = {
+      design: {
+        id: "des-stale-1",
+        name: "Collar Aura",
+        sku: "CA-01",
+        category: "necklace",
+        wholesalePriceMicros: toCostMicros(15_000),
+        retailPriceMicros: toCostMicros(22_000),
+        finishedStockQty: 3,
+        notes: "",
+        createdAt: "2026-12-26T00:00:00.000Z",
+        updatedAt: "2026-12-26T00:00:00.000Z",
+        archivedAt: null,
+      },
+      recipe: [],
+      photos: [],
+      unitCostMicros: toCostMicros(5000),
+      canBuild: 2,
+    };
+    const activeSale: WorkspaceSnapshot["sales"][number] = {
+      id: "sal-stale-1",
+      designId: "des-stale-1",
+      designName: "Collar Aura",
+      quantitySold: 1,
+      channel: "wholesale",
+      unitPriceMicros: toCostMicros(15_000),
+      totalRevenueMicros: toCostMicros(15_000),
+      unitCostMicros: toCostMicros(5000),
+      totalCostMicros: toCostMicros(5000),
+      status: "active",
+      notes: "",
+      soldAt: "2026-12-26T14:00:00.000Z",
+      voidedAt: null,
+    };
+    const voidedSale: WorkspaceSnapshot["sales"][number] = {
+      ...activeSale,
+      status: "voided",
+      voidedAt: "2026-12-26T14:05:00.000Z",
+    };
+
+    const initialWs: WorkspaceSnapshot = {
+      ...EMPTY_WORKSPACE,
+      serverNowIso: "2026-12-26T15:00:00.000Z",
+      designs: [designStock],
+      sales: [activeSale],
+      salesMonthlyRollups: [
+        {
+          monthKey: "2026-12",
+          channel: "wholesale",
+          saleCount: 1,
+          unitsSold: 1,
+          revenueMicros: toCostMicros(15_000),
+          costMicros: toCostMicros(5000),
+        },
+      ],
+    };
+    const refreshedWs: WorkspaceSnapshot = {
+      ...initialWs,
+      designs: [
+        {
+          ...designStock,
+          design: { ...designStock.design, finishedStockQty: 4 },
+        },
+      ],
+      sales: [voidedSale],
+      salesMonthlyRollups: [],
+    };
+
+    let loadAttempt = 0;
+    const staleRefreshCommands = Layer.mergeAll(
+      ClaspCommandsLayer.pipe(Layer.provide(ClaspClient.testLayer())),
+      WorkspaceQuery.toLayer(() =>
+        Effect.suspend(() => {
+          loadAttempt += 1;
+          if (loadAttempt === 1) return Effect.succeed(initialWs);
+          if (loadAttempt === 2) return Effect.fail("HTTP 503 temporal");
+          return Effect.succeed(refreshedWs);
+        })
+      ),
+      VoidSaleCommand.toLayer(() =>
+        Effect.succeed({ ok: true as const, message: "Venta anulada." })
+      )
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play.click(HtmlLocator.role("tab", { name: "Vendidas (1)" }));
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Anular" }))
+          .toExist();
+
+        // Void sale succeeds -> invalidates WorkspaceQuery -> attempt 2 fails (503)
+        yield* play.click(HtmlLocator.role("button", { name: "Anular" }));
+        yield* play
+          .expect(
+            Locator.text(
+              "No pudimos actualizar los datos de tu taller. Reintentá antes de registrar cambios."
+            )
+          )
+          .toExist();
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Reintentar" }))
+          .toExist();
+        // Mutation actions are disabled while stale refresh is failed
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Anular" }))
+          .toBeDisabled();
+
+        // Clicking Reintentar runs attempt 3 -> succeeds, clears alert, updates UI
+        yield* play.click(HtmlLocator.role("button", { name: "Reintentar" }));
+        yield* play.expect(HtmlLocator.role("alert")).toBeAbsent();
+        yield* play.expect(Locator.text("Anulada")).toExist();
+        expect(loadAttempt).toBe(3);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/stock" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            staleRefreshCommands
+          )
+        )
+      )
+    );
+
+    // 3. Filtered sales: workspace reconciliation clears stale salesPageOverride immediately,
+    //    failed filtered LoadSales shows error + Reintentar, and clearing filters resets override without LoadSalesCommand
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const story = (yield* Story.make(App, {
+            route: AppRoute.Stock(),
+          })).loaded("workspace", initialWs);
+
+          // Optimistic overlays clear when WorkspaceQuery settles
+          story.send(
+            AppMessage.CompletedAddDesignType({
+              ok: true,
+              name: "Tobillera",
+              customDesignTypes: ["Tobillera"],
+              message: "Tipo guardado",
+            })
+          );
+          expect(story.model.optimisticDesignTypes).toEqual(["Tobillera"]);
+
+          // Filter to wholesale -> load active sale into salesPageOverride
+          story.send(
+            AppMessage.SelectedSalesChannelFilter({ channel: "wholesale" })
+          );
+          story.resolve(LoadSalesCommand, {
+            ok: true,
+            requestSeq: story.model.salesRequestSeq,
+            sales: [activeSale],
+            hasMore: false,
+            append: false,
+          });
+          expect(story.model.salesPageOverride?.sales[0]?.status).toBe(
+            "active"
+          );
+
+          // WorkspaceQuery refreshes after void -> immediately clears stale override and overlays, then requests fresh filtered sales
+          story.loaded("workspace", refreshedWs);
+          expect(story.model.optimisticDesignTypes).toBeNull();
+          expect(story.model.salesPageOverride).toBeNull();
+          expect(story.model.salesLoading).toBeTruthy();
+
+          // Filtered sales request fails -> records salesLoadError and keeps stale override cleared
+          story.resolve(LoadSalesCommand, {
+            ok: false,
+            requestSeq: story.model.salesRequestSeq,
+            message: "Error cargando ventas filtradas",
+          });
+          expect(story.model.salesLoadError).toBe(
+            "Error cargando ventas filtradas"
+          );
+          expect(story.model.salesPageOverride).toBeNull();
+
+          // RequestedRetrySales retries filtered fetch and recovers
+          story.send(AppMessage.RequestedRetrySales());
+          expect(story.model.salesLoadError).toBeNull();
+          story.resolve(LoadSalesCommand, {
+            ok: true,
+            requestSeq: story.model.salesRequestSeq,
+            sales: [voidedSale],
+            hasMore: false,
+            append: false,
+          });
+          expect(story.model.salesPageOverride?.sales[0]?.status).toBe(
+            "voided"
+          );
+
+          // Clearing back to "all" with no month resets salesPageOverride immediately without issuing LoadSalesCommand
+          story.send(AppMessage.SelectedSalesChannelFilter({ channel: "all" }));
+          expect(story.model.salesPageOverride).toBeNull();
+          expect(story.pending).toHaveLength(0);
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Router.memory({ routes: AppRoute, url: "/stock" }),
+              ClaspCommandsLayer.pipe(Layer.provide(ClaspClient.testLayer()))
+            )
+          )
+        )
+      )
+    );
+  });
+
+  it("keeps sell and stock-adjust modals closable with error and inline Retry when save and refresh both fail", async () => {
+    const designEntry: WorkspaceSnapshot["designs"][number] = {
+      design: {
+        id: "des-modal-1",
+        name: "Anillo Sol",
+        sku: "AS-01",
+        category: "ring",
+        wholesalePriceMicros: toCostMicros(10_000),
+        retailPriceMicros: toCostMicros(18_000),
+        finishedStockQty: 3,
+        notes: "",
+        createdAt: "2026-12-26T00:00:00.000Z",
+        updatedAt: "2026-12-26T00:00:00.000Z",
+        archivedAt: null,
+      },
+      recipe: [],
+      photos: [],
+      unitCostMicros: toCostMicros(4000),
+      canBuild: 2,
+    };
+    const ws: WorkspaceSnapshot = {
+      ...EMPTY_WORKSPACE,
+      serverNowIso: "2026-12-26T15:00:00.000Z",
+      designs: [designEntry],
+    };
+
+    let attempt = 0;
+    const offlineCommands = Layer.mergeAll(
+      ClaspCommandsLayer.pipe(Layer.provide(ClaspClient.testLayer())),
+      WorkspaceQuery.toLayer(() =>
+        Effect.suspend(() => {
+          attempt += 1;
+          if (attempt === 1) return Effect.succeed(ws);
+          if (attempt === 2 || attempt === 3) {
+            return Effect.fail("Sin conexión al servidor");
+          }
+          return Effect.succeed(ws);
+        })
+      ),
+      RecordSaleCommand.toLayer(() =>
+        Effect.succeed({
+          ok: false as const,
+          message: "No se pudo guardar la venta sin conexión.",
+        })
+      ),
+      AdjustFinishedStockCommand.toLayer(() =>
+        Effect.succeed({
+          ok: false as const,
+          message: "No se pudo ajustar el stock sin conexión.",
+        })
+      )
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play.click(HtmlLocator.role("button", { name: "Vender" }));
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Confirmar venta" })
+        );
+
+        const dialog = HtmlLocator.role("dialog", {
+          name: "Vender Anillo Sol",
+        });
+        // Save error stays visible inside modal alongside the stale-refresh alert
+        yield* play
+          .expect(
+            Locator.inside(
+              dialog,
+              Locator.text("No se pudo guardar la venta sin conexión.")
+            )
+          )
+          .toExist();
+        yield* play
+          .expect(
+            Locator.inside(
+              dialog,
+              Locator.text(
+                "No pudimos actualizar los datos de tu taller. Reintentá antes de guardar."
+              )
+            )
+          )
+          .toExist();
+        // Submit is disabled while stale, but Cerrar stays enabled so user is never trapped
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Confirmar venta" }))
+          .toBeDisabled();
+        yield* play
+          .expect(
+            Locator.inside(
+              dialog,
+              HtmlLocator.role("button", { name: "Cerrar" })
+            )
+          )
+          .toBeDisabled(false);
+
+        // Clicking Reintentar while still offline (attempt 3 fails) preserves the save error inside the dialog
+        yield* play.click(
+          Locator.inside(
+            dialog,
+            HtmlLocator.role("button", { name: "Reintentar" })
+          )
+        );
+        yield* play
+          .expect(
+            Locator.inside(
+              dialog,
+              Locator.text("No se pudo guardar la venta sin conexión.")
+            )
+          )
+          .toExist();
+        expect(attempt).toBe(3);
+
+        // Next Retry (attempt 4) recovers and clears the stale alert
+        yield* play.click(
+          Locator.inside(
+            dialog,
+            HtmlLocator.role("button", { name: "Reintentar" })
+          )
+        );
+        yield* play
+          .expect(
+            Locator.text(
+              "No pudimos actualizar los datos de tu taller. Reintentá antes de guardar."
+            )
+          )
+          .toBeAbsent();
+        expect(attempt).toBe(4);
+
+        // Closing the sell modal works cleanly
+        yield* play.click(
+          Locator.inside(dialog, HtmlLocator.role("button", { name: "Cerrar" }))
+        );
+        yield* play.expect(dialog).toBeAbsent();
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/stock" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            offlineCommands
+          )
+        )
+      )
+    );
+
+    // Also verify stock-adjust modal can be dismissed immediately during a failed refresh
+    let adjustAttempt = 0;
+    const adjustOfflineCommands = Layer.mergeAll(
+      ClaspCommandsLayer.pipe(Layer.provide(ClaspClient.testLayer())),
+      WorkspaceQuery.toLayer(() =>
+        Effect.suspend(() => {
+          adjustAttempt += 1;
+          if (adjustAttempt === 1) return Effect.succeed(ws);
+          return Effect.fail("HTTP 503");
+        })
+      ),
+      AdjustFinishedStockCommand.toLayer(() =>
+        Effect.succeed({
+          ok: false as const,
+          message: "No se pudo ajustar el stock.",
+        })
+      )
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play.click(
+          HtmlLocator.role("button", { name: "+ Ajustar stock" })
+        );
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Guardar ajuste" })
+        );
+        const dialog = HtmlLocator.role("dialog", {
+          name: "Ajustar stock terminado",
+        });
+        yield* play
+          .expect(Locator.text("No se pudo ajustar el stock."))
+          .toExist();
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Guardar ajuste" }))
+          .toBeDisabled();
+        yield* play.click(
+          Locator.inside(dialog, HtmlLocator.role("button", { name: "Cerrar" }))
+        );
+        yield* play.expect(dialog).toBeAbsent();
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/stock" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            adjustOfflineCommands
+          )
+        )
+      )
+    );
+  });
+
+  it("hides unfiltered fallback rows on failed filtered sales, retries pagination from last cursor, and drops late sales responses after refresh failure", async () => {
+    const page1Direct = makeTestSaleRecord(
+      "sal-d1",
+      "direct",
+      "2026-12-26T15:00:00.000Z"
+    );
+    const page1Wholesale = makeTestSaleRecord(
+      "sal-w1",
+      "wholesale",
+      "2026-12-26T14:00:00.000Z"
+    );
+    const page2Wholesale = makeTestSaleRecord(
+      "sal-w2",
+      "wholesale",
+      "2026-12-25T14:00:00.000Z"
+    );
+    const page3Wholesale = makeTestSaleRecord(
+      "sal-w3",
+      "wholesale",
+      "2026-12-24T14:00:00.000Z"
+    );
+
+    const wsWithMore: WorkspaceSnapshot = {
+      ...EMPTY_WORKSPACE,
+      serverNowIso: "2026-12-26T16:00:00.000Z",
+      sales: [page1Direct, page1Wholesale],
+      salesHasMore: true,
+      salesMonthlyRollups: [
+        {
+          monthKey: "2026-12",
+          channel: "direct",
+          saleCount: 1,
+          unitsSold: 1,
+          revenueMicros: toCostMicros(12_000),
+          costMicros: toCostMicros(4000),
+        },
+        {
+          monthKey: "2026-12",
+          channel: "wholesale",
+          saleCount: 3,
+          unitsSold: 3,
+          revenueMicros: toCostMicros(36_000),
+          costMicros: toCostMicros(12_000),
+        },
+      ],
+    };
+
+    // 1. Failed filtered sales load with base.salesHasMore: true must NOT render Cargar más ventas or unfiltered rows
+    const failedFilterCommands = Layer.mergeAll(
+      ClaspCommandsLayer.pipe(Layer.provide(ClaspClient.testLayer())),
+      WorkspaceQuery.toLayer(() => Effect.succeed(wsWithMore)),
+      LoadSalesCommand.toLayer(({ requestSeq }) =>
+        Effect.succeed({
+          ok: false as const,
+          requestSeq,
+          message: "Error de red al filtrar ventas",
+        })
+      )
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play.click(HtmlLocator.role("tab", { name: "Vendidas (4)" }));
+        yield* play.click(HtmlLocator.role("button", { name: "A local" }));
+        yield* play
+          .expect(Locator.text("Error de red al filtrar ventas"))
+          .toExist();
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Reintentar" }))
+          .toExist();
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Cargar más ventas" }))
+          .toBeAbsent();
+        yield* play.expect(Locator.text("Pulsera Alba")).toBeAbsent();
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/stock" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            failedFilterCommands
+          )
+        )
+      )
+    );
+
+    // 2. Retrying failed pagination preserves pages 1 & 2, passes page 2's cursor with append: true,
+    //    clears the global error banner on recovery, and FailedWorkspaceRefresh invalidates late sales responses
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const story = (yield* Story.make(App, {
+            route: AppRoute.Stock(),
+          })).loaded("workspace", wsWithMore);
+
+          // Load filtered page 1
+          story.send(
+            AppMessage.SelectedSalesChannelFilter({ channel: "wholesale" })
+          );
+          story.resolve(LoadSalesCommand, {
+            ok: true,
+            requestSeq: story.model.salesRequestSeq,
+            sales: [page1Wholesale],
+            hasMore: true,
+            append: false,
+          });
+
+          // Load page 2 -> succeeds
+          story.send(AppMessage.RequestedLoadMoreSales());
+          story.resolve(LoadSalesCommand, {
+            ok: true,
+            requestSeq: story.model.salesRequestSeq,
+            sales: [page2Wholesale],
+            hasMore: true,
+            append: true,
+          });
+          expect(story.model.salesPageOverride?.sales.map((s) => s.id)).toEqual(
+            ["sal-w1", "sal-w2"]
+          );
+
+          // Load page 3 -> fails
+          story.send(AppMessage.RequestedLoadMoreSales());
+          story.resolve(LoadSalesCommand, {
+            ok: false,
+            requestSeq: story.model.salesRequestSeq,
+            message: "Falló la página 3",
+          });
+          expect(story.model.salesRetryAppend).toBeTruthy();
+          expect(Option.isSome(story.model.statusBanner)).toBeTruthy();
+
+          // Retry must request page 3 using sal-w2 cursor with append: true
+          story.send(AppMessage.RequestedRetrySales());
+          const retryCmd = story.pending[0]?.command;
+          expect(retryCmd?.args).toMatchObject({
+            cursorId: "sal-w2",
+            cursorSoldAt: page2Wholesale.soldAt,
+            append: true,
+          });
+          story.resolve(LoadSalesCommand, {
+            ok: true,
+            requestSeq: story.model.salesRequestSeq,
+            sales: [page3Wholesale],
+            hasMore: false,
+            append: true,
+          });
+          expect(story.model.salesPageOverride?.sales.map((s) => s.id)).toEqual(
+            ["sal-w1", "sal-w2", "sal-w3"]
+          );
+          expect(Option.isNone(story.model.statusBanner)).toBeTruthy();
+
+          // Interrupted in-flight filtered LoadSalesCommand during FailedWorkspaceRefresh
+          // sets salesLoadError (preventing false empty state) and drops late response
+          story.send(
+            AppMessage.SelectedSalesChannelFilter({ channel: "direct" })
+          );
+          const inFlightSeq = story.model.salesRequestSeq;
+          expect(story.model.salesLoading).toBeTruthy();
+          story.keepPending(LoadSalesCommand);
+          story.send(AppMessage.FailedWorkspaceRefresh());
+          expect(story.model.salesLoading).toBeFalsy();
+          expect(story.model.salesLoadError).not.toBeNull();
+          expect(story.model.salesRequestSeq).toBeGreaterThan(inFlightSeq);
+          story.resolve(LoadSalesCommand, {
+            ok: true,
+            requestSeq: inFlightSeq,
+            sales: [page1Direct],
+            hasMore: false,
+            append: false,
+          });
+          expect(story.model.salesPageOverride).toBeNull();
+          expect(story.model.salesLoadError).not.toBeNull();
+
+          // Background filtered sales failure while a dialog is open preserves the dialog's save error
+          story.send(
+            AppMessage.OpenedFinishedStockAdjustModal({ designId: null })
+          );
+          story.send(
+            AppMessage.CompletedMutation({
+              ok: false,
+              message: "No se pudo guardar el ajuste.",
+              resetScope: "finishedStockAdjust",
+            })
+          );
+          story.send(AppMessage.RequestedRetrySales());
+          story.resolve(LoadSalesCommand, {
+            ok: false,
+            requestSeq: story.model.salesRequestSeq,
+            message: "Falló la recarga de ventas en segundo plano",
+          });
+          expect(
+            Option.match(story.model.statusBanner, {
+              onNone: () => "",
+              onSome: (b) => b.message,
+            })
+          ).toBe("No se pudo guardar el ajuste.");
+          expect(story.model.salesLoadError).toBe(
+            "Falló la recarga de ventas en segundo plano"
+          );
+
+          // Identical error message ("Failed to fetch") on both sales load and dialog save
+          // still keeps the dialog save error intact when workspace refreshes
+          story.send(AppMessage.RequestedRetrySales());
+          story.resolve(LoadSalesCommand, {
+            ok: false,
+            requestSeq: story.model.salesRequestSeq,
+            message: "Failed to fetch",
+          });
+          story.send(
+            AppMessage.CompletedMutation({
+              ok: false,
+              message: "Failed to fetch",
+              resetScope: "finishedStockAdjust",
+            })
+          );
+          story.loaded("workspace", {
+            ...wsWithMore,
+            serverNowIso: "2026-12-26T16:05:00.000Z",
+          });
+          story.resolve(LoadSalesCommand, {
+            ok: true,
+            requestSeq: story.model.salesRequestSeq,
+            sales: [page1Direct],
+            hasMore: false,
+            append: false,
+          });
+          expect(
+            Option.match(story.model.statusBanner, {
+              onNone: () => "",
+              onSome: (b) => b.message,
+            })
+          ).toBe("Failed to fetch");
         }).pipe(
           Effect.provide(
             Layer.mergeAll(

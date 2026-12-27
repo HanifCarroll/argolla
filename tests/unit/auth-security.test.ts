@@ -281,6 +281,26 @@ describe("Google OAuth allowlist, rolling 1-year sessions, fail-closed auth, and
       expect(await meRes.json()).toMatchObject({ email: "maker@example.com" });
       expect(meRes.headers.get("set-cookie")).toBeNull();
 
+      // Authenticated HTML responses carry workshop data and must never be cached
+      const homeHtmlRes = await handler.handler(
+        new Request(`${PROD_ORIGIN}/`, {
+          headers: {
+            cookie: `${SESSION_COOKIE_NAME}=${encodeURIComponent(sessionToken ?? "")}`,
+          },
+        })
+      );
+      expect(homeHtmlRes.status).toBe(200);
+      expect(homeHtmlRes.headers.get("cache-control")).toBe(
+        "private, no-store"
+      );
+      const loginHtmlRes = await handler.handler(
+        new Request(`${PROD_ORIGIN}/login`)
+      );
+      expect(loginHtmlRes.status).toBe(200);
+      expect(loginHtmlRes.headers.get("cache-control")).toBe(
+        "private, no-store"
+      );
+
       await d1
         .prepare("UPDATE sessions SET last_seen_at = ?")
         .bind("2020-01-01T00:00:00.000Z")

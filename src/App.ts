@@ -1,7 +1,8 @@
-import { Command, Head, Router, Subscription } from "@effect/ui";
+import { Command, Head, Router } from "@effect/ui";
 import { Button, NavigationLinks, Separator, Switch } from "@effect/ui-kit";
 import { Html, HtmlHead } from "@effect/ui/html";
-import { Option, Schema, Stream } from "effect";
+import { Option, Schema } from "effect";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 
 import { listAvailableSaleMonthsFromRollups } from "./domain/sales.ts";
 import {
@@ -27,7 +28,8 @@ import {
   EMPTY_WORKSPACE,
   LoadMaterialHistoryCommand,
   LoadSalesCommand,
-  LoadWorkspaceCommand,
+  RefreshWorkspaceCommand,
+  WorkspaceQuery,
   LogBuildCommand,
   PreparePhotoFileCommand,
   PreparePhotoFilesCommand,
@@ -47,7 +49,7 @@ import {
   type MaterialHistoryCommandResult,
   type SalesPageCommandResult,
   type SimpleMutationResult,
-  type WorkspaceCommandResult,
+  type WorkspaceSnapshot,
 } from "./services/ClaspClient.ts";
 import { renderDashboardView } from "./ui/DashboardView.ts";
 import { renderDesignsView } from "./ui/DesignsView.ts";
@@ -82,6 +84,7 @@ import {
   toNonNegQtyMillisChecked,
   toQtyMillisChecked,
   type RecipeDraftLine,
+  type ViewModel,
 } from "./ui/model.ts";
 import {
   renderFinishedStockAdjustModal,
@@ -120,19 +123,6 @@ const mapSalesPage = (res: SalesPageCommandResult): AppMessage =>
         error: Option.some(res.message),
       });
 
-const mapWorkspace = (res: WorkspaceCommandResult): AppMessage =>
-  res.ok
-    ? AppMessage.CompletedLoadWorkspace({
-        ok: true,
-        snapshot: res.snapshot,
-        error: Option.none(),
-      })
-    : AppMessage.CompletedLoadWorkspace({
-        ok: false,
-        snapshot: null,
-        error: Option.some(res.message),
-      });
-
 const mapHistory = (
   materialId: string,
   res: MaterialHistoryCommandResult
@@ -168,13 +158,11 @@ const mapBatchPlan = (res: BatchPlanCommandResult): AppMessage =>
 
 const mapMutation = (
   res: SimpleMutationResult,
-  reload = true,
   resetScope: "all" | "sell" | "finishedStockAdjust" = "all"
 ): AppMessage =>
   AppMessage.CompletedMutation({
     ok: res.ok,
     message: res.message,
-    reload: res.ok && reload,
     resetScope,
   });
 
@@ -475,19 +463,215 @@ const failBanner = (message: string) =>
 const okBanner = (message: string) =>
   Option.some({ tone: "success" as const, message });
 
+const clearSalesErrorBanner = (model: AppModel) =>
+  model.salesLoadError === null ||
+  model.sellForm.open ||
+  model.finishedStockAdjustForm.open
+    ? model.statusBanner
+    : model.statusBanner.pipe(
+        Option.filter(
+          (banner) =>
+            banner.tone !== "error" || banner.message !== model.salesLoadError
+        )
+      );
+
+const resolveWorkspace = (
+  queryResult: AsyncResult.AsyncResult<WorkspaceSnapshot, string>,
+  model: AppModel
+): WorkspaceSnapshot | null => {
+  const base = Option.getOrNull(AsyncResult.value(queryResult));
+  if (!base) return null;
+
+  const hasActiveSalesFilter =
+    model.salesChannelFilter !== "all" || model.salesMonthFilter !== "";
+  const hasOverlay =
+    hasActiveSalesFilter ||
+    model.salesPageOverride !== null ||
+    model.optimisticSuppliers !== null ||
+    model.optimisticDesignTypes !== null ||
+    model.optimisticDesign !== null;
+
+  if (!hasOverlay) return base;
+
+  const designs = model.optimisticDesign
+    ? [
+        model.optimisticDesign,
+        ...base.designs.filter(
+          (entry) => entry.design.id !== model.optimisticDesign?.design.id
+        ),
+      ]
+    : base.designs;
+
+  return {
+    ...base,
+    suppliers: model.optimisticSuppliers ?? base.suppliers,
+    customDesignTypes: model.optimisticDesignTypes ?? base.customDesignTypes,
+    designs,
+    sales:
+      model.salesPageOverride?.sales ??
+      (hasActiveSalesFilter ? [] : base.sales),
+    salesHasMore:
+      model.salesPageOverride?.hasMore ??
+      (hasActiveSalesFilter ? false : base.salesHasMore),
+  };
+};
+
+const currentWorkspace = (
+  queryResult: AsyncResult.AsyncResult<WorkspaceSnapshot, string>,
+  model: AppModel
+): WorkspaceSnapshot => resolveWorkspace(queryResult, model) ?? EMPTY_WORKSPACE;
+
+const renderWorkspaceLoadingSkeleton = (
+  h: Html.H<AppMessage>,
+  route: AppRoute
+) => {
+  const isHome = AppRoute.match(route, {
+    Home: () => true,
+    Materials: () => false,
+    Designs: () => false,
+    Stock: () => false,
+    Login: () => false,
+    NotFound: () => false,
+  });
+
+  return h.section
+    .attr("role", "status")
+    .attr("aria-live", "polite")
+    .attr("aria-busy", "true")
+    .class("space-y-5")
+    .children(
+      h.span.class("sr-only").children("Cargando tu taller..."),
+      isHome
+        ? h.div
+            .class("grid grid-cols-3 gap-3")
+            .children(
+              h.div.class(
+                "h-20 animate-pulse rounded-2xl border border-border bg-surface"
+              ),
+              h.div.class(
+                "h-20 animate-pulse rounded-2xl border border-border bg-surface"
+              ),
+              h.div.class(
+                "h-20 animate-pulse rounded-2xl border border-border bg-surface"
+              )
+            )
+        : h.div.class(
+            "h-11 animate-pulse rounded-2xl border border-border bg-surface"
+          ),
+      h.div
+        .class("grid gap-3 sm:grid-cols-2")
+        .children(
+          h.div.class(
+            "h-36 animate-pulse rounded-2xl border border-border bg-surface"
+          ),
+          h.div.class(
+            "h-36 animate-pulse rounded-2xl border border-border bg-surface"
+          ),
+          h.div.class(
+            "h-36 animate-pulse rounded-2xl border border-border bg-surface"
+          ),
+          h.div.class(
+            "h-36 animate-pulse rounded-2xl border border-border bg-surface"
+          )
+        )
+    );
+};
+
+const renderWorkspaceErrorView = (
+  h: Html.H<AppMessage>,
+  message: string,
+  waiting: boolean
+) =>
+  h.section
+    .class(
+      "mx-auto max-w-md space-y-3 rounded-2xl border border-danger/35 bg-surface p-6 text-center shadow-xs"
+    )
+    .children(
+      h.h1
+        .class("text-base font-semibold text-foreground")
+        .children("No pudimos cargar los datos de tu taller"),
+      h.p.class("text-xs text-muted-foreground").children(message),
+      Button(h, {
+        props: { disabled: waiting },
+        onPress: AppMessage.RequestedLoadWorkspace(),
+      })
+        .class(
+          "inline-flex min-h-11 items-center justify-center rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground hover:opacity-95 disabled:opacity-60"
+        )
+        .children(waiting ? "Reintentando..." : "Reintentar")
+    );
+
+const renderStaleRefreshBanner = (
+  h: Html.H<AppMessage>,
+  message: string,
+  waiting: boolean
+) =>
+  h.div
+    .attr("role", "alert")
+    .class(
+      "flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-danger/40 bg-danger/10 px-4 py-3.5 text-sm font-medium text-danger"
+    )
+    .children(
+      h.div
+        .class("min-w-0 space-y-0.5")
+        .children(
+          h.p.children(
+            "No pudimos actualizar los datos de tu taller. Reintentá antes de registrar cambios."
+          ),
+          h.p.class("text-xs font-normal opacity-90").children(message)
+        ),
+      Button(h, {
+        props: { disabled: waiting },
+        onPress: AppMessage.RequestedLoadWorkspace(),
+      })
+        .class(
+          "min-h-9 shrink-0 rounded-xl border border-danger/40 bg-surface px-3.5 py-1.5 text-xs font-semibold text-danger hover:bg-danger/5 disabled:opacity-60"
+        )
+        .children(waiting ? "Reintentando..." : "Reintentar")
+    );
+
 export const App = Html.component({
   name: "ArgollaApp",
   props: Schema.Struct({ route: AppRoute }),
   model: AppModel,
   message: AppMessage,
+  queries: {
+    workspace: {
+      query: WorkspaceQuery,
+      args: ({ model }) =>
+        shouldLoadWorkspaceForRoute(model.route) ? {} : undefined,
+      onChange: (result) =>
+        Option.getOrUndefined(
+          result.waiting
+            ? Option.none()
+            : AsyncResult.match(result, {
+                onInitial: () => Option.none(),
+                onSuccess: ({ value }) =>
+                  Option.some(
+                    AppMessage.SyncedWorkspaceQuery({
+                      availableSaleMonths: listAvailableSaleMonthsFromRollups(
+                        value.salesMonthlyRollups
+                      ),
+                    })
+                  ),
+                onFailure: () =>
+                  Option.isSome(AsyncResult.value(result))
+                    ? Option.some(AppMessage.FailedWorkspaceRefresh())
+                    : Option.none(),
+              })
+        ),
+    },
+  },
 }).make({
   init: ($) => {
     const baseModel: AppModel = {
       route: $.props.route,
       darkMode: false,
-      loading: shouldLoadWorkspaceForRoute($.props.route),
       busy: false,
-      workspace: EMPTY_WORKSPACE,
+      salesPageOverride: null,
+      optimisticSuppliers: null,
+      optimisticDesignTypes: null,
+      optimisticDesign: null,
       statusBanner: Option.none(),
       buildQuantities: {},
       batchPlanOpen: false,
@@ -516,6 +700,8 @@ export const App = Html.component({
       salesChannelFilter: "all",
       salesMonthFilter: "",
       salesLoading: false,
+      salesLoadError: null,
+      salesRetryAppend: false,
       salesRequestSeq: 0,
       sellForm: EMPTY_SELL_FORM,
       finishedStockAdjustForm: EMPTY_FINISHED_STOCK_ADJUST_FORM,
@@ -525,39 +711,19 @@ export const App = Html.component({
   },
 
   update: {
-    ChangedRoute: ($, { route }) =>
-      shouldLoadWorkspaceForRoute(route)
-        ? $.evolve({ route, loading: true }).run(
-            LoadWorkspaceCommand.make({}).pipe(Command.map(mapWorkspace))
-          )
-        : $.evolve({ route }),
+    ChangedRoute: ($, { route }) => $.evolve({ route }),
 
     ToggledTheme: ($, { darkMode }) => $.evolve({ darkMode }),
 
     DismissedBanner: ($) => $.evolve({ statusBanner: Option.none() }),
 
     RequestedLoadWorkspace: ($) =>
-      $.evolve({ loading: true }).run(
-        LoadWorkspaceCommand.make({}).pipe(Command.map(mapWorkspace))
-      ),
+      $.run(RefreshWorkspaceCommand.make({}).pipe(Command.asNoop)),
 
-    CompletedLoadWorkspace: ($, { ok, snapshot, error }) => {
-      if (!ok || !snapshot) {
-        return $.evolve({
-          loading: false,
-          statusBanner: Option.match(error, {
-            onNone: () =>
-              failBanner("No pudimos cargar los datos de tu taller."),
-            onSome: failBanner,
-          }),
-        });
-      }
-      const availableMonths = listAvailableSaleMonthsFromRollups(
-        snapshot.salesMonthlyRollups
-      );
+    SyncedWorkspaceQuery: ($, { availableSaleMonths }) => {
       const reconciledMonth =
         $.model.salesMonthFilter &&
-        availableMonths.includes($.model.salesMonthFilter)
+        availableSaleMonths.includes($.model.salesMonthFilter)
           ? $.model.salesMonthFilter
           : "";
       const activeMonth = reconciledMonth || null;
@@ -565,14 +731,24 @@ export const App = Html.component({
         $.model.salesChannelFilter === "all"
           ? null
           : $.model.salesChannelFilter;
-      const nextSeq = $.model.salesRequestSeq + 1;
+      const hasOptimistic =
+        $.model.optimisticSuppliers !== null ||
+        $.model.optimisticDesignTypes !== null ||
+        $.model.optimisticDesign !== null;
+
       if (activeMonth !== null || activeChannel !== null) {
+        const nextSeq = $.model.salesRequestSeq + 1;
         return $.evolve({
-          loading: false,
           salesMonthFilter: reconciledMonth,
+          salesPageOverride: null,
           salesLoading: true,
+          salesLoadError: null,
+          statusBanner: clearSalesErrorBanner($.model),
+          salesRetryAppend: false,
           salesRequestSeq: nextSeq,
-          workspace: snapshot,
+          optimisticSuppliers: null,
+          optimisticDesignTypes: null,
+          optimisticDesign: null,
         }).run(
           LoadSalesCommand.make({
             requestSeq: nextSeq,
@@ -585,14 +761,43 @@ export const App = Html.component({
           }).pipe(Command.map(mapSalesPage))
         );
       }
-      return $.evolve({
-        loading: false,
-        salesMonthFilter: reconciledMonth,
-        salesLoading: false,
-        salesRequestSeq: nextSeq,
-        workspace: snapshot,
-      });
+
+      if (
+        $.model.salesMonthFilter !== "" ||
+        $.model.salesPageOverride !== null ||
+        $.model.salesLoading ||
+        $.model.salesLoadError !== null ||
+        $.model.salesRetryAppend ||
+        hasOptimistic
+      ) {
+        return $.evolve({
+          salesMonthFilter: "",
+          salesPageOverride: null,
+          salesLoading: false,
+          salesLoadError: null,
+          statusBanner: clearSalesErrorBanner($.model),
+          salesRetryAppend: false,
+          salesRequestSeq: $.model.salesRequestSeq + 1,
+          optimisticSuppliers: null,
+          optimisticDesignTypes: null,
+          optimisticDesign: null,
+        });
+      }
+
+      return $.model;
     },
+
+    FailedWorkspaceRefresh: ($) =>
+      $.evolve({
+        statusBanner: $.model.statusBanner.pipe(
+          Option.filter((banner) => banner.tone === "error")
+        ),
+        salesLoading: false,
+        salesLoadError: $.model.salesLoading
+          ? "No se pudieron cargar las ventas filtradas. Reintentá luego de actualizar."
+          : $.model.salesLoadError,
+        salesRequestSeq: $.model.salesRequestSeq + 1,
+      }),
 
     UpdatedBuildQty: ($, { designId, value }) =>
       $.evolve({
@@ -600,9 +805,10 @@ export const App = Html.component({
       }),
 
     SteppedBuildQty: ($, { designId, delta }) => {
-      const forecast = $.model.workspace.forecasts.find(
-        (f) => f.designId === designId
-      );
+      const forecast = currentWorkspace(
+        $.queries.workspace,
+        $.model
+      ).forecasts.find((f) => f.designId === designId);
       const maxAllowed = forecast ? Math.max(1, forecast.canBuild) : 999;
       const currentRaw = Number($.model.buildQuantities[designId] ?? "1");
       const current =
@@ -762,9 +968,10 @@ export const App = Html.component({
       ) {
         return $.evolve({ materialForm: EMPTY_MATERIAL_FORM });
       }
-      const found = $.model.workspace.materials.find(
-        (m) => m.id === materialId
-      );
+      const found = currentWorkspace(
+        $.queries.workspace,
+        $.model
+      ).materials.find((m) => m.id === materialId);
       if (!found) return $.model;
       return $.evolve({
         expandedMaterialActionsId: Option.some(found.id),
@@ -779,7 +986,7 @@ export const App = Html.component({
           category: found.category,
           supplierName: matchCanonicalSupplier(
             found.supplierName,
-            $.model.workspace.suppliers
+            currentWorkspace($.queries.workspace, $.model).suppliers
           ),
           customSupplierName: "",
           savingCustomSupplier: false,
@@ -930,10 +1137,7 @@ export const App = Html.component({
         });
       }
       return $.evolve({
-        workspace: {
-          ...$.model.workspace,
-          suppliers: [...suppliers],
-        },
+        optimisticSuppliers: [...suppliers],
         materialForm: {
           ...$.model.materialForm,
           supplierName: name,
@@ -1035,9 +1239,10 @@ export const App = Html.component({
     },
 
     OpenedMaterialEditor: ($, { materialId }) => {
-      const found = $.model.workspace.materials.find(
-        (m) => m.id === materialId
-      );
+      const found = currentWorkspace(
+        $.queries.workspace,
+        $.model
+      ).materials.find((m) => m.id === materialId);
       if (!found) return $.model;
       return $.evolve({
         expandedMaterialActionsId: Option.some(found.id),
@@ -1054,7 +1259,7 @@ export const App = Html.component({
           category: found.category,
           supplierName: matchCanonicalSupplier(
             found.supplierName,
-            $.model.workspace.suppliers
+            currentWorkspace($.queries.workspace, $.model).suppliers
           ),
           customSupplierName: "",
           supplierCode: found.supplierCode,
@@ -1451,7 +1656,7 @@ export const App = Html.component({
       ) {
         return $.evolve({ designForm: EMPTY_DESIGN_FORM });
       }
-      const found = $.model.workspace.designs.find(
+      const found = currentWorkspace($.queries.workspace, $.model).designs.find(
         (d) => d.design.id === designId
       );
       if (!found) return $.model;
@@ -1530,7 +1735,7 @@ export const App = Html.component({
         prev.addMaterialId,
         query,
         clearSelection,
-        $.model.workspace.materials
+        currentWorkspace($.queries.workspace, $.model).materials
       );
       return $.evolve({
         designForm: {
@@ -1619,10 +1824,7 @@ export const App = Html.component({
         });
       }
       return $.evolve({
-        workspace: {
-          ...$.model.workspace,
-          customDesignTypes: [...customDesignTypes],
-        },
+        optimisticDesignTypes: [...customDesignTypes],
         designForm: {
           ...$.model.designForm,
           category: name,
@@ -1700,9 +1902,10 @@ export const App = Html.component({
       }),
 
     PickedExistingDesignPhotos: ($, { designId, files }) => {
-      const target = $.model.workspace.designs.find(
-        (d) => d.design.id === designId
-      );
+      const target = currentWorkspace(
+        $.queries.workspace,
+        $.model
+      ).designs.find((d) => d.design.id === designId);
       const existingCount = target ? target.photos.length : 0;
       const remaining = MAX_DESIGN_PHOTOS - existingCount;
       if (remaining <= 0) {
@@ -1851,15 +2054,9 @@ export const App = Html.component({
           Detail: ({ returnToCategory: existing }) => existing,
         }
       );
-      const otherDesigns = $.model.workspace.designs.filter(
-        (entry) => entry.design.id !== design.design.id
-      );
       return $.evolve({
         busy: false,
-        workspace: {
-          ...$.model.workspace,
-          designs: [design, ...otherDesigns],
-        },
+        optimisticDesign: design,
         designBrowseState: DesignBrowseState.Detail({
           designId: design.design.id,
           returnToCategory,
@@ -1874,11 +2071,11 @@ export const App = Html.component({
               }
             : EMPTY_RECIPE_EDITOR,
         statusBanner: okBanner(message),
-      }).run(LoadWorkspaceCommand.make({}).pipe(Command.map(mapWorkspace)));
+      });
     },
 
     OpenedDesignEditor: ($, { designId }) => {
-      const found = $.model.workspace.designs.find(
+      const found = currentWorkspace($.queries.workspace, $.model).designs.find(
         (d) => d.design.id === designId
       );
       if (!found) return $.model;
@@ -1989,7 +2186,7 @@ export const App = Html.component({
     },
 
     OpenedRecipeEditor: ($, { designId }) => {
-      const found = $.model.workspace.designs.find(
+      const found = currentWorkspace($.queries.workspace, $.model).designs.find(
         (d) => d.design.id === designId
       );
       return $.evolve({
@@ -2025,9 +2222,10 @@ export const App = Html.component({
       const prev = $.model.recipeEditor;
       let next = prev;
       if (field === "addMaterialId") {
-        const selected = $.model.workspace.materials.find(
-          (m) => m.id === value
-        );
+        const selected = currentWorkspace(
+          $.queries.workspace,
+          $.model
+        ).materials.find((m) => m.id === value);
         next = {
           ...prev,
           addMaterialId: value,
@@ -2067,7 +2265,7 @@ export const App = Html.component({
         prev.addMaterialId,
         query,
         clearSelection,
-        $.model.workspace.materials
+        currentWorkspace($.queries.workspace, $.model).materials
       );
       return $.evolve({
         recipeEditor: {
@@ -2149,15 +2347,32 @@ export const App = Html.component({
 
     SelectedSalesChannelFilter: ($, { channel }) => {
       const nextSeq = $.model.salesRequestSeq + 1;
+      const activeMonth = $.model.salesMonthFilter || null;
+      const activeChannel = channel === "all" ? null : channel;
+      if (activeMonth === null && activeChannel === null) {
+        return $.evolve({
+          salesChannelFilter: channel,
+          salesPageOverride: null,
+          salesLoading: false,
+          salesLoadError: null,
+          statusBanner: clearSalesErrorBanner($.model),
+          salesRetryAppend: false,
+          salesRequestSeq: nextSeq,
+        });
+      }
       return $.evolve({
         salesChannelFilter: channel,
+        salesPageOverride: null,
         salesLoading: true,
+        salesLoadError: null,
+        statusBanner: clearSalesErrorBanner($.model),
+        salesRetryAppend: false,
         salesRequestSeq: nextSeq,
       }).run(
         LoadSalesCommand.make({
           requestSeq: nextSeq,
-          monthKey: $.model.salesMonthFilter || null,
-          channel: channel === "all" ? null : channel,
+          monthKey: activeMonth,
+          channel: activeChannel,
           limit: 50,
           cursorSoldAt: null,
           cursorId: null,
@@ -2168,18 +2383,35 @@ export const App = Html.component({
 
     SelectedSalesMonthFilter: ($, { monthKey }) => {
       const nextSeq = $.model.salesRequestSeq + 1;
+      const activeMonth = monthKey || null;
+      const activeChannel =
+        $.model.salesChannelFilter === "all"
+          ? null
+          : $.model.salesChannelFilter;
+      if (activeMonth === null && activeChannel === null) {
+        return $.evolve({
+          salesMonthFilter: monthKey,
+          salesPageOverride: null,
+          salesLoading: false,
+          salesLoadError: null,
+          statusBanner: clearSalesErrorBanner($.model),
+          salesRetryAppend: false,
+          salesRequestSeq: nextSeq,
+        });
+      }
       return $.evolve({
         salesMonthFilter: monthKey,
+        salesPageOverride: null,
         salesLoading: true,
+        salesLoadError: null,
+        statusBanner: clearSalesErrorBanner($.model),
+        salesRetryAppend: false,
         salesRequestSeq: nextSeq,
       }).run(
         LoadSalesCommand.make({
           requestSeq: nextSeq,
-          monthKey: monthKey || null,
-          channel:
-            $.model.salesChannelFilter === "all"
-              ? null
-              : $.model.salesChannelFilter,
+          monthKey: activeMonth,
+          channel: activeChannel,
           limit: 50,
           cursorSoldAt: null,
           cursorId: null,
@@ -2189,14 +2421,18 @@ export const App = Html.component({
     },
 
     RequestedLoadMoreSales: ($) => {
-      if ($.model.salesLoading || !$.model.workspace.salesHasMore) {
+      const ws = currentWorkspace($.queries.workspace, $.model);
+      if ($.model.salesLoading || !ws.salesHasMore) {
         return $.model;
       }
-      const last = $.model.workspace.sales.at(-1);
+      const last = ws.sales.at(-1);
       if (!last) return $.model;
       const nextSeq = $.model.salesRequestSeq + 1;
       return $.evolve({
         salesLoading: true,
+        salesLoadError: null,
+        salesRetryAppend: true,
+        statusBanner: clearSalesErrorBanner($.model),
         salesRequestSeq: nextSeq,
       }).run(
         LoadSalesCommand.make({
@@ -2214,6 +2450,36 @@ export const App = Html.component({
       );
     },
 
+    RequestedRetrySales: ($) => {
+      if ($.model.salesLoading) return $.model;
+      const nextSeq = $.model.salesRequestSeq + 1;
+      const activeMonth = $.model.salesMonthFilter || null;
+      const activeChannel =
+        $.model.salesChannelFilter === "all"
+          ? null
+          : $.model.salesChannelFilter;
+      const last = $.model.salesRetryAppend
+        ? currentWorkspace($.queries.workspace, $.model).sales.at(-1)
+        : undefined;
+      const append = last !== undefined;
+      return $.evolve({
+        salesLoading: true,
+        salesLoadError: null,
+        salesRequestSeq: nextSeq,
+        statusBanner: clearSalesErrorBanner($.model),
+      }).run(
+        LoadSalesCommand.make({
+          requestSeq: nextSeq,
+          monthKey: activeMonth,
+          channel: activeChannel,
+          limit: 50,
+          cursorSoldAt: last ? last.soldAt : null,
+          cursorId: last ? last.id : null,
+          append,
+        }).pipe(Command.map(mapSalesPage))
+      );
+    },
+
     CompletedLoadSales: (
       $,
       { ok, requestSeq, sales, hasMore, append, error }
@@ -2222,37 +2488,47 @@ export const App = Html.component({
         return $.model;
       }
       if (!ok) {
+        const message = Option.getOrElse(
+          error,
+          () => "No se pudieron cargar las ventas filtradas."
+        );
+        const isDialogOpen =
+          $.model.sellForm.open || $.model.finishedStockAdjustForm.open;
         return $.evolve({
           salesLoading: false,
-          statusBanner: failBanner(
-            Option.getOrElse(
-              error,
-              () => "No se pudieron cargar las ventas filtradas."
-            )
-          ),
+          salesLoadError: message,
+          statusBanner: isDialogOpen
+            ? $.model.statusBanner
+            : failBanner(message),
         });
       }
+      const existingSales = currentWorkspace(
+        $.queries.workspace,
+        $.model
+      ).sales;
       const nextSales = append
         ? [
-            ...$.model.workspace.sales,
+            ...existingSales,
             ...sales.filter(
-              (item) =>
-                !$.model.workspace.sales.some((prev) => prev.id === item.id)
+              (item) => !existingSales.some((prev) => prev.id === item.id)
             ),
           ]
         : [...sales];
+      const nextBanner = clearSalesErrorBanner($.model);
       return $.evolve({
         salesLoading: false,
-        workspace: {
-          ...$.model.workspace,
+        salesLoadError: null,
+        salesRetryAppend: false,
+        statusBanner: nextBanner,
+        salesPageOverride: {
           sales: nextSales,
-          salesHasMore: hasMore,
+          hasMore,
         },
       });
     },
 
     OpenedSellModal: ($, { designId }) => {
-      const entry = $.model.workspace.designs.find(
+      const entry = currentWorkspace($.queries.workspace, $.model).designs.find(
         (d) => d.design.id === designId
       );
       if (!entry) return $.model;
@@ -2283,7 +2559,7 @@ export const App = Html.component({
 
     SteppedSellQty: ($, { delta }) => {
       const form = $.model.sellForm;
-      const entry = $.model.workspace.designs.find(
+      const entry = currentWorkspace($.queries.workspace, $.model).designs.find(
         (d) => d.design.id === form.designId
       );
       const maxQty = Math.max(1, entry?.design.finishedStockQty ?? 1);
@@ -2297,7 +2573,7 @@ export const App = Html.component({
 
     SelectedSellChannel: ($, { channel }) => {
       const form = $.model.sellForm;
-      const entry = $.model.workspace.designs.find(
+      const entry = currentWorkspace($.queries.workspace, $.model).designs.find(
         (d) => d.design.id === form.designId
       );
       let suggestedMicros: number | null = null;
@@ -2333,7 +2609,7 @@ export const App = Html.component({
           ),
         });
       }
-      const entry = $.model.workspace.designs.find(
+      const entry = currentWorkspace($.queries.workspace, $.model).designs.find(
         (d) => d.design.id === form.designId
       );
       if (entry && qtyOpt.value > entry.design.finishedStockQty) {
@@ -2356,7 +2632,7 @@ export const App = Html.component({
           channel: form.channel,
           unitPriceMicros: priceOpt.value,
           notes: form.notes.trim(),
-        }).pipe(Command.map((res) => mapMutation(res, true, "sell")))
+        }).pipe(Command.map((res) => mapMutation(res, "sell")))
       );
     },
 
@@ -2365,12 +2641,14 @@ export const App = Html.component({
         ? $.model
         : $.evolve({ busy: true, statusBanner: Option.none() }).run(
             VoidSaleCommand.make({ saleId }).pipe(
-              Command.map((res) => mapMutation(res, true, "sell"))
+              Command.map((res) => mapMutation(res, "sell"))
             )
           ),
 
     OpenedFinishedStockAdjustModal: ($, { designId }) => {
-      const fallbackId = $.model.workspace.designs[0]?.design.id ?? "";
+      const fallbackId =
+        currentWorkspace($.queries.workspace, $.model).designs[0]?.design.id ??
+        "";
       return $.evolve({
         statusBanner: Option.none(),
         finishedStockAdjustForm: {
@@ -2416,7 +2694,9 @@ export const App = Html.component({
       if ($.model.busy) return $.model;
       const form = $.model.finishedStockAdjustForm;
       const designId =
-        form.designId || $.model.workspace.designs[0]?.design.id || "";
+        form.designId ||
+        currentWorkspace($.queries.workspace, $.model).designs[0]?.design.id ||
+        "";
       if (!designId) {
         return $.evolve({
           statusBanner: failBanner("Elegí un modelo para ajustar su stock."),
@@ -2437,16 +2717,14 @@ export const App = Html.component({
           designId,
           deltaQty,
           notes: form.notes.trim(),
-        }).pipe(
-          Command.map((res) => mapMutation(res, true, "finishedStockAdjust"))
-        )
+        }).pipe(Command.map((res) => mapMutation(res, "finishedStockAdjust")))
       );
     },
 
-    CompletedMutation: ($, { ok, message, reload, resetScope }) => {
+    CompletedMutation: ($, { ok, message, resetScope }) => {
       const scope = resetScope ?? "all";
       const resetAll = ok && scope === "all";
-      const baseNext = $.evolve({
+      return $.evolve({
         busy: false,
         materialForm: resetAll ? EMPTY_MATERIAL_FORM : $.model.materialForm,
         materialEditForm: resetAll
@@ -2473,12 +2751,6 @@ export const App = Html.component({
             : $.model.finishedStockAdjustForm,
         statusBanner: ok ? okBanner(message) : failBanner(message),
       });
-
-      return reload
-        ? baseNext.run(
-            LoadWorkspaceCommand.make({}).pipe(Command.map(mapWorkspace))
-          )
-        : baseNext;
     },
   },
 
@@ -2486,12 +2758,6 @@ export const App = Html.component({
     Router.subscription(AppRoute, model.route, (route) =>
       AppMessage.ChangedRoute({ route })
     ),
-    shouldLoadWorkspaceForRoute(model.route)
-      ? Subscription.make(
-          "initial-workspace-load",
-          Stream.succeed(AppMessage.RequestedLoadWorkspace())
-        )
-      : false,
   ],
 
   head: ({ model }) => [
@@ -2510,6 +2776,38 @@ export const App = Html.component({
       Login: () => true,
       NotFound: () => false,
     });
+    const workspace = resolveWorkspace(h.queries.workspace, model);
+    const workspaceWaiting = AsyncResult.isWaiting(h.queries.workspace);
+    const workspaceFailure = AsyncResult.isFailure(h.queries.workspace);
+    const workspaceErrorMessage = Option.getOrElse(
+      AsyncResult.error(h.queries.workspace),
+      () => "Revisá tu conexión e intentá nuevamente."
+    );
+    const isStaleRefreshFailure =
+      !isLogin && workspace !== null && workspaceFailure;
+    const loadedViewModel: ViewModel | null =
+      workspace === null
+        ? null
+        : {
+            ...model,
+            busy: model.busy || isStaleRefreshFailure,
+            workspace,
+            staleRefreshError: isStaleRefreshFailure
+              ? workspaceErrorMessage
+              : null,
+            staleRefreshWaiting: workspaceWaiting,
+          };
+    const modalViewModel: ViewModel | null =
+      workspace === null
+        ? null
+        : {
+            ...model,
+            workspace,
+            staleRefreshError: isStaleRefreshFailure
+              ? workspaceErrorMessage
+              : null,
+            staleRefreshWaiting: workspaceWaiting,
+          };
 
     return h.div
       .class("min-h-screen bg-background pb-28 text-foreground sm:pb-12")
@@ -2624,61 +2922,97 @@ export const App = Html.component({
             "mx-auto max-w-4xl space-y-6 px-4 pt-[calc(1.25rem+env(safe-area-inset-top))] pb-5 sm:px-6 sm:py-7"
           )
           .children(
+            isStaleRefreshFailure
+              ? renderStaleRefreshBanner(
+                  h,
+                  workspaceErrorMessage,
+                  workspaceWaiting
+                )
+              : null,
+
             Option.match(model.statusBanner, {
               onNone: () => null,
               onSome: (banner) =>
-                h.div
-                  .class(
-                    `flex items-center justify-between gap-3 rounded-2xl border px-4 py-3.5 text-sm font-medium ${
-                      banner.tone === "error"
-                        ? "border-danger/40 bg-danger/10 text-danger"
-                        : "border-success/40 bg-success/10 text-success"
-                    }`
-                  )
-                  .children(
-                    h.span.children(banner.message),
-                    Button(h, {
-                      props: {},
-                      onPress: AppMessage.DismissedBanner(),
-                    })
+                isStaleRefreshFailure && banner.tone !== "error"
+                  ? null
+                  : h.div
                       .class(
-                        "min-h-8 shrink-0 rounded-lg px-2.5 py-1 text-xs font-semibold hover:bg-black/5"
+                        `flex items-center justify-between gap-3 rounded-2xl border px-4 py-3.5 text-sm font-medium ${
+                          banner.tone === "error"
+                            ? "border-danger/40 bg-danger/10 text-danger"
+                            : "border-success/40 bg-success/10 text-success"
+                        }`
                       )
-                      .children("Cerrar")
-                  ),
+                      .children(
+                        h.span.children(banner.message),
+                        Button(h, {
+                          props: {},
+                          onPress: AppMessage.DismissedBanner(),
+                        })
+                          .class(
+                            "min-h-8 shrink-0 rounded-lg px-2.5 py-1 text-xs font-semibold hover:bg-black/5"
+                          )
+                          .children("Cerrar")
+                      ),
             }),
 
             Separator(h, { props: { orientation: "horizontal" } }).class(
               "sr-only"
             ),
 
-            AppRoute.match(model.route, {
-              Home: () => renderDashboardView(h, model),
-              Materials: () => renderMaterialsView(h, model),
-              Designs: () => renderDesignsView(h, model),
-              Stock: () => renderStockView(h, model),
-              Login: () => renderLoginView(h, model),
-              NotFound: () =>
-                h.section
-                  .class("space-y-3 py-10 text-center")
-                  .children(
-                    h.h1
-                      .class("text-2xl font-semibold")
-                      .children("Página no encontrada"),
-                    h.p
-                      .class("text-sm text-muted-foreground")
-                      .children("Esa pantalla no existe."),
-                    h.a
-                      .attr("href", AppRoute.Home.href())
-                      .class(
-                        "inline-flex min-h-11 items-center rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground"
-                      )
-                      .children("Volver a Hacer")
-                  ),
-            }),
+            (() => {
+              const renderUnloaded = () =>
+                workspaceFailure
+                  ? renderWorkspaceErrorView(
+                      h,
+                      workspaceErrorMessage,
+                      workspaceWaiting
+                    )
+                  : renderWorkspaceLoadingSkeleton(h, model.route);
 
-            renderSellModal(h, model),
-            renderFinishedStockAdjustModal(h, model)
+              return AppRoute.match(model.route, {
+                Home: () =>
+                  loadedViewModel === null
+                    ? renderUnloaded()
+                    : renderDashboardView(h, loadedViewModel),
+                Materials: () =>
+                  loadedViewModel === null
+                    ? renderUnloaded()
+                    : renderMaterialsView(h, loadedViewModel),
+                Designs: () =>
+                  loadedViewModel === null
+                    ? renderUnloaded()
+                    : renderDesignsView(h, loadedViewModel),
+                Stock: () =>
+                  loadedViewModel === null
+                    ? renderUnloaded()
+                    : renderStockView(h, loadedViewModel),
+                Login: () =>
+                  renderLoginView(h, { ...model, workspace: EMPTY_WORKSPACE }),
+                NotFound: () =>
+                  h.section
+                    .class("space-y-3 py-10 text-center")
+                    .children(
+                      h.h1
+                        .class("text-2xl font-semibold")
+                        .children("Página no encontrada"),
+                      h.p
+                        .class("text-sm text-muted-foreground")
+                        .children("Esa pantalla no existe."),
+                      h.a
+                        .attr("href", AppRoute.Home.href())
+                        .class(
+                          "inline-flex min-h-11 items-center rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground"
+                        )
+                        .children("Volver a Hacer")
+                    ),
+              });
+            })(),
+
+            modalViewModel === null ? null : renderSellModal(h, modalViewModel),
+            modalViewModel === null
+              ? null
+              : renderFinishedStockAdjustModal(h, modalViewModel)
           ),
 
         isLogin

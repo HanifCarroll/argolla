@@ -39,7 +39,7 @@ import {
   effectiveDraftRecipeLines,
   filterRecipeMaterials,
   formatMaterialOptionLabel,
-  type AppModel,
+  type ViewModel,
   type RecipeDraftLine,
 } from "./model.ts";
 import { renderSelectOptions } from "./shared.ts";
@@ -64,7 +64,7 @@ const buildTypeOptions = (customDesignTypes: ReadonlyArray<string>) => [
 
 const renderDesignFormPhotosSection = (
   h: Html.H<AppMessage>,
-  model: AppModel,
+  model: ViewModel,
   isInlineDuplicate: boolean
 ) => {
   const f = model.designForm;
@@ -513,7 +513,7 @@ const renderRecipeLinesEditor = (
 
 const renderDesignFormPricesSection = (
   h: Html.H<AppMessage>,
-  model: AppModel,
+  model: ViewModel,
   fieldBg: string,
   draftRecipeCostMicros: number,
   hasEffectiveRecipeLines: boolean
@@ -583,7 +583,7 @@ const renderDesignFormPricesSection = (
 
 const renderNewDesignForm = (
   h: Html.H<AppMessage>,
-  model: AppModel,
+  model: ViewModel,
   isInlineDuplicate: boolean,
   materialsById: ReadonlyMap<string, Material>,
   allMaterials: ReadonlyArray<Material>
@@ -798,7 +798,7 @@ const renderDesignCard = (
   entry: DesignWithRecipe,
   materialsById: ReadonlyMap<string, Material>,
   allMaterials: ReadonlyArray<Material>,
-  model: AppModel
+  model: ViewModel
 ) => {
   const isEditingRecipe = model.recipeEditor.designId === entry.design.id;
   const isEditingDetails = model.designEditForm.designId === entry.design.id;
@@ -1410,7 +1410,7 @@ const renderDesignShelf = (h: Html.H<AppMessage>, shelf: DesignShelf) =>
 
 const renderShelvesBody = (
   h: Html.H<AppMessage>,
-  model: AppModel,
+  model: ViewModel,
   shelves: ReadonlyArray<DesignShelf>,
   isTopNewFormOpen: boolean
 ) => {
@@ -1445,7 +1445,7 @@ const renderShelvesBody = (
     .children(...shelves.map((shelf) => renderDesignShelf(h, shelf)));
 };
 
-export function renderDesignsView(h: Html.H<AppMessage>, model: AppModel) {
+export function renderDesignsView(h: Html.H<AppMessage>, model: ViewModel) {
   const materialsById = new Map(
     model.workspace.materials.map((m) => [m.id, m])
   );

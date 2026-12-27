@@ -19,7 +19,7 @@ import {
 import { AppRoute } from "../routes.ts";
 import {
   DraftDesignPhotoSchema,
-  WorkspaceSnapshotSchema,
+  type WorkspaceSnapshot,
 } from "../services/ClaspClient.ts";
 
 export const MaterialGroupModeSchema = Schema.Literals([
@@ -177,12 +177,20 @@ export const FinishedStockAdjustFormStateSchema = Schema.Struct({
 export type FinishedStockAdjustFormState =
   typeof FinishedStockAdjustFormStateSchema.Type;
 
+export const SalesPageOverrideSchema = Schema.Struct({
+  sales: Schema.Array(SaleRecordSchema),
+  hasMore: Schema.Boolean,
+});
+export type SalesPageOverride = typeof SalesPageOverrideSchema.Type;
+
 export const AppModel = Schema.Struct({
   route: AppRoute,
   darkMode: Schema.Boolean,
-  loading: Schema.Boolean,
   busy: Schema.Boolean,
-  workspace: WorkspaceSnapshotSchema,
+  salesPageOverride: Schema.NullOr(SalesPageOverrideSchema),
+  optimisticSuppliers: Schema.NullOr(Schema.Array(Schema.String)),
+  optimisticDesignTypes: Schema.NullOr(Schema.Array(Schema.String)),
+  optimisticDesign: Schema.NullOr(DesignWithRecipeSchema),
   statusBanner: Schema.Option(
     Schema.Struct({
       tone: Schema.Literals(["success", "error"]),
@@ -220,11 +228,18 @@ export const AppModel = Schema.Struct({
   salesChannelFilter: SalesChannelFilterSchema,
   salesMonthFilter: Schema.String,
   salesLoading: Schema.Boolean,
+  salesLoadError: Schema.NullOr(Schema.String),
+  salesRetryAppend: Schema.Boolean,
   salesRequestSeq: Schema.Finite,
   sellForm: SellFormStateSchema,
   finishedStockAdjustForm: FinishedStockAdjustFormStateSchema,
 });
 export type AppModel = typeof AppModel.Type;
+export type ViewModel = AppModel & {
+  readonly workspace: WorkspaceSnapshot;
+  readonly staleRefreshError?: string | null;
+  readonly staleRefreshWaiting?: boolean;
+};
 
 export const AppMessage = UiSchema.TaggedEnum({
   ChangedRoute: { route: AppRoute },
@@ -232,11 +247,10 @@ export const AppMessage = UiSchema.TaggedEnum({
   DismissedBanner: {},
 
   RequestedLoadWorkspace: {},
-  CompletedLoadWorkspace: {
-    ok: Schema.Boolean,
-    snapshot: Schema.NullOr(WorkspaceSnapshotSchema),
-    error: Schema.Option(Schema.String),
+  SyncedWorkspaceQuery: {
+    availableSaleMonths: Schema.Array(Schema.String),
   },
+  FailedWorkspaceRefresh: {},
 
   UpdatedBuildQty: { designId: Schema.String, value: Schema.String },
   SteppedBuildQty: { designId: Schema.String, delta: Schema.Finite },
@@ -408,6 +422,7 @@ export const AppMessage = UiSchema.TaggedEnum({
   SelectedSalesChannelFilter: { channel: SalesChannelFilterSchema },
   SelectedSalesMonthFilter: { monthKey: Schema.String },
   RequestedLoadMoreSales: {},
+  RequestedRetrySales: {},
   CompletedLoadSales: {
     ok: Schema.Boolean,
     requestSeq: Schema.Finite,
@@ -442,7 +457,6 @@ export const AppMessage = UiSchema.TaggedEnum({
   CompletedMutation: {
     ok: Schema.Boolean,
     message: Schema.String,
-    reload: Schema.Boolean,
     resetScope: Schema.optional(
       Schema.Literals(["all", "sell", "finishedStockAdjust"])
     ),

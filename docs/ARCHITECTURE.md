@@ -9,7 +9,7 @@ Every I/O boundary is modeled as an Effect `Context.Service` with explicit `.clo
 - `AppConfig`: Environment & secret configuration (`SITE_ORIGIN`, Google OAuth credentials, `SESSION_SECRET`, `ALLOWED_EMAILS`, `DEV_ALLOW_INSECURE`).
 - `Db`: `@effect/sql-d1` (`D1Client.make({ db })` scoped per operation with `Reactivity.layer`), atomic `sql.batch` writes, parameterized queries, and tagged errors (`DbUnavailableError`, `DbQueryError`, `ValidationError`, `NotFoundError`, `InsufficientStockError`, `InsufficientFinishedStockError`, `BuildAlreadyVoidedError`, `SaleAlreadyVoidedError`).
 - `Auth`: Google OAuth 2.0 Authorization Code + PKCE (`S256`) flow, email allowlist check, CSPRNG session issuance, SHA-256 token hashing in D1 `sessions`, 1-year `HttpOnly` cookie, and 24-hour rolling renewal. Fails closed (`403`) whenever auth secrets are missing outside explicit localhost dev mode.
-- `ClaspClient` / `ClaspClientServerLayer`: `@effect/ui` `Command.Service` boundary decoupling UI actions from HTTP vs. direct server rendering.
+- `ClaspClient` / `ClaspClientServerLayer`: `@effect/ui` `Query.Service` (`WorkspaceQuery`, fetched directly from D1 during SSR within the `1 second` server budget and invalidated automatically by mutating commands) and `Command.Service` boundary decoupling UI data loading and actions from HTTP vs. direct server rendering.
 
 ## 2. Transactional & Data Invariants
 
