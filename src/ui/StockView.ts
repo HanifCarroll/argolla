@@ -1093,6 +1093,9 @@ const renderExpensesListContent = (
       .children("Cargando gastos...");
   }
   if (visible.length === 0) {
+    if (model.expensesLoadError !== null) {
+      return null;
+    }
     return h.p
       .class("text-xs text-muted-foreground")
       .children("Sin gastos extras registrados en este período.");
@@ -1169,7 +1172,11 @@ const renderExpensesCard = (
       h.div.children(
         h.h3
           .class("text-sm font-semibold text-foreground")
-          .children(`Gastos extras (${visible.length}${countSuffix})`),
+          .children(
+            model.expensesLoadError !== null && visible.length === 0
+              ? "Gastos extras"
+              : `Gastos extras (${visible.length}${countSuffix})`
+          ),
         h.p
           .class("text-xs text-muted-foreground")
           .children("Bolsas, tarjetas, envíos o comisiones del período.")

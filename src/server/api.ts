@@ -620,6 +620,7 @@ export class AppApi extends HttpApi.make("clasp")
           params: { id: Schema.String },
           success: CommissionRecordSchema,
           error: [
+            ValidationError.pipe(HttpApiSchema.status(400)),
             NotFoundError.pipe(HttpApiSchema.status(404)),
             CommissionStateError.pipe(HttpApiSchema.status(409)),
             InsufficientStockError.pipe(HttpApiSchema.status(409)),

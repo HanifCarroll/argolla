@@ -1915,6 +1915,135 @@ describe("Clasp D1 persistence and end-to-end HTTP workflows via Miniflare", () 
       };
       expect(expPage2.expenses.map((e) => e.id)).toEqual(["exp-old-1"]);
       expect(expPage2.hasMore).toBeFalsy();
+
+      // 9. Deliver -> delete material -> void sale -> cancel restores material visibly in workspace
+      const matTempRes = await handler.handler(
+        new Request(`${ORIGIN}/api/materials`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            name: "Broche Reapertura",
+            category: "clasp",
+            supplierName: "Proveedor",
+            unit: "pcs",
+            stockQtyMillis: toQtyMillis(20),
+            lowStockThresholdMillis: 0,
+            currentUnitCostMicros: toCostMicros(500),
+          }),
+        })
+      );
+      expect(matTempRes.status).toBe(201);
+      const matTemp = (await matTempRes.json()) as { readonly id: string };
+
+      const cReopenRes = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            clientName: "Reapertura",
+            kind: "custom",
+            title: "Collar Reapertura",
+            quantity: 1,
+            unitPriceMicros: toCostMicros(15_000),
+            materials: [{ materialId: matTemp.id, qtyMillis: toQtyMillis(4) }],
+          }),
+        })
+      );
+      expect(cReopenRes.status).toBe(201);
+      const cReopen = (await cReopenRes.json()) as { readonly id: string };
+
+      const buildReopenRes = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions/${cReopen.id}/build`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(buildReopenRes.status).toBe(200);
+      const delivReopenRes = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions/${cReopen.id}/deliver`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({}),
+        })
+      );
+      expect(delivReopenRes.status).toBe(200);
+      const delivReopen = (await delivReopenRes.json()) as {
+        readonly sale: { readonly id: string };
+      };
+
+      const delTempMatRes = await handler.handler(
+        new Request(`${ORIGIN}/api/materials/${matTemp.id}`, {
+          method: "DELETE",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(delTempMatRes.status).toBe(200);
+
+      const voidReopenRes = await handler.handler(
+        new Request(`${ORIGIN}/api/sales/${delivReopen.sale.id}/void`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(voidReopenRes.status).toBe(200);
+
+      const cancelReopenRes = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions/${cReopen.id}/cancel`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(cancelReopenRes.status).toBe(200);
+
+      const matRestored = await d1
+        .prepare(
+          "SELECT stock_qty_millis, archived_at FROM materials WHERE id = ?"
+        )
+        .bind(matTemp.id)
+        .first<{
+          readonly stock_qty_millis: number;
+          readonly archived_at: string | null;
+        }>();
+      expect(matRestored?.archived_at).toBeNull();
+      expect(matRestored?.stock_qty_millis).toBe(toQtyMillis(20));
+
+      // 10. buildCommission rejects recalculated cost exceeding MAX_MONEY_MICROS before deducting stock
+      const cCostRes = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            clientName: "Costo Alto",
+            kind: "custom",
+            title: "Collar Costo Alto",
+            quantity: 1,
+            unitPriceMicros: toCostMicros(10_000),
+            materials: [{ materialId: matTemp.id, qtyMillis: toQtyMillis(2) }],
+          }),
+        })
+      );
+      expect(cCostRes.status).toBe(201);
+      const cCost = (await cCostRes.json()) as { readonly id: string };
+
+      await d1
+        .prepare(
+          "UPDATE materials SET current_unit_cost_micros = ? WHERE id = ?"
+        )
+        .bind(6_000_000_000_000, matTemp.id)
+        .run();
+
+      const buildTooExpensive = await handler.handler(
+        new Request(`${ORIGIN}/api/commissions/${cCost.id}/build`, {
+          method: "POST",
+          headers: { origin: ORIGIN },
+        })
+      );
+      expect(buildTooExpensive.status).toBe(400);
+      const matUnchanged = await d1
+        .prepare("SELECT stock_qty_millis FROM materials WHERE id = ?")
+        .bind(matTemp.id)
+        .first<{ readonly stock_qty_millis: number }>();
+      expect(matUnchanged?.stock_qty_millis).toBe(toQtyMillis(20));
     } finally {
       await handler.dispose();
     }

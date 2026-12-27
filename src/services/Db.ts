@@ -553,7 +553,11 @@ export interface DbService {
     commissionId: string
   ) => Effect.Effect<
     CommissionRecord,
-    DbError | NotFoundError | CommissionStateError | InsufficientStockError
+    | DbError
+    | ValidationError
+    | NotFoundError
+    | CommissionStateError
+    | InsufficientStockError
   >;
   readonly deliverCommission: (
     commissionId: string,
@@ -2146,22 +2150,52 @@ const makeD1Service = (
           archivedAt = null;
         }
 
+        const isArchivingMaterial =
+          archivedAt !== null && existing.archivedAt === null;
         yield* withD1Client(getDb, (sql) => {
           const stmts = [
-            sql`
-              UPDATE materials
-              SET name = ${name},
-                  category = ${category},
-                  supplier_name = ${supplierName},
-                  supplier_code = ${supplierCode},
-                  unit = ${unit},
-                  low_stock_threshold_millis = ${lowStockThresholdMillis},
-                  current_unit_cost_micros = ${currentUnitCostMicros},
-                  notes = ${notes},
-                  updated_at = ${updatedAt},
-                  archived_at = ${archivedAt}
-              WHERE id = ${id}
-            `,
+            isArchivingMaterial
+              ? sql`
+                  UPDATE materials
+                  SET name = CASE
+                        WHEN EXISTS (
+                          SELECT 1
+                          FROM commissions c
+                          LEFT JOIN commission_materials cm ON cm.commission_id = c.id
+                          LEFT JOIN recipe_lines rl ON rl.design_id = c.design_id
+                          WHERE c.status IN (${"pending"}, ${"ready"})
+                            AND (
+                              cm.material_id = materials.id
+                              OR (c.kind = ${"catalog"} AND c.status = ${"pending"} AND rl.material_id = materials.id)
+                            )
+                        ) THEN NULL
+                        ELSE ${name}
+                      END,
+                      category = ${category},
+                      supplier_name = ${supplierName},
+                      supplier_code = ${supplierCode},
+                      unit = ${unit},
+                      low_stock_threshold_millis = ${lowStockThresholdMillis},
+                      current_unit_cost_micros = ${currentUnitCostMicros},
+                      notes = ${notes},
+                      updated_at = ${updatedAt},
+                      archived_at = ${archivedAt}
+                  WHERE id = ${id}
+                `
+              : sql`
+                  UPDATE materials
+                  SET name = ${name},
+                      category = ${category},
+                      supplier_name = ${supplierName},
+                      supplier_code = ${supplierCode},
+                      unit = ${unit},
+                      low_stock_threshold_millis = ${lowStockThresholdMillis},
+                      current_unit_cost_micros = ${currentUnitCostMicros},
+                      notes = ${notes},
+                      updated_at = ${updatedAt},
+                      archived_at = ${archivedAt}
+                  WHERE id = ${id}
+                `,
           ];
           if (saveSupplier) {
             stmts.push(
@@ -2188,7 +2222,20 @@ const makeD1Service = (
             );
           }
           return sql.batch(stmts);
-        });
+        }).pipe(
+          Effect.catchTag(
+            "DbQueryError",
+            (err): Effect.Effect<never, ValidationError | DbError> =>
+              isArchivingMaterial && err.message.includes("NOT NULL constraint")
+                ? Effect.fail(
+                    new ValidationError({
+                      message:
+                        "No podés archivar este insumo porque está en un encargo activo. Cancelá o entregá el encargo primero.",
+                    })
+                  )
+                : Effect.fail(err)
+          )
+        );
 
         let { photoUrl } = existing;
         if (photoAction.kind === "remove") {
@@ -2292,11 +2339,38 @@ const makeD1Service = (
             sql`
               UPDATE materials
               SET archived_at = ${deletedAt},
-                  updated_at = ${deletedAt}
+                  updated_at = ${deletedAt},
+                  name = CASE
+                    WHEN EXISTS (
+                      SELECT 1
+                      FROM commissions c
+                      LEFT JOIN commission_materials cm ON cm.commission_id = c.id
+                      LEFT JOIN recipe_lines rl ON rl.design_id = c.design_id
+                      WHERE c.status IN (${"pending"}, ${"ready"})
+                        AND (
+                          cm.material_id = materials.id
+                          OR (c.kind = ${"catalog"} AND c.status = ${"pending"} AND rl.material_id = materials.id)
+                        )
+                    ) THEN NULL
+                    ELSE name
+                  END
               WHERE id = ${id}
             `,
             sql`DELETE FROM material_photos WHERE material_id = ${id}`,
           ])
+        ).pipe(
+          Effect.catchTag(
+            "DbQueryError",
+            (err): Effect.Effect<never, ValidationError | DbError> =>
+              err.message.includes("NOT NULL constraint")
+                ? Effect.fail(
+                    new ValidationError({
+                      message:
+                        "No podés eliminar este insumo porque está en un encargo activo. Cancelá o entregá el encargo primero.",
+                    })
+                  )
+                : Effect.fail(err)
+          )
         );
         return { deletedId: id, name: existing.name };
       }),
@@ -2329,9 +2403,9 @@ const makeD1Service = (
           input.quantityMillis,
           "Purchase quantity"
         );
-        const totalCostMicros = yield* requireNonNegativeInt(
+        const totalCostMicros = yield* requireSafeMoneyMicros(
           input.totalCostMicros,
-          "Total cost"
+          "El costo total de la compra excede el límite permitido."
         );
         const notes = yield* optionalTrimmed(
           input.notes,
@@ -3376,6 +3450,38 @@ const makeD1Service = (
       const serverNowIso = yield* nowIso;
       return yield* withD1Client(getDb, (sql) =>
         Effect.gen(function* () {
+          const [latestSaleRows, latestExpenseRows] = yield* Effect.all([
+            sql<{ readonly latest_at: string | null }>`
+              SELECT MAX(sold_at) AS latest_at
+              FROM design_sales
+              WHERE status = ${"active"}
+            `,
+            sql<{ readonly latest_at: string | null }>`
+              SELECT MAX(incurred_at) AS latest_at
+              FROM shop_expenses
+              WHERE status = ${"active"}
+            `,
+          ]);
+          const latestSaleAt = latestSaleRows[0]?.latest_at ?? null;
+          const latestExpenseAt = latestExpenseRows[0]?.latest_at ?? null;
+          let anchorIso = serverNowIso;
+          if (latestSaleAt && latestExpenseAt) {
+            anchorIso =
+              latestSaleAt >= latestExpenseAt ? latestSaleAt : latestExpenseAt;
+          } else if (latestSaleAt) {
+            anchorIso = latestSaleAt;
+          } else if (latestExpenseAt) {
+            anchorIso = latestExpenseAt;
+          }
+          const anchorMs = Date.parse(anchorIso);
+          const cutoffMs =
+            (Number.isFinite(anchorMs) ? anchorMs : Date.now()) -
+            1094 * 86_400_000 -
+            3 * 60 * 60 * 1000;
+          const sharedCutoffDayKey = new Date(cutoffMs)
+            .toISOString()
+            .slice(0, 10);
+
           const [
             monthlyRows,
             designRows,
@@ -3416,9 +3522,10 @@ const makeD1Service = (
                      COALESCE(SUM(CASE WHEN channel = 'wholesale' THEN total_cost_micros ELSE 0 END), 0) AS wholesale_cost_micros
               FROM design_sales
               WHERE status = ${"active"}
+                AND substr(datetime(sold_at, '-3 hours'), 1, 10) >= ${sharedCutoffDayKey}
               GROUP BY day_key, month_key
               ORDER BY day_key DESC
-              LIMIT 1095
+              LIMIT 1096
             `,
             sql<ExpensesMonthlyRollupRow>`
               SELECT substr(datetime(incurred_at, '-3 hours'), 1, 7) AS month_key,
@@ -3435,9 +3542,10 @@ const makeD1Service = (
                      COALESCE(SUM(amount_micros), 0) AS total_amount_micros
               FROM shop_expenses
               WHERE status = ${"active"}
+                AND substr(datetime(incurred_at, '-3 hours'), 1, 10) >= ${sharedCutoffDayKey}
               GROUP BY day_key, month_key
               ORDER BY day_key DESC
-              LIMIT 1095
+              LIMIT 1096
             `,
             sql<MaterialPurchasesMonthlyRollupRow>`
               SELECT substr(datetime(recorded_at, '-3 hours'), 1, 7) AS month_key,
@@ -3750,6 +3858,17 @@ const makeD1Service = (
                   UPDATE commissions
                   SET status = ${"ready"}, sale_id = ${null}, delivered_at = ${null}
                   WHERE id = ${sale.commissionId} AND sale_id = ${saleId}
+                `,
+                sql`
+                  UPDATE materials
+                  SET archived_at = NULL,
+                      updated_at = ${voidedAt}
+                  WHERE archived_at IS NOT NULL
+                    AND id IN (
+                      SELECT material_id
+                      FROM commission_materials
+                      WHERE commission_id = ${sale.commissionId}
+                    )
                 `
               );
             }
@@ -4123,7 +4242,7 @@ const makeD1Service = (
                   WHEN 'pending' THEN 1
                   WHEN 'delivered' THEN 2
                   ELSE 3
-                END ASC, created_at DESC
+                END ASC, created_at DESC, id DESC
                 LIMIT ${DEFAULT_LIMIT}
               `
             : yield* sql<CommissionRow>`
@@ -4133,7 +4252,7 @@ const makeD1Service = (
                        notes, created_at, ready_at, delivered_at, cancelled_at
                 FROM commissions
                 WHERE status IN (${"pending"}, ${"ready"})
-                ORDER BY CASE status WHEN 'ready' THEN 0 ELSE 1 END ASC, created_at DESC
+                ORDER BY CASE status WHEN 'ready' THEN 0 ELSE 1 END ASC, created_at DESC, id DESC
                 LIMIT ${DEFAULT_LIMIT}
               `;
 
@@ -4144,7 +4263,15 @@ const makeD1Service = (
                 SELECT commission_id, material_id, material_name, unit, qty_millis, unit_cost_micros
                 FROM commission_materials
                 WHERE commission_id IN (
-                  SELECT id FROM commissions ORDER BY created_at DESC LIMIT ${DEFAULT_LIMIT}
+                  SELECT id
+                  FROM commissions
+                  ORDER BY CASE status
+                    WHEN 'ready' THEN 0
+                    WHEN 'pending' THEN 1
+                    WHEN 'delivered' THEN 2
+                    ELSE 3
+                  END ASC, created_at DESC, id DESC
+                  LIMIT ${DEFAULT_LIMIT}
                 )
                 ORDER BY commission_id ASC, material_name ASC
               `
@@ -4152,7 +4279,11 @@ const makeD1Service = (
                 SELECT commission_id, material_id, material_name, unit, qty_millis, unit_cost_micros
                 FROM commission_materials
                 WHERE commission_id IN (
-                  SELECT id FROM commissions WHERE status IN (${"pending"}, ${"ready"})
+                  SELECT id
+                  FROM commissions
+                  WHERE status IN (${"pending"}, ${"ready"})
+                  ORDER BY CASE status WHEN 'ready' THEN 0 ELSE 1 END ASC, created_at DESC, id DESC
+                  LIMIT ${DEFAULT_LIMIT}
                 )
                 ORDER BY commission_id ASC, material_name ASC
               `;
@@ -4296,12 +4427,29 @@ const makeD1Service = (
                 INSERT INTO commission_materials (
                   commission_id, material_id, material_name, unit, qty_millis, unit_cost_micros
                 ) VALUES (
-                  ${commissionId}, ${m.materialId}, ${m.materialName},
-                  ${m.unit}, ${m.qtyMillis}, ${m.unitCostMicros}
+                  ${commissionId},
+                  (SELECT id FROM materials WHERE id = ${m.materialId} AND archived_at IS NULL),
+                  ${m.materialName},
+                  ${m.unit},
+                  ${m.qtyMillis},
+                  ${m.unitCostMicros}
                 )
               `
             ),
           ])
+        ).pipe(
+          Effect.catchTag(
+            "DbQueryError",
+            (err): Effect.Effect<never, ValidationError | DbError> =>
+              err.message.includes("NOT NULL constraint")
+                ? Effect.fail(
+                    new ValidationError({
+                      message:
+                        "Uno de los insumos elegidos fue eliminado o archivado. Actualizá e intentá de nuevo.",
+                    })
+                  )
+                : Effect.fail(err)
+          )
         );
 
         return {
@@ -4400,7 +4548,10 @@ const makeD1Service = (
         const readyAt = yield* nowIso;
 
         if (requiredLines.length === 0) {
-          const builtCostMicros = comm.estimatedCostMicros;
+          const builtCostMicros = yield* requireSafeMoneyMicros(
+            comm.estimatedCostMicros,
+            "El costo total de insumos excede el límite permitido."
+          );
           yield* withD1Client(
             getDb,
             (sql) =>
@@ -4486,6 +4637,11 @@ const makeD1Service = (
             shortages,
           });
         }
+
+        yield* requireSafeMoneyMicros(
+          builtCostMicros,
+          "El costo total de insumos excede el límite permitido."
+        );
 
         yield* withD1Client(getDb, (sql) =>
           sql.batch([
@@ -4829,6 +4985,7 @@ const makeD1Service = (
                 sql`
                   UPDATE materials
                   SET stock_qty_millis = stock_qty_millis + ${material.qtyMillis},
+                      archived_at = NULL,
                       updated_at = ${cancelledAt}
                   WHERE id = ${material.materialId}
                 `,

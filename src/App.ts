@@ -1003,6 +1003,11 @@ export const App = Html.component({
           ? "No se pudieron cargar las ventas filtradas. Reintentá luego de actualizar."
           : $.model.salesLoadError,
         salesRequestSeq: $.model.salesRequestSeq + 1,
+        expensesLoading: false,
+        expensesLoadError: $.model.expensesLoading
+          ? "No se pudieron cargar los gastos del período. Reintentá luego de actualizar."
+          : $.model.expensesLoadError,
+        expensesRequestSeq: $.model.expensesRequestSeq + 1,
       }),
 
     UpdatedBuildQty: ($, { designId, value }) =>

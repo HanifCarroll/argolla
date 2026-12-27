@@ -20,7 +20,7 @@ Quantities on the wire use integer `qtyMillis` (`1000 = 1.000` unit) and costs u
   - Payload: `{ name, category, supplierName, supplierCode?, unit ("pcs" | "strand" | "cm" | "g"), stockQtyMillis, lowStockThresholdMillis?, currentUnitCostMicros, currency?, notes?, photo?, copyPhotoFromMaterialId? }`
 - `PATCH /api/materials/:id` → `200 Material`
   - Payload: `{ name?, category?, supplierName?, supplierCode?, unit?, lowStockThresholdMillis?, currentUnitCostMicros?, notes?, photo? (upload or null to remove), archived? }`
-- `DELETE /api/materials/:id` → `200 { deletedId, name }` (rejects with `400` if referenced by an active Design Recipe)
+- `DELETE /api/materials/:id` → `200 { deletedId, name }` (rejects with `400` if referenced by an active Design Recipe or an active Commission)
 - `POST /api/suppliers` → `201 { name, suppliers }`
 - `GET /api/material-photos/:photoId` → `200` auth-gated image binary (`image/jpeg`, `image/png`, or `image/webp`)
 - `POST /api/materials/:id/purchases` → `201 { material, priceHistoryEntry, movement }`
@@ -66,7 +66,7 @@ Quantities on the wire use integer `qtyMillis` (`1000 = 1.000` unit) and costs u
 - `POST /api/commissions/:id/deliver` → `200 { commission: CommissionRecord, sale: SaleRecord }` (marks commission `delivered` and logs a `direct` sale with `stockSource="commission"`, or `409 CommissionStateError`)
   - Payload: `{ unitPriceMicros?, notes? }`
 - `POST /api/commissions/:id/cancel` → `200 CommissionRecord` (cancels a `pending` or `ready` commission and idempotently restores deducted materials if already built, or `409 CommissionStateError`)
-- `GET /api/expenses` → `200 { expenses: ShopExpense[] }`
+- `GET /api/expenses` → `200 { expenses: ShopExpense[], hasMore: boolean }` (supports `?month=YYYY-MM|__3m__`, `?limit=`, `?cursorIncurredAt=`, `?cursorId=`)
 - `POST /api/expenses` → `201 ShopExpense`
   - Payload: `{ title, amountMicros, category? ("packaging" | "shipping" | "local_fee" | "other"), notes? }`
 - `POST /api/expenses/:id/void` → `200 ShopExpense`
