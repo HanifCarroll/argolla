@@ -182,6 +182,7 @@ export const AppModel = Schema.Struct({
   darkMode: Schema.Boolean,
   mobileHeaderHidden: Schema.Boolean,
   mobileHeaderScrolled: Schema.Boolean,
+  mobileHeaderScrollEpoch: Schema.Int,
   loading: Schema.Boolean,
   busy: Schema.Boolean,
   workspace: WorkspaceSnapshotSchema,

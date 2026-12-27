@@ -3,7 +3,7 @@ import { Router } from "@effect/ui";
 import { BrowserRouter, HtmlHydrate } from "@effect/ui/html";
 import { HtmlLocator, HtmlPlay, ssr } from "@effect/ui/html/testing";
 import { Locator, Story, TestHost } from "@effect/ui/testing";
-import { Effect, Layer, Option } from "effect";
+import { Effect, Fiber, Layer, Option, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vitest";
 
@@ -27,6 +27,8 @@ import {
 } from "../../src/ui/catalog.ts";
 import {
   createInitialMobileHeaderScrollState,
+  createMobileHeaderScrollStream,
+  type MobileHeaderScrollChange,
   stepMobileHeaderScroll,
 } from "../../src/ui/mobileHeaderScroll.ts";
 import {
@@ -1763,8 +1765,8 @@ describe("Warehouse UI and PWA runtime", () => {
   });
 
   it("hides mobile header on downward scroll, reveals on upward scroll, and ignores overscroll bounce", () => {
-    const page = { viewportHeight: 800, documentHeight: 2400 };
-    let state = createInitialMobileHeaderScrollState(0);
+    const page = { viewportHeight: 800, documentHeight: 2400, isMobile: true };
+    let state = createInitialMobileHeaderScrollState({ ...page, scrollY: 0 });
     expect(state.hidden).toBeFalsy();
     expect(state.scrolled).toBeFalsy();
 
@@ -1795,19 +1797,63 @@ describe("Warehouse UI and PWA runtime", () => {
     state = stepMobileHeaderScroll(state, { ...page, scrollY: 66 });
     expect(state.hidden).toBeFalsy();
 
-    // Hide again near the bottom, then bounce upward at bottom edge -> stays hidden
+    // Starting visible at the bottom: rubber-band past maxScroll (1620 -> 1600) must NOT hide
+    let bottomVisible = createInitialMobileHeaderScrollState(
+      { ...page, scrollY: 1600 },
+      false
+    );
+    bottomVisible = stepMobileHeaderScroll(bottomVisible, {
+      ...page,
+      scrollY: 1620,
+    });
+    expect(bottomVisible.hidden).toBeFalsy();
+    bottomVisible = stepMobileHeaderScroll(bottomVisible, {
+      ...page,
+      scrollY: 1600,
+    });
+    expect(bottomVisible.hidden).toBeFalsy();
+
+    // Hidden at the bottom: rubber-band past maxScroll (1620 -> 1600) stays hidden,
+    // while genuine upward scroll (1600 -> 1580) reveals the header
     state = stepMobileHeaderScroll(state, { ...page, scrollY: 1600 });
     expect(state.hidden).toBeTruthy();
-    state = stepMobileHeaderScroll(state, { ...page, scrollY: 1584 });
+    state = stepMobileHeaderScroll(state, { ...page, scrollY: 1620 });
     expect(state.hidden).toBeTruthy();
-
-    // Scrolling back into the top zone always reveals header
-    state = stepMobileHeaderScroll(state, { ...page, scrollY: 20 });
+    state = stepMobileHeaderScroll(state, { ...page, scrollY: 1600 });
+    expect(state.hidden).toBeTruthy();
+    state = stepMobileHeaderScroll(state, { ...page, scrollY: 1580 });
     expect(state.hidden).toBeFalsy();
 
+    // Desktop viewport tracks scrolled shadow without hiding, and resizing to mobile stays visible
+    let desktop = createInitialMobileHeaderScrollState({
+      ...page,
+      scrollY: 0,
+      isMobile: false,
+    });
+    desktop = stepMobileHeaderScroll(desktop, {
+      ...page,
+      scrollY: 500,
+      isMobile: false,
+    });
+    expect(desktop.hidden).toBeFalsy();
+    expect(desktop.scrolled).toBeTruthy();
+    const resizedToMobile = stepMobileHeaderScroll(desktop, {
+      ...page,
+      scrollY: 500,
+      isMobile: true,
+    });
+    expect(resizedToMobile.hidden).toBeFalsy();
+
     // Short non-scrollable page never hides header
-    const shortPage = { viewportHeight: 800, documentHeight: 840 };
-    let shortState = createInitialMobileHeaderScrollState(0);
+    const shortPage = {
+      viewportHeight: 800,
+      documentHeight: 840,
+      isMobile: true,
+    };
+    let shortState = createInitialMobileHeaderScrollState({
+      ...shortPage,
+      scrollY: 0,
+    });
     shortState = stepMobileHeaderScroll(shortState, {
       ...shortPage,
       scrollY: 40,
@@ -1815,13 +1861,150 @@ describe("Warehouse UI and PWA runtime", () => {
     expect(shortState.hidden).toBeFalsy();
   });
 
-  it("wires mobile header scroll state in App, ignores scroll during modals, and resets on route change", async () => {
+  it("emits coalesced scroll/resize transitions and cleans up listeners in createMobileHeaderScrollStream", async () => {
+    const origScrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+    const origInnerHeight = Object.getOwnPropertyDescriptor(
+      window,
+      "innerHeight"
+    );
+    const origMatchMedia = window.matchMedia;
+    const origRaf = window.requestAnimationFrame;
+    const origCancelRaf = window.cancelAnimationFrame;
+    const origScrollHeight = Object.getOwnPropertyDescriptor(
+      document.documentElement,
+      "scrollHeight"
+    );
+
+    let mockScrollY = 0;
+    const mockInnerHeight = 800;
+    const mockScrollHeight = 2400;
+    let mockIsDesktop = false;
+    const rafHandlers = new Map<number, FrameRequestCallback>();
+    const cancelledRafIds: Array<number> = [];
+    let nextRafId = 1;
+
+    Object.defineProperty(window, "scrollY", {
+      configurable: true,
+      get: () => mockScrollY,
+    });
+    Object.defineProperty(window, "innerHeight", {
+      configurable: true,
+      get: () => mockInnerHeight,
+    });
+    Object.defineProperty(document.documentElement, "scrollHeight", {
+      configurable: true,
+      get: () => mockScrollHeight,
+    });
+    window.matchMedia = ((query: string) =>
+      ({
+        matches: mockIsDesktop,
+        media: query,
+      }) as MediaQueryList) as typeof window.matchMedia;
+    window.requestAnimationFrame = (frameHandler: FrameRequestCallback) => {
+      const id = nextRafId;
+      nextRafId += 1;
+      rafHandlers.set(id, frameHandler);
+      return id;
+    };
+    window.cancelAnimationFrame = (id: number) => {
+      cancelledRafIds.push(id);
+      rafHandlers.delete(id);
+    };
+
+    const flushRaf = () => {
+      const entries = [...rafHandlers.entries()];
+      rafHandlers.clear();
+      for (const [, frameHandler] of entries) {
+        frameHandler(16);
+      }
+    };
+
+    const changes: Array<MobileHeaderScrollChange> = [];
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const fiber = yield* createMobileHeaderScrollStream({
+            initialHidden: false,
+          }).pipe(
+            Stream.runForEach((change) =>
+              Effect.sync(() => {
+                changes.push(change);
+              })
+            ),
+            Effect.forkChild
+          );
+
+          yield* Effect.yieldNow;
+          expect(changes).toEqual([{ hidden: false, scrolled: false }]);
+
+          // Multiple scroll events within one frame coalesce into a single rAF flush
+          mockScrollY = 40;
+          window.dispatchEvent(new window.Event("scroll"));
+          mockScrollY = 120;
+          window.dispatchEvent(new window.Event("scroll"));
+          expect(rafHandlers.size).toBe(1);
+
+          flushRaf();
+          yield* Effect.yieldNow;
+          expect(changes).toEqual([
+            { hidden: false, scrolled: false },
+            { hidden: true, scrolled: true },
+          ]);
+
+          // Resize to desktop viewport immediately reveals the header
+          mockIsDesktop = true;
+          window.dispatchEvent(new window.Event("resize"));
+          flushRaf();
+          yield* Effect.yieldNow;
+          expect(changes).toEqual([
+            { hidden: false, scrolled: false },
+            { hidden: true, scrolled: true },
+            { hidden: false, scrolled: true },
+          ]);
+
+          // Queue a frame, then interrupt stream -> finalizer must cancel pending rAF and remove listeners
+          mockIsDesktop = false;
+          mockScrollY = 200;
+          window.dispatchEvent(new window.Event("scroll"));
+          expect(rafHandlers.size).toBe(1);
+
+          yield* Fiber.interrupt(fiber);
+          expect(cancelledRafIds).toHaveLength(1);
+
+          // Subsequent scroll events must not queue new frames
+          mockScrollY = 300;
+          window.dispatchEvent(new window.Event("scroll"));
+          expect(rafHandlers.size).toBe(0);
+        })
+      );
+    } finally {
+      if (origScrollY) {
+        Object.defineProperty(window, "scrollY", origScrollY);
+      }
+      if (origInnerHeight) {
+        Object.defineProperty(window, "innerHeight", origInnerHeight);
+      }
+      if (origScrollHeight) {
+        Object.defineProperty(
+          document.documentElement,
+          "scrollHeight",
+          origScrollHeight
+        );
+      }
+      window.matchMedia = origMatchMedia;
+      window.requestAnimationFrame = origRaf;
+      window.cancelAnimationFrame = origCancelRaf;
+    }
+  });
+
+  it("wires mobile header scroll state in App, ignores scroll during modals, and resyncs on same-route tab tap", async () => {
     await Effect.runPromise(
       Effect.scoped(
         Effect.gen(function* () {
           const story = yield* Story.make(App, { route: AppRoute.Home() });
           expect(story.model.mobileHeaderHidden).toBeFalsy();
           expect(story.model.mobileHeaderScrolled).toBeFalsy();
+          expect(story.model.mobileHeaderScrollEpoch).toBe(0);
 
           story.send(
             AppMessage.UpdatedMobileHeaderScroll({
@@ -1832,10 +2015,27 @@ describe("Warehouse UI and PWA runtime", () => {
           expect(story.model.mobileHeaderHidden).toBeTruthy();
           expect(story.model.mobileHeaderScrolled).toBeTruthy();
 
-          // Route change immediately restores the mobile header
+          // Tapping the active tab (same route) restores header and increments epoch so stream restarts in sync
+          story.send(AppMessage.ChangedRoute({ route: AppRoute.Home() }));
+          expect(story.model.mobileHeaderHidden).toBeFalsy();
+          expect(story.model.mobileHeaderScrolled).toBeFalsy();
+          expect(story.model.mobileHeaderScrollEpoch).toBe(1);
+          story.resolve(LoadWorkspaceCommand, {
+            ok: true,
+            snapshot: EMPTY_WORKSPACE,
+          });
+
+          // Cross-route change also restores header and increments epoch
+          story.send(
+            AppMessage.UpdatedMobileHeaderScroll({
+              hidden: true,
+              scrolled: true,
+            })
+          );
           story.send(AppMessage.ChangedRoute({ route: AppRoute.Stock() }));
           expect(story.model.mobileHeaderHidden).toBeFalsy();
           expect(story.model.mobileHeaderScrolled).toBeFalsy();
+          expect(story.model.mobileHeaderScrollEpoch).toBe(2);
           story.resolve(LoadWorkspaceCommand, {
             ok: true,
             snapshot: EMPTY_WORKSPACE,
@@ -1845,6 +2045,48 @@ describe("Warehouse UI and PWA runtime", () => {
           story.send(
             AppMessage.OpenedFinishedStockAdjustModal({ designId: null })
           );
+          story.send(
+            AppMessage.UpdatedMobileHeaderScroll({
+              hidden: true,
+              scrolled: true,
+            })
+          );
+          expect(story.model.mobileHeaderHidden).toBeFalsy();
+          story.send(AppMessage.ClosedFinishedStockAdjustModal());
+
+          // Scroll events are also ignored while the sell modal is open
+          story.send(
+            AppMessage.CompletedLoadWorkspace({
+              ok: true,
+              error: Option.none(),
+              snapshot: {
+                ...EMPTY_WORKSPACE,
+                designs: [
+                  {
+                    design: {
+                      id: "des-1",
+                      name: "Collar Perla",
+                      sku: "COL-PRL-01",
+                      category: "necklace",
+                      notes: "",
+                      retailPriceMicros: toCostMicros(10_000),
+                      wholesalePriceMicros: toCostMicros(6000),
+                      finishedStockQty: 3,
+                      createdAt: "2026-12-01T00:00:00.000Z",
+                      updatedAt: "2026-12-01T00:00:00.000Z",
+                      archivedAt: null,
+                    },
+                    recipe: [],
+                    photos: [],
+                    unitCostMicros: toCostMicros(2000),
+                    canBuild: 0,
+                  },
+                ],
+              },
+            })
+          );
+          story.send(AppMessage.OpenedSellModal({ designId: "des-1" }));
+          expect(story.model.sellForm.open).toBeTruthy();
           story.send(
             AppMessage.UpdatedMobileHeaderScroll({
               hidden: true,
@@ -1862,5 +2104,151 @@ describe("Warehouse UI and PWA runtime", () => {
         )
       )
     );
+  });
+
+  it("resyncs hydrated mobile header scroll after tapping the active navigation tab", async () => {
+    const origScrollY = Object.getOwnPropertyDescriptor(window, "scrollY");
+    const origInnerHeight = Object.getOwnPropertyDescriptor(
+      window,
+      "innerHeight"
+    );
+    const origMatchMedia = window.matchMedia;
+    const origRaf = window.requestAnimationFrame;
+    const origCancelRaf = window.cancelAnimationFrame;
+    const origScrollHeight = Object.getOwnPropertyDescriptor(
+      document.documentElement,
+      "scrollHeight"
+    );
+
+    let mockScrollY = 0;
+    const rafHandlers = new Map<number, FrameRequestCallback>();
+    let nextRafId = 1;
+
+    Object.defineProperty(window, "scrollY", {
+      configurable: true,
+      get: () => mockScrollY,
+    });
+    Object.defineProperty(window, "innerHeight", {
+      configurable: true,
+      get: () => 800,
+    });
+    Object.defineProperty(document.documentElement, "scrollHeight", {
+      configurable: true,
+      get: () => 2400,
+    });
+    window.matchMedia = ((query: string) =>
+      ({
+        matches: false,
+        media: query,
+      }) as MediaQueryList) as typeof window.matchMedia;
+    window.requestAnimationFrame = (frameHandler: FrameRequestCallback) => {
+      const id = nextRafId;
+      nextRafId += 1;
+      rafHandlers.set(id, frameHandler);
+      return id;
+    };
+    window.cancelAnimationFrame = (id: number) => {
+      rafHandlers.delete(id);
+    };
+
+    const flushRaf = () => {
+      const entries = [...rafHandlers.entries()];
+      rafHandlers.clear();
+      for (const [, frameHandler] of entries) {
+        frameHandler(16);
+      }
+    };
+
+    try {
+      window.history.replaceState(null, "", "/materials");
+      document.body.innerHTML = '<div id="app"></div>';
+      const container = document.querySelector("#app");
+      if (!container) throw new Error("Expected #app container");
+
+      const commands = makeTestCommands();
+      const rendered = await Effect.runPromise(
+        ssr(App, Router.props(AppRoute), { budget: "300 millis" }).pipe(
+          Effect.scoped,
+          Effect.provide(
+            Layer.mergeAll(
+              Router.memory({ routes: AppRoute, url: "/materials" }),
+              TestHost.layer(),
+              TestClock.layer(),
+              commands
+            )
+          )
+        )
+      );
+      container.innerHTML = rendered.html;
+
+      const hydrateLayer = HtmlHydrate.hydrate(
+        App,
+        Router.props(AppRoute),
+        container,
+        rendered.state
+      ).pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            BrowserRouter.layer({ routes: AppRoute, window }),
+            commands
+          )
+        )
+      );
+
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          yield* Effect.yieldNow;
+          const header =
+            container.querySelector<HTMLElement>("header.ds-header");
+          expect(header).not.toBeNull();
+          expect(header?.dataset.mobileHidden).toBe("false");
+
+          // Scroll down -> hides mobile header
+          mockScrollY = 300;
+          window.dispatchEvent(new window.Event("scroll"));
+          flushRaf();
+          yield* Effect.yieldNow;
+          expect(header?.dataset.mobileHidden).toBe("true");
+          expect(header?.dataset.scrolled).toBe("true");
+
+          // Tap the active "Insumos" tab -> restores header and restarts stream in sync
+          const activeTab = container.querySelector('nav a[href="/materials"]');
+          expect(activeTab).not.toBeNull();
+          activeTab?.dispatchEvent(
+            new window.MouseEvent("click", { bubbles: true, cancelable: true })
+          );
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          expect(header?.dataset.mobileHidden).toBe("false");
+          expect(header?.dataset.scrolled).toBe("true");
+
+          // Scrolling further down must hide the header again
+          mockScrollY = 600;
+          window.dispatchEvent(new window.Event("scroll"));
+          flushRaf();
+          yield* Effect.yieldNow;
+          expect(header?.dataset.mobileHidden).toBe("true");
+          expect(header?.dataset.scrolled).toBe("true");
+        }).pipe(Effect.scoped, Effect.provide(hydrateLayer))
+      );
+    } finally {
+      window.history.replaceState(null, "", "/");
+      if (origScrollY) {
+        Object.defineProperty(window, "scrollY", origScrollY);
+      }
+      if (origInnerHeight) {
+        Object.defineProperty(window, "innerHeight", origInnerHeight);
+      }
+      if (origScrollHeight) {
+        Object.defineProperty(
+          document.documentElement,
+          "scrollHeight",
+          origScrollHeight
+        );
+      }
+      window.matchMedia = origMatchMedia;
+      window.requestAnimationFrame = origRaf;
+      window.cancelAnimationFrame = origCancelRaf;
+    }
   });
 });

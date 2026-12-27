@@ -12,6 +12,7 @@ export interface MobileHeaderScrollSample {
   readonly scrollY: number;
   readonly viewportHeight: number;
   readonly documentHeight: number;
+  readonly isMobile?: boolean;
 }
 
 export interface MobileHeaderScrollChange {
@@ -19,22 +20,53 @@ export interface MobileHeaderScrollChange {
   readonly scrolled: boolean;
 }
 
+export interface MobileHeaderScrollStreamOptions {
+  readonly initialHidden: boolean;
+}
+
 export const MOBILE_HEADER_TOP_ZONE_PX = 56;
 export const MOBILE_HEADER_HIDE_THRESHOLD_PX = 16;
 export const MOBILE_HEADER_REVEAL_THRESHOLD_PX = 10;
 export const MOBILE_HEADER_SCROLLED_THRESHOLD_PX = 8;
-export const MOBILE_HEADER_BOTTOM_GUARD_PX = 24;
 export const MOBILE_HEADER_MIN_SCROLLABLE_PX = 64;
+export const DESKTOP_HEADER_MEDIA_QUERY = "(min-width: 40rem)";
+
+const clampScrollPosition = (scrollY: number, maxScroll: number): number => {
+  const finite = Number.isFinite(scrollY) ? scrollY : 0;
+  return Math.min(maxScroll, Math.max(0, finite));
+};
 
 export const createInitialMobileHeaderScrollState = (
-  initialScrollY = 0
+  initialSample: number | MobileHeaderScrollSample = 0,
+  initialHidden = false
 ): MobileHeaderScrollState => {
-  const y = Math.max(0, Number.isFinite(initialScrollY) ? initialScrollY : 0);
+  if (typeof initialSample === "number") {
+    const y = Math.max(0, Number.isFinite(initialSample) ? initialSample : 0);
+    return {
+      lastScrollY: y,
+      anchorY: y,
+      direction: "idle",
+      hidden: initialHidden && y > MOBILE_HEADER_TOP_ZONE_PX,
+      scrolled: y > MOBILE_HEADER_SCROLLED_THRESHOLD_PX,
+    };
+  }
+
+  const maxScroll = Math.max(
+    0,
+    initialSample.documentHeight - initialSample.viewportHeight
+  );
+  const y = clampScrollPosition(initialSample.scrollY, maxScroll);
+  const isMobile = initialSample.isMobile ?? true;
+  const canHide =
+    isMobile &&
+    y > MOBILE_HEADER_TOP_ZONE_PX &&
+    maxScroll > MOBILE_HEADER_MIN_SCROLLABLE_PX;
+
   return {
     lastScrollY: y,
     anchorY: y,
     direction: "idle",
-    hidden: false,
+    hidden: initialHidden && canHide,
     scrolled: y > MOBILE_HEADER_SCROLLED_THRESHOLD_PX,
   };
 };
@@ -43,11 +75,13 @@ export const stepMobileHeaderScroll = (
   state: MobileHeaderScrollState,
   sample: MobileHeaderScrollSample
 ): MobileHeaderScrollState => {
-  const y = Math.max(0, Number.isFinite(sample.scrollY) ? sample.scrollY : 0);
-  const scrolled = y > MOBILE_HEADER_SCROLLED_THRESHOLD_PX;
   const maxScroll = Math.max(0, sample.documentHeight - sample.viewportHeight);
+  const y = clampScrollPosition(sample.scrollY, maxScroll);
+  const scrolled = y > MOBILE_HEADER_SCROLLED_THRESHOLD_PX;
+  const isMobile = sample.isMobile ?? true;
 
   if (
+    !isMobile ||
     y <= MOBILE_HEADER_TOP_ZONE_PX ||
     maxScroll <= MOBILE_HEADER_MIN_SCROLLABLE_PX
   ) {
@@ -63,17 +97,6 @@ export const stepMobileHeaderScroll = (
   const delta = y - state.lastScrollY;
   if (delta === 0) {
     return state.scrolled === scrolled ? state : { ...state, scrolled };
-  }
-
-  // Ignore upward rubber-band bounce when resting at the very bottom edge
-  if (delta < 0 && y >= maxScroll - MOBILE_HEADER_BOTTOM_GUARD_PX) {
-    return {
-      ...state,
-      lastScrollY: y,
-      anchorY: y,
-      direction: "idle",
-      scrolled,
-    };
   }
 
   if (delta > 0) {
@@ -102,20 +125,33 @@ export const stepMobileHeaderScroll = (
   };
 };
 
+const readIsMobileViewport = (): boolean => {
+  if (typeof window.matchMedia === "function") {
+    return !window.matchMedia(DESKTOP_HEADER_MEDIA_QUERY).matches;
+  }
+  return window.innerWidth < 640;
+};
+
 const readWindowScrollSample = (): MobileHeaderScrollSample => ({
   scrollY: window.scrollY,
   viewportHeight: window.innerHeight,
   documentHeight: document.documentElement.scrollHeight,
+  isMobile: readIsMobileViewport(),
 });
 
-export const mobileHeaderScrollStream: Stream.Stream<MobileHeaderScrollChange> =
+export const createMobileHeaderScrollStream = (
+  options: MobileHeaderScrollStreamOptions
+): Stream.Stream<MobileHeaderScrollChange> =>
   Stream.callback<MobileHeaderScrollChange>((queue) =>
     Effect.gen(function* () {
       if (typeof window === "undefined" || typeof document === "undefined") {
         return;
       }
 
-      let state = createInitialMobileHeaderScrollState(window.scrollY);
+      let state = createInitialMobileHeaderScrollState(
+        readWindowScrollSample(),
+        options.initialHidden
+      );
       Queue.offerUnsafe(queue, {
         hidden: state.hidden,
         scrolled: state.scrolled,
