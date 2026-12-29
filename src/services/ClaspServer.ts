@@ -113,6 +113,24 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
             )
           ),
 
+        replaceAndDeleteMaterial: (payload) =>
+          db
+            .replaceAndDeleteMaterial(payload.materialId, {
+              replacementMaterialId: payload.replacementMaterialId,
+              designQuantities: payload.designQuantities,
+            })
+            .pipe(
+              Effect.mapError(
+                (failure) =>
+                  new ClaspActionError({
+                    message:
+                      failure._tag === "NotFoundError"
+                        ? `${failure.entity} not found`
+                        : failure.message,
+                  })
+              )
+            ),
+
         addSupplier: (name) =>
           db.addSupplier(name).pipe(Effect.mapError(toActionError)),
 

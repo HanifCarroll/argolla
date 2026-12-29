@@ -228,6 +228,27 @@ export interface RecordPurchasePayload {
   readonly notes: string;
 }
 
+export interface ReplaceMaterialDesignQuantityPayload {
+  readonly designId: string;
+  readonly qtyPerUnitMillis: number;
+}
+
+export interface ReplaceAndDeleteMaterialPayload {
+  readonly materialId: string;
+  readonly replacementMaterialId: string;
+  readonly designQuantities?:
+    | ReadonlyArray<ReplaceMaterialDesignQuantityPayload>
+    | undefined;
+}
+
+export interface ReplaceAndDeleteMaterialResult {
+  readonly deletedId: string;
+  readonly deletedName: string;
+  readonly replacementMaterialId: string;
+  readonly replacementMaterialName: string;
+  readonly replacedDesignCount: number;
+}
+
 export interface RecordAdjustmentPayload {
   readonly materialId: string;
   readonly deltaQtyMillis: number;
@@ -400,6 +421,9 @@ export interface ClaspClientService {
     { readonly deletedId: string; readonly name: string },
     ClaspActionError
   >;
+  readonly replaceAndDeleteMaterial: (
+    payload: ReplaceAndDeleteMaterialPayload
+  ) => Effect.Effect<ReplaceAndDeleteMaterialResult, ClaspActionError>;
   readonly addSupplier: (name: string) => Effect.Effect<
     {
       readonly name: string;
@@ -729,6 +753,28 @@ export class ClaspClient extends Context.Service<
             }>(`/api/materials/${encodeURIComponent(materialId)}`, {
               method: "DELETE",
             }),
+          catch: (cause) =>
+            new ClaspActionError({
+              message: cause instanceof Error ? cause.message : String(cause),
+            }),
+        }),
+
+      replaceAndDeleteMaterial: (payload) =>
+        Effect.tryPromise({
+          try: async () =>
+            await fetchJson<ReplaceAndDeleteMaterialResult>(
+              `/api/materials/${encodeURIComponent(payload.materialId)}/replace-and-delete`,
+              {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  replacementMaterialId: payload.replacementMaterialId,
+                  ...(payload.designQuantities === undefined
+                    ? {}
+                    : { designQuantities: payload.designQuantities }),
+                }),
+              }
+            ),
           catch: (cause) =>
             new ClaspActionError({
               message: cause instanceof Error ? cause.message : String(cause),
@@ -1225,9 +1271,11 @@ export class ClaspClient extends Context.Service<
       },
       ...initial,
     };
+    let materials: Array<Material> = [...snapshot.materials];
     let designs: Array<DesignWithRecipe> = [...snapshot.designs];
+    let forecasts = [...snapshot.forecasts];
     let createdDesignCount = 0;
-    const materialsById = new Map(snapshot.materials.map((m) => [m.id, m]));
+    const materialsById = new Map(materials.map((m) => [m.id, m]));
     const computeTestDesignStats = (
       recipe: ReadonlyArray<{
         readonly materialId: string;
@@ -1260,7 +1308,9 @@ export class ClaspClient extends Context.Service<
     return Layer.succeed(ClaspClient, {
       loadWorkspace: Effect.sync(() => ({
         ...snapshot,
+        materials: [...materials],
         designs: [...designs],
+        forecasts: [...forecasts],
       })),
       loadMaterialHistory: () =>
         Effect.succeed({ priceHistory: [], movements: [] }),
@@ -1306,7 +1356,135 @@ export class ClaspClient extends Context.Service<
           archivedAt: null,
         }),
       deleteMaterial: (materialId) =>
-        Effect.succeed({ deletedId: materialId, name: "Insumo eliminado" }),
+        Effect.sync(() => {
+          const existing = materialsById.get(materialId);
+          materials = materials.filter((m) => m.id !== materialId);
+          materialsById.delete(materialId);
+          return {
+            deletedId: materialId,
+            name: existing?.name ?? "Insumo eliminado",
+          };
+        }),
+      replaceAndDeleteMaterial: (payload) =>
+        Effect.gen(function* () {
+          if (payload.materialId === payload.replacementMaterialId) {
+            return yield* new ClaspActionError({
+              message: "Elegí un insumo distinto para reemplazarlo.",
+            });
+          }
+          const source = materialsById.get(payload.materialId);
+          if (!source) {
+            return yield* new ClaspActionError({
+              message: "Material not found",
+            });
+          }
+          const replacement = materialsById.get(payload.replacementMaterialId);
+          if (!replacement) {
+            return yield* new ClaspActionError({
+              message:
+                "El insumo de reemplazo ya fue eliminado. Elegí otro insumo activo.",
+            });
+          }
+          const qtyByDesign = new Map(
+            (payload.designQuantities ?? []).map((entry) => [
+              entry.designId,
+              entry.qtyPerUnitMillis,
+            ])
+          );
+          const sameUnit = source.unit === replacement.unit;
+          let replacedDesignCount = 0;
+          const nextDesigns: Array<DesignWithRecipe> = [];
+          const updatedStatsByDesign = new Map<
+            string,
+            { readonly unitCostMicros: number; readonly canBuild: number }
+          >();
+          for (const entry of designs) {
+            const oldLine = entry.recipe.find(
+              (line) => line.materialId === source.id
+            );
+            if (!oldLine) {
+              nextDesigns.push(entry);
+              continue;
+            }
+            const overrideQty = qtyByDesign.get(entry.design.id);
+            if (!sameUnit && overrideQty === undefined) {
+              return yield* new ClaspActionError({
+                message: `Como cambia la unidad, indicá la cantidad nueva para «${entry.design.name}».`,
+              });
+            }
+            const effectiveQty = overrideQty ?? oldLine.qtyPerUnitMillis;
+            if (!Number.isSafeInteger(effectiveQty) || effectiveQty <= 0) {
+              return yield* new ClaspActionError({
+                message: "Quantity per unit must be greater than zero",
+              });
+            }
+            const existingTarget = entry.recipe.find(
+              (line) => line.materialId === replacement.id
+            );
+            let mergedNotes = existingTarget?.notes ?? "";
+            if (mergedNotes.trim().length === 0) {
+              mergedNotes = oldLine.notes;
+            } else if (
+              oldLine.notes.trim().length > 0 &&
+              mergedNotes !== oldLine.notes
+            ) {
+              mergedNotes = `${mergedNotes} · ${oldLine.notes}`;
+            }
+            const nextRecipe = existingTarget
+              ? entry.recipe
+                  .filter((line) => line.materialId !== source.id)
+                  .map((line) =>
+                    line.materialId === replacement.id
+                      ? {
+                          ...line,
+                          qtyPerUnitMillis:
+                            line.qtyPerUnitMillis + effectiveQty,
+                          notes: mergedNotes,
+                        }
+                      : line
+                  )
+              : entry.recipe.map((line) =>
+                  line.materialId === source.id
+                    ? {
+                        ...line,
+                        materialId: replacement.id,
+                        qtyPerUnitMillis: effectiveQty,
+                      }
+                    : line
+                );
+            const stats = computeTestDesignStats(nextRecipe);
+            replacedDesignCount += 1;
+            updatedStatsByDesign.set(entry.design.id, stats);
+            nextDesigns.push({
+              ...entry,
+              recipe: nextRecipe,
+              unitCostMicros: stats.unitCostMicros,
+              canBuild: stats.canBuild,
+            });
+          }
+          designs = nextDesigns;
+          forecasts = forecasts.map((f) => {
+            const stats = updatedStatsByDesign.get(f.designId);
+            if (!stats) return f;
+            return {
+              ...f,
+              unitCostMicros: stats.unitCostMicros,
+              canBuild: stats.canBuild,
+              bottleneckMaterialNames: f.bottleneckMaterialNames.map((n) =>
+                n === source.name ? replacement.name : n
+              ),
+            };
+          });
+          materials = materials.filter((m) => m.id !== source.id);
+          materialsById.delete(source.id);
+          return {
+            deletedId: source.id,
+            deletedName: source.name,
+            replacementMaterialId: replacement.id,
+            replacementMaterialName: replacement.name,
+            replacedDesignCount,
+          };
+        }),
       addSupplier: (name) =>
         Effect.succeed({
           name: name.trim(),
@@ -1913,6 +2091,54 @@ export class DeleteMaterialCommand extends Command.Service<DeleteMaterialCommand
             ok: true as const,
             message: `Insumo «${res.name}» eliminado.`,
           }),
+          onFailure: (err) => ({ ok: false as const, message: err.message }),
+        });
+    })
+  );
+}
+
+const ReplaceMaterialDesignQuantityArgSchema = Schema.Struct({
+  designId: Schema.String,
+  qtyPerUnitMillis: Schema.Finite,
+});
+
+export class ReplaceAndDeleteMaterialCommand extends Command.Service<ReplaceAndDeleteMaterialCommand>()(
+  "warehouse/ReplaceAndDeleteMaterial",
+  {
+    args: {
+      materialId: Schema.String,
+      replacementMaterialId: Schema.String,
+      designQuantities: Schema.optional(
+        Schema.Array(ReplaceMaterialDesignQuantityArgSchema)
+      ),
+    },
+    success: SimpleMutationResultSchema,
+    invalidates: () => [WorkspaceQuery],
+  }
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const client = yield* ClaspClient;
+      return (payload) =>
+        Effect.match(client.replaceAndDeleteMaterial(payload), {
+          onSuccess: (res) => {
+            if (res.replacedDesignCount === 0) {
+              return {
+                ok: true as const,
+                message: `Insumo «${res.deletedName}» eliminado.`,
+              };
+            }
+            if (res.replacedDesignCount === 1) {
+              return {
+                ok: true as const,
+                message: `Reemplazamos «${res.deletedName}» por «${res.replacementMaterialName}» en 1 modelo y lo eliminamos.`,
+              };
+            }
+            return {
+              ok: true as const,
+              message: `Reemplazamos «${res.deletedName}» por «${res.replacementMaterialName}» en ${res.replacedDesignCount} modelos y lo eliminamos.`,
+            };
+          },
           onFailure: (err) => ({ ok: false as const, message: err.message }),
         });
     })
@@ -2742,6 +2968,7 @@ export const ClaspCommandsLayer = Layer.mergeAll(
   CreateMaterialCommand.layer,
   UpdateMaterialCommand.layer,
   DeleteMaterialCommand.layer,
+  ReplaceAndDeleteMaterialCommand.layer,
   AddSupplierCommand.layer,
   RecordPurchaseCommand.layer,
   RecordAdjustmentCommand.layer,

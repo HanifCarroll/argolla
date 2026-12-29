@@ -84,6 +84,15 @@ export const MaterialEditFormStateSchema = Schema.Struct({
 });
 export type MaterialEditFormState = typeof MaterialEditFormStateSchema.Type;
 
+export const MaterialDeleteFormStateSchema = Schema.Struct({
+  materialId: Schema.NullOr(Schema.String),
+  replacementMaterialId: Schema.String,
+  replacementMaterialQuery: Schema.String,
+  replacementPickerOpen: Schema.Boolean,
+  designQuantities: Schema.Record(Schema.String, Schema.String),
+});
+export type MaterialDeleteFormState = typeof MaterialDeleteFormStateSchema.Type;
+
 export const PurchaseFormStateSchema = Schema.Struct({
   materialId: Schema.NullOr(Schema.String),
   quantity: Schema.String,
@@ -267,7 +276,7 @@ export const AppModel = Schema.Struct({
   expandedMaterialActionsId: Schema.Option(Schema.String),
   materialForm: MaterialFormStateSchema,
   materialEditForm: MaterialEditFormStateSchema,
-  confirmDeleteMaterialId: Schema.NullOr(Schema.String),
+  materialDeleteForm: MaterialDeleteFormStateSchema,
   purchaseForm: PurchaseFormStateSchema,
   adjustmentForm: AdjustmentFormStateSchema,
   expandedHistoryMaterialId: Schema.NullOr(Schema.String),
@@ -375,6 +384,19 @@ export const AppMessage = UiSchema.TaggedEnum({
   RequestedConfirmDeleteMaterial: { materialId: Schema.String },
   CancelledDeleteMaterial: {},
   ConfirmedDeleteMaterial: { materialId: Schema.String },
+  ToggledDeleteReplacementPicker: { open: Schema.Boolean },
+  PickedDeleteReplacementMaterial: {
+    materialId: Schema.Option(Schema.String),
+  },
+  UpdatedDeleteReplacementQuery: {
+    query: Schema.String,
+    clearSelection: Schema.Boolean,
+  },
+  UpdatedDeleteReplacementDesignQty: {
+    designId: Schema.String,
+    value: Schema.String,
+  },
+  ConfirmedReplaceAndDeleteMaterial: {},
 
   OpenedMaterialEditor: { materialId: Schema.String },
   ClosedMaterialEditor: {},
@@ -608,6 +630,7 @@ export const AppMessage = UiSchema.TaggedEnum({
     resetScope: Schema.optional(
       Schema.Literals([
         "all",
+        "deleteMaterial",
         "sell",
         "finishedStockAdjust",
         "localTransfer",
@@ -639,6 +662,14 @@ export const EMPTY_MATERIAL_FORM: MaterialFormState = {
   copyPhotoFromMaterialId: null,
   copyPhotoPreviewUrl: null,
   preparingPhoto: false,
+};
+
+export const EMPTY_MATERIAL_DELETE_FORM: MaterialDeleteFormState = {
+  materialId: null,
+  replacementMaterialId: "",
+  replacementMaterialQuery: "",
+  replacementPickerOpen: false,
+  designQuantities: {},
 };
 
 export const EMPTY_MATERIAL_EDIT_FORM: MaterialEditFormState = {

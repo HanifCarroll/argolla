@@ -21,6 +21,8 @@ Quantities on the wire use integer `qtyMillis` (`1000 = 1.000` unit) and costs u
 - `PATCH /api/materials/:id` → `200 Material`
   - Payload: `{ name?, category?, supplierName?, supplierCode?, unit?, lowStockThresholdMillis?, currentUnitCostMicros?, notes?, photo? (upload or null to remove), archived? }`
 - `DELETE /api/materials/:id` → `200 { deletedId, name }` (rejects with `400` if referenced by an active Design Recipe or an active Commission)
+- `POST /api/materials/:id/replace-and-delete` → `200 { deletedId, deletedName, replacementMaterialId, replacementMaterialName, replacedDesignCount }` (atomically swaps active Design Recipe lines from `:id` to `replacementMaterialId`, merging overlapping lines by summing `qtyPerUnitMillis` and combining notes, then archives `:id` while keeping historical builds, sales, and purchase rollups intact; rejects `400` for self-replacement, archived target, active Commissions, or missing positive `designQuantities` when units differ, and `404` when source or target is missing or source is already archived)
+  - Payload: `{ replacementMaterialId, designQuantities?: Array<{ designId, qtyPerUnitMillis }> }`
 - `POST /api/suppliers` → `201 { name, suppliers }`
 - `GET /api/material-photos/:photoId` → `200` auth-gated image binary (`image/jpeg`, `image/png`, or `image/webp`)
 - `POST /api/materials/:id/purchases` → `201 { material, priceHistoryEntry, movement }`

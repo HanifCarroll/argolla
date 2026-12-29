@@ -115,6 +115,26 @@ export const DeleteMaterialResponseSchema = Schema.Struct({
   name: Schema.String,
 });
 
+export const ReplaceMaterialDesignQuantityPayloadSchema = Schema.Struct({
+  designId: Schema.String,
+  qtyPerUnitMillis: Schema.Finite,
+});
+
+export const ReplaceAndDeleteMaterialPayloadSchema = Schema.Struct({
+  replacementMaterialId: Schema.String,
+  designQuantities: Schema.optional(
+    Schema.Array(ReplaceMaterialDesignQuantityPayloadSchema)
+  ),
+});
+
+export const ReplaceAndDeleteMaterialResponseSchema = Schema.Struct({
+  deletedId: Schema.String,
+  deletedName: Schema.String,
+  replacementMaterialId: Schema.String,
+  replacementMaterialName: Schema.String,
+  replacedDesignCount: Schema.Finite,
+});
+
 export const CreateSupplierPayloadSchema = Schema.Struct({
   name: Schema.String,
 });
@@ -353,6 +373,22 @@ export class AppApi extends HttpApi.make("warehouse")
             ...DB_ERRORS,
           ],
         })
+      )
+      .add(
+        HttpApiEndpoint.post(
+          "replaceAndDelete",
+          "/api/materials/:id/replace-and-delete",
+          {
+            params: { id: Schema.String },
+            payload: ReplaceAndDeleteMaterialPayloadSchema,
+            success: ReplaceAndDeleteMaterialResponseSchema,
+            error: [
+              ValidationError.pipe(HttpApiSchema.status(400)),
+              NotFoundError.pipe(HttpApiSchema.status(404)),
+              ...DB_ERRORS,
+            ],
+          }
+        )
       )
       .add(
         HttpApiEndpoint.post("createSupplier", "/api/suppliers", {

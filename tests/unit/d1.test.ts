@@ -2384,4 +2384,485 @@ describe("Clasp D1 persistence and end-to-end HTTP workflows via Miniflare", () 
       await handler.dispose();
     }
   });
+
+  it("replaces and deletes materials atomically across recipes with merges, unit changes, and guards", async () => {
+    const layer = makeServerRouterLayer({
+      document: (rendered) =>
+        `<!doctype html><html><head>${rendered.head}</head><body><div id="app">${rendered.html}</div></body></html>`,
+    }).pipe(
+      Layer.provideMerge(
+        Layer.mergeAll(AppConfig.testLayer(), Db.fromD1(d1), Auth.testLayer())
+      )
+    );
+    const handler = HttpRouter.toWebHandler(layer, { disableLogger: true });
+    await handler.ready();
+
+    const createdMaterialIds: Array<string> = [];
+    const createdDesignIds: Array<string> = [];
+    const createdBuildIds: Array<string> = [];
+    const createdCommissionIds: Array<string> = [];
+
+    const postJson = async (urlPath: string, body: unknown) =>
+      await handler.handler(
+        new Request(`${ORIGIN}${urlPath}`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify(body),
+        })
+      );
+
+    try {
+      const createMat = async (payload: Record<string, unknown>) => {
+        const res = await postJson("/api/materials", payload);
+        expect(res.status).toBe(201);
+        const body = (await res.json()) as {
+          readonly id: string;
+          readonly name: string;
+        };
+        createdMaterialIds.push(body.id);
+        return body;
+      };
+
+      const createDesign = async (payload: Record<string, unknown>) => {
+        const res = await postJson("/api/designs", payload);
+        expect(res.status).toBe(201);
+        const body = (await res.json()) as {
+          readonly design: { readonly id: string; readonly name: string };
+        };
+        createdDesignIds.push(body.design.id);
+        return body;
+      };
+
+      // 1. Same-unit swap across 2 designs (one plain swap + one overlapping merge)
+      const oldPearl = await createMat({
+        name: "Replace Old Pearl",
+        category: "pearl",
+        supplierName: "Once Test",
+        supplierCode: "ROP-1",
+        unit: "pcs",
+        stockQtyMillis: toQtyMillis(50),
+        lowStockThresholdMillis: toQtyMillis(10),
+        currentUnitCostMicros: toCostMicros(100),
+      });
+      const newPearl = await createMat({
+        name: "Replace New Pearl",
+        category: "pearl",
+        supplierName: "Once Test",
+        supplierCode: "RNP-1",
+        unit: "pcs",
+        stockQtyMillis: toQtyMillis(40),
+        lowStockThresholdMillis: toQtyMillis(10),
+        currentUnitCostMicros: toCostMicros(250),
+      });
+      const chainCm = await createMat({
+        name: "Replace Chain Cm",
+        category: "chain",
+        supplierName: "Libertad Test",
+        supplierCode: "RCM-1",
+        unit: "cm",
+        stockQtyMillis: toQtyMillis(200),
+        lowStockThresholdMillis: toQtyMillis(20),
+        currentUnitCostMicros: toCostMicros(50),
+      });
+
+      const purchaseRes = await postJson(
+        `/api/materials/${oldPearl.id}/purchases`,
+        {
+          quantityMillis: toQtyMillis(10),
+          totalCostMicros: toCostMicros(1000),
+          notes: "Compra previa",
+        }
+      );
+      expect(purchaseRes.status).toBe(201);
+
+      const dSwap = await createDesign({
+        name: "Replace Design Swap",
+        category: "necklace",
+        retailPriceMicros: toCostMicros(10_000),
+        recipe: [
+          {
+            materialId: oldPearl.id,
+            qtyPerUnitMillis: toQtyMillis(10),
+            notes: "Nota vieja",
+          },
+        ],
+      });
+      const dMerge = await createDesign({
+        name: "Replace Design Merge",
+        category: "bracelet",
+        retailPriceMicros: toCostMicros(12_000),
+        recipe: [
+          {
+            materialId: oldPearl.id,
+            qtyPerUnitMillis: toQtyMillis(10),
+            notes: "Nota vieja merge",
+          },
+          {
+            materialId: newPearl.id,
+            qtyPerUnitMillis: toQtyMillis(4),
+            notes: "Nota nueva",
+          },
+        ],
+      });
+
+      // Log a historical build referencing oldPearl before replacing
+      const buildRes = await postJson("/api/builds", {
+        designId: dSwap.design.id,
+        quantityBuilt: 1,
+        notes: "Build previo al reemplazo",
+      });
+      expect(buildRes.status).toBe(201);
+      const buildBody = (await buildRes.json()) as {
+        readonly id: string;
+        readonly totalCostMicros: number;
+      };
+      createdBuildIds.push(buildBody.id);
+
+      // Snapshot purchase rollups before replacing
+      const wsBeforeRes = await handler.handler(
+        new Request(`${ORIGIN}/api/workspace`)
+      );
+      const wsBefore = (await wsBeforeRes.json()) as {
+        readonly materialPurchasesMonthlyRollups: ReadonlyArray<{
+          readonly monthKey: string;
+          readonly totalCostMicros: number;
+        }>;
+      };
+
+      // Guard: self-replacement -> 400
+      const selfRes = await postJson(
+        `/api/materials/${oldPearl.id}/replace-and-delete`,
+        { replacementMaterialId: oldPearl.id }
+      );
+      expect(selfRes.status).toBe(400);
+
+      // Guard: missing target -> 404
+      const missingTargetRes = await postJson(
+        `/api/materials/${oldPearl.id}/replace-and-delete`,
+        { replacementMaterialId: "mat-does-not-exist" }
+      );
+      expect(missingTargetRes.status).toBe(404);
+
+      // Guard: missing source -> 404
+      const missingSourceRes = await postJson(
+        "/api/materials/mat-does-not-exist/replace-and-delete",
+        { replacementMaterialId: newPearl.id }
+      );
+      expect(missingSourceRes.status).toBe(404);
+
+      // Guard: active pending catalog commission -> 400 and no partial swap
+      const catalogCommRes = await postJson("/api/commissions", {
+        clientName: "Clienta Catalog",
+        kind: "catalog",
+        designId: dSwap.design.id,
+        quantity: 1,
+        unitPriceMicros: toCostMicros(10_000),
+      });
+      expect(catalogCommRes.status).toBe(201);
+      const catalogComm = (await catalogCommRes.json()) as {
+        readonly id: string;
+      };
+      createdCommissionIds.push(catalogComm.id);
+
+      const blockedCatalogRes = await postJson(
+        `/api/materials/${oldPearl.id}/replace-and-delete`,
+        { replacementMaterialId: newPearl.id }
+      );
+      expect(blockedCatalogRes.status).toBe(400);
+
+      // Cancel catalog commission so we can test custom commission guard next
+      const cancelCatalogRes = await postJson(
+        `/api/commissions/${catalogComm.id}/cancel`,
+        {}
+      );
+      expect(cancelCatalogRes.status).toBe(200);
+
+      // Guard: active custom commission -> 400 and no partial swap
+      const customCommRes = await postJson("/api/commissions", {
+        clientName: "Clienta Custom",
+        kind: "custom",
+        title: "Pieza custom guard",
+        quantity: 1,
+        unitPriceMicros: toCostMicros(15_000),
+        materials: [
+          {
+            materialId: oldPearl.id,
+            qtyMillis: toQtyMillis(2),
+          },
+        ],
+      });
+      expect(customCommRes.status).toBe(201);
+      const customComm = (await customCommRes.json()) as {
+        readonly id: string;
+      };
+      createdCommissionIds.push(customComm.id);
+
+      const blockedCustomRes = await postJson(
+        `/api/materials/${oldPearl.id}/replace-and-delete`,
+        { replacementMaterialId: newPearl.id }
+      );
+      expect(blockedCustomRes.status).toBe(400);
+
+      // Verify zero partial changes occurred while blocked
+      const wsBlockedRes = await handler.handler(
+        new Request(`${ORIGIN}/api/workspace`)
+      );
+      const wsBlocked = (await wsBlockedRes.json()) as {
+        readonly materials: ReadonlyArray<{ readonly id: string }>;
+        readonly designs: ReadonlyArray<{
+          readonly design: { readonly id: string };
+          readonly recipe: ReadonlyArray<{ readonly materialId: string }>;
+        }>;
+      };
+      expect(
+        wsBlocked.materials.some((m) => m.id === oldPearl.id)
+      ).toBeTruthy();
+      expect(
+        wsBlocked.designs
+          .find((d) => d.design.id === dSwap.design.id)
+          ?.recipe.map((l) => l.materialId)
+      ).toEqual([oldPearl.id]);
+
+      const cancelCustomRes = await postJson(
+        `/api/commissions/${customComm.id}/cancel`,
+        {}
+      );
+      expect(cancelCustomRes.status).toBe(200);
+
+      // Now perform the same-unit replace and delete
+      const replaceRes = await postJson(
+        `/api/materials/${oldPearl.id}/replace-and-delete`,
+        { replacementMaterialId: newPearl.id }
+      );
+      expect(replaceRes.status).toBe(200);
+      expect(await replaceRes.json()).toEqual({
+        deletedId: oldPearl.id,
+        deletedName: "Replace Old Pearl",
+        replacementMaterialId: newPearl.id,
+        replacementMaterialName: "Replace New Pearl",
+        replacedDesignCount: 2,
+      });
+
+      // Verify archived source cannot be replaced again (404) or used as target (400)
+      const repeatSourceRes = await postJson(
+        `/api/materials/${oldPearl.id}/replace-and-delete`,
+        { replacementMaterialId: newPearl.id }
+      );
+      expect(repeatSourceRes.status).toBe(404);
+
+      const archivedTargetRes = await postJson(
+        `/api/materials/${newPearl.id}/replace-and-delete`,
+        { replacementMaterialId: oldPearl.id }
+      );
+      expect(archivedTargetRes.status).toBe(400);
+
+      // Verify workspace reflects swapped recipes, merged quantities, recalculated costs, and intact history
+      const wsAfterRes = await handler.handler(
+        new Request(`${ORIGIN}/api/workspace`)
+      );
+      const wsAfter = (await wsAfterRes.json()) as {
+        readonly materials: ReadonlyArray<{ readonly id: string }>;
+        readonly designs: ReadonlyArray<{
+          readonly design: { readonly id: string };
+          readonly recipe: ReadonlyArray<{
+            readonly materialId: string;
+            readonly qtyPerUnitMillis: number;
+            readonly notes: string;
+          }>;
+          readonly unitCostMicros: number;
+          readonly canBuild: number;
+        }>;
+        readonly recentBuilds: ReadonlyArray<{
+          readonly id: string;
+          readonly totalCostMicros: number;
+        }>;
+        readonly materialPurchasesMonthlyRollups: ReadonlyArray<{
+          readonly monthKey: string;
+          readonly totalCostMicros: number;
+        }>;
+      };
+      expect(wsAfter.materials.some((m) => m.id === oldPearl.id)).toBeFalsy();
+      expect(wsAfter.materialPurchasesMonthlyRollups).toEqual(
+        wsBefore.materialPurchasesMonthlyRollups
+      );
+      expect(
+        wsAfter.recentBuilds.find((b) => b.id === buildBody.id)?.totalCostMicros
+      ).toBe(buildBody.totalCostMicros);
+
+      const updatedSwap = wsAfter.designs.find(
+        (d) => d.design.id === dSwap.design.id
+      );
+      expect(updatedSwap?.recipe).toEqual([
+        {
+          designId: dSwap.design.id,
+          materialId: newPearl.id,
+          qtyPerUnitMillis: toQtyMillis(10),
+          notes: "Nota vieja",
+        },
+      ]);
+      expect(updatedSwap?.unitCostMicros).toBe(toCostMicros(2500));
+      expect(updatedSwap?.canBuild).toBe(4);
+
+      const updatedMerge = wsAfter.designs.find(
+        (d) => d.design.id === dMerge.design.id
+      );
+      expect(updatedMerge?.recipe).toEqual([
+        {
+          designId: dMerge.design.id,
+          materialId: newPearl.id,
+          qtyPerUnitMillis: toQtyMillis(14),
+          notes: "Nota nueva · Nota vieja merge",
+        },
+      ]);
+      expect(updatedMerge?.unitCostMicros).toBe(toCostMicros(3500));
+      expect(updatedMerge?.canBuild).toBe(2);
+
+      // 2. Different-unit swap (pcs -> cm): add chainCm to dSwap first to also test merge on unit change
+      const putRecipeRes = await handler.handler(
+        new Request(`${ORIGIN}/api/designs/${dSwap.design.id}/recipe`, {
+          method: "PUT",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            lines: [
+              {
+                materialId: newPearl.id,
+                qtyPerUnitMillis: toQtyMillis(10),
+                notes: "Pearl note",
+              },
+              {
+                materialId: chainCm.id,
+                qtyPerUnitMillis: toQtyMillis(20),
+                notes: "Chain note",
+              },
+            ],
+          }),
+        })
+      );
+      expect(putRecipeRes.status).toBe(200);
+
+      // Missing designQuantities -> 400
+      const diffMissingRes = await postJson(
+        `/api/materials/${newPearl.id}/replace-and-delete`,
+        { replacementMaterialId: chainCm.id }
+      );
+      expect(diffMissingRes.status).toBe(400);
+
+      // Incomplete designQuantities -> 400
+      const diffIncompleteRes = await postJson(
+        `/api/materials/${newPearl.id}/replace-and-delete`,
+        {
+          replacementMaterialId: chainCm.id,
+          designQuantities: [
+            { designId: dSwap.design.id, qtyPerUnitMillis: toQtyMillis(15) },
+          ],
+        }
+      );
+      expect(diffIncompleteRes.status).toBe(400);
+
+      // Invalid non-positive qty -> 400
+      const diffInvalidRes = await postJson(
+        `/api/materials/${newPearl.id}/replace-and-delete`,
+        {
+          replacementMaterialId: chainCm.id,
+          designQuantities: [
+            { designId: dSwap.design.id, qtyPerUnitMillis: 0 },
+            { designId: dMerge.design.id, qtyPerUnitMillis: toQtyMillis(30) },
+          ],
+        }
+      );
+      expect(diffInvalidRes.status).toBe(400);
+
+      // Complete valid quantities -> 200 (merges into chainCm on dSwap: 20 + 15 = 35 cm)
+      const diffOkRes = await postJson(
+        `/api/materials/${newPearl.id}/replace-and-delete`,
+        {
+          replacementMaterialId: chainCm.id,
+          designQuantities: [
+            { designId: dSwap.design.id, qtyPerUnitMillis: toQtyMillis(15) },
+            { designId: dMerge.design.id, qtyPerUnitMillis: toQtyMillis(30) },
+          ],
+        }
+      );
+      expect(diffOkRes.status).toBe(200);
+
+      const wsDiffRes = await handler.handler(
+        new Request(`${ORIGIN}/api/workspace`)
+      );
+      const wsDiff = (await wsDiffRes.json()) as {
+        readonly materials: ReadonlyArray<{ readonly id: string }>;
+        readonly designs: ReadonlyArray<{
+          readonly design: { readonly id: string };
+          readonly recipe: ReadonlyArray<{
+            readonly materialId: string;
+            readonly qtyPerUnitMillis: number;
+            readonly notes: string;
+          }>;
+          readonly unitCostMicros: number;
+        }>;
+      };
+      expect(wsDiff.materials.some((m) => m.id === newPearl.id)).toBeFalsy();
+      expect(
+        wsDiff.designs.find((d) => d.design.id === dSwap.design.id)?.recipe
+      ).toEqual([
+        {
+          designId: dSwap.design.id,
+          materialId: chainCm.id,
+          qtyPerUnitMillis: toQtyMillis(35),
+          notes: "Chain note · Pearl note",
+        },
+      ]);
+      expect(
+        wsDiff.designs.find((d) => d.design.id === dMerge.design.id)?.recipe
+      ).toEqual([
+        {
+          designId: dMerge.design.id,
+          materialId: chainCm.id,
+          qtyPerUnitMillis: toQtyMillis(30),
+          notes: "Nota nueva · Nota vieja merge",
+        },
+      ]);
+    } finally {
+      const cleanupStmts = [
+        ...createdCommissionIds.map((cid) =>
+          d1
+            .prepare("DELETE FROM commission_materials WHERE commission_id = ?")
+            .bind(cid)
+        ),
+        ...createdCommissionIds.map((cid) =>
+          d1.prepare("DELETE FROM commissions WHERE id = ?").bind(cid)
+        ),
+        ...createdBuildIds.map((bid) =>
+          d1
+            .prepare("DELETE FROM build_material_snapshots WHERE build_id = ?")
+            .bind(bid)
+        ),
+        ...createdBuildIds.map((bid) =>
+          d1.prepare("DELETE FROM builds WHERE id = ?").bind(bid)
+        ),
+        ...createdDesignIds.map((did) =>
+          d1.prepare("DELETE FROM recipe_lines WHERE design_id = ?").bind(did)
+        ),
+        ...createdDesignIds.map((did) =>
+          d1.prepare("DELETE FROM designs WHERE id = ?").bind(did)
+        ),
+        ...createdMaterialIds.map((mid) =>
+          d1
+            .prepare("DELETE FROM material_price_history WHERE material_id = ?")
+            .bind(mid)
+        ),
+        ...createdMaterialIds.map((mid) =>
+          d1
+            .prepare("DELETE FROM stock_movements WHERE material_id = ?")
+            .bind(mid)
+        ),
+        ...createdMaterialIds.map((mid) =>
+          d1.prepare("DELETE FROM materials WHERE id = ?").bind(mid)
+        ),
+      ];
+      if (cleanupStmts.length > 0) {
+        await d1.batch(cleanupStmts);
+      }
+      await handler.dispose();
+    }
+  });
 });
