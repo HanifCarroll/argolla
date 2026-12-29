@@ -673,6 +673,17 @@ export const EMPTY_WORKSPACE: WorkspaceSnapshot = {
   expensesHasMore: false,
 };
 
+const mergeTestRecipeNotes = (
+  existingNotes: string,
+  incomingNotes: string
+): string => {
+  if (existingNotes.trim().length === 0) return incomingNotes;
+  if (incomingNotes.trim().length === 0 || existingNotes === incomingNotes) {
+    return existingNotes;
+  }
+  return `${existingNotes} · ${incomingNotes}`;
+};
+
 export class ClaspClient extends Context.Service<
   ClaspClient,
   ClaspClientService
@@ -1392,6 +1403,12 @@ export class ClaspClient extends Context.Service<
             ])
           );
           const sameUnit = source.unit === replacement.unit;
+          if (sameUnit && qtyByDesign.size > 0) {
+            return yield* new ClaspActionError({
+              message:
+                "Como los dos insumos usan la misma unidad, no hace falta cambiar las cantidades. Actualizá e intentá de nuevo.",
+            });
+          }
           let replacedDesignCount = 0;
           const nextDesigns: Array<DesignWithRecipe> = [];
           const updatedStatsByDesign = new Map<
@@ -1421,14 +1438,14 @@ export class ClaspClient extends Context.Service<
             const existingTarget = entry.recipe.find(
               (line) => line.materialId === replacement.id
             );
-            let mergedNotes = existingTarget?.notes ?? "";
-            if (mergedNotes.trim().length === 0) {
-              mergedNotes = oldLine.notes;
-            } else if (
-              oldLine.notes.trim().length > 0 &&
-              mergedNotes !== oldLine.notes
-            ) {
-              mergedNotes = `${mergedNotes} · ${oldLine.notes}`;
+            const mergedNotes = mergeTestRecipeNotes(
+              existingTarget?.notes ?? "",
+              oldLine.notes
+            );
+            if (existingTarget && mergedNotes.length > 500) {
+              return yield* new ClaspActionError({
+                message: `Las notas combinadas en «${entry.design.name}» superan los 500 caracteres. Acortalas en el modelo antes de reemplazar el insumo.`,
+              });
             }
             const nextRecipe = existingTarget
               ? entry.recipe

@@ -833,7 +833,10 @@ export const parseSignedDecimal = (raw: string): Option.Option<number> => {
 };
 
 export const toQtyMillisChecked = (raw: string): Option.Option<number> =>
-  Option.map(parsePositiveDecimal(raw), toQtyMillis);
+  Option.filter(
+    Option.map(parsePositiveDecimal(raw), toQtyMillis),
+    (qty) => qty > 0
+  );
 
 export const toNonNegQtyMillisChecked = (raw: string): Option.Option<number> =>
   Option.map(parseNonNegativeDecimal(raw), toQtyMillis);

@@ -3417,5 +3417,186 @@ describe("Warehouse UI and PWA runtime", () => {
         )
       )
     );
+
+    // 4. Sub-milli decimal ("0.0004") is rejected client-side in Spanish
+    const tinyQtyCommands = ClaspCommandsLayer.pipe(
+      Layer.provide(
+        ClaspClient.testLayer({
+          suppliers: ["Once Perlas"],
+          materials: [pearl, diffUnitReplacement],
+          designs: [
+            {
+              design: {
+                id: "des-tiny",
+                name: "Pulsera Tiny",
+                sku: "",
+                category: "bracelet",
+                wholesalePriceMicros: null,
+                retailPriceMicros: toCostMicros(16_000),
+                finishedStockQty: 0,
+                localStockQty: 0,
+                notes: "",
+                createdAt: "2026-12-13T00:00:00.000Z",
+                updatedAt: "2026-12-13T00:00:00.000Z",
+                archivedAt: null,
+              },
+              recipe: [
+                {
+                  designId: "des-tiny",
+                  materialId: pearl.id,
+                  qtyPerUnitMillis: toQtyMillis(8),
+                  notes: "",
+                },
+              ],
+              photos: [],
+              unitCostMicros: toCostMicros(1200),
+              canBuild: 10,
+            },
+          ],
+        })
+      )
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play.click(
+          HtmlLocator.role("button", { name: /Perla de río 6 mm/u })
+        );
+        yield* play.click(HtmlLocator.role("button", { name: "Eliminar" }));
+
+        const picker = HtmlLocator.role("combobox", {
+          name: "Insumo de reemplazo",
+        });
+        yield* play.type(picker, "cadena");
+        yield* play.click(HtmlLocator.role("option", { name: /Cadena rolo/u }));
+        const qtyInput = HtmlLocator.role("spinbutton", {
+          name: "Cantidad de Cadena rolo para Pulsera Tiny",
+        });
+        yield* play.type(qtyInput, "0.0004");
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Reemplazar y eliminar" })
+        );
+        yield* play
+          .expect(
+            Locator.text(
+              "Indicá una cantidad válida de «Cadena rolo» para «Pulsera Tiny»."
+            )
+          )
+          .toExist();
+        yield* play
+          .expect(HtmlLocator.role("button", { name: /Perla de río 6 mm/u }))
+          .toExist();
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/materials" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            tinyQtyCommands
+          )
+        )
+      )
+    );
+
+    // 5. Open recipe editor closes on replacement so returning to the Design shows the swapped Material
+    const staleDraftCommands = ClaspCommandsLayer.pipe(
+      Layer.provide(
+        ClaspClient.testLayer({
+          suppliers: ["Once Perlas"],
+          materials: [pearl, sameUnitReplacement],
+          designs: [
+            {
+              design: {
+                id: "des-stale",
+                name: "Collar Stale",
+                sku: "",
+                category: "necklace",
+                wholesalePriceMicros: null,
+                retailPriceMicros: toCostMicros(28_000),
+                finishedStockQty: 0,
+                localStockQty: 0,
+                notes: "",
+                createdAt: "2026-12-13T00:00:00.000Z",
+                updatedAt: "2026-12-13T00:00:00.000Z",
+                archivedAt: null,
+              },
+              recipe: [
+                {
+                  designId: "des-stale",
+                  materialId: pearl.id,
+                  qtyPerUnitMillis: toQtyMillis(10),
+                  notes: "",
+                },
+              ],
+              photos: [],
+              unitCostMicros: toCostMicros(1500),
+              canBuild: 8,
+            },
+          ],
+        })
+      )
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play.click(
+          HtmlLocator.role("button", { name: /Collar Stale/u })
+        );
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Editar materiales" })
+        );
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Guardar materiales" }))
+          .toExist();
+
+        yield* play.click(
+          HtmlLocator.role("button", { name: /Perla de río 6 mm/u })
+        );
+        yield* play.click(HtmlLocator.role("button", { name: "Eliminar" }));
+        const picker = HtmlLocator.role("combobox", {
+          name: "Insumo de reemplazo",
+        });
+        yield* play.type(picker, "cultivada");
+        yield* play.click(
+          HtmlLocator.role("option", { name: /Perla cultivada 6 mm/u })
+        );
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Reemplazar y eliminar" })
+        );
+        yield* play
+          .expect(
+            Locator.text(
+              "Reemplazamos «Perla de río 6 mm» por «Perla cultivada 6 mm» en 1 modelo y lo eliminamos."
+            )
+          )
+          .toExist();
+
+        const router = yield* Router.Router;
+        yield* router.push(AppRoute.Designs());
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Guardar materiales" }))
+          .toBeAbsent();
+        yield* play.expect(Locator.text("Perla cultivada 6 mm")).toExist();
+        yield* play.expect(Locator.text("mat-pearl")).toBeAbsent();
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Editar materiales" })
+        );
+        yield* play.expect(Locator.text("Perla cultivada 6 mm (u.)")).toExist();
+        yield* play.expect(Locator.text("mat-pearl")).toBeAbsent();
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/designs" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            staleDraftCommands
+          )
+        )
+      )
+    );
   });
 });

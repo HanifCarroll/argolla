@@ -754,12 +754,24 @@ interface ReferencingDesignRow {
   readonly name: string;
 }
 
+const mergeRecipeLineNotes = (
+  existingNotes: string,
+  incomingNotes: string
+): string => {
+  if (existingNotes.trim().length === 0) return incomingNotes;
+  if (incomingNotes.trim().length === 0 || existingNotes === incomingNotes) {
+    return existingNotes;
+  }
+  return `${existingNotes} · ${incomingNotes}`;
+};
+
 interface ReplaceReferencingDesignRow {
   readonly design_id: string;
   readonly design_name: string;
   readonly old_qty_per_unit_millis: number;
   readonly old_notes: string;
   readonly existing_target_qty_per_unit_millis: number | null;
+  readonly existing_target_notes: string | null;
 }
 
 interface BuildRow {
@@ -2502,6 +2514,12 @@ const makeD1Service = (
                           cm.material_id = materials.id
                           OR (c.kind = ${"catalog"} AND c.status = ${"pending"} AND rl.material_id = materials.id)
                         )
+                    )
+                    OR EXISTS (
+                      SELECT 1
+                      FROM recipe_lines rl
+                      INNER JOIN designs d ON d.id = rl.design_id
+                      WHERE rl.material_id = materials.id AND d.archived_at IS NULL
                     ) THEN NULL
                     ELSE name
                   END
@@ -2517,7 +2535,7 @@ const makeD1Service = (
                 ? Effect.fail(
                     new ValidationError({
                       message:
-                        "No podés eliminar este insumo porque está en un encargo activo. Cancelá o entregá el encargo primero.",
+                        "No podés eliminar este insumo porque se usa en un modelo o encargo activo. Actualizá e intentá de nuevo.",
                     })
                   )
                 : Effect.fail(err)
@@ -2603,7 +2621,8 @@ const makeD1Service = (
                    d.name AS design_name,
                    rl.qty_per_unit_millis AS old_qty_per_unit_millis,
                    rl.notes AS old_notes,
-                   target.qty_per_unit_millis AS existing_target_qty_per_unit_millis
+                   target.qty_per_unit_millis AS existing_target_qty_per_unit_millis,
+                   target.notes AS existing_target_notes
             FROM recipe_lines rl
             INNER JOIN designs d ON d.id = rl.design_id AND d.archived_at IS NULL
             LEFT JOIN recipe_lines target
@@ -2614,12 +2633,20 @@ const makeD1Service = (
         );
 
         const sameUnit = existing.unit === replacement.unit;
+        if (sameUnit && quantityByDesign.size > 0) {
+          return yield* new ValidationError({
+            message:
+              "Como los dos insumos usan la misma unidad, no hace falta cambiar las cantidades. Actualizá e intentá de nuevo.",
+          });
+        }
         const swapPlans: Array<{
           readonly designId: string;
           readonly overrideQty: number | undefined;
         }> = [];
         for (const row of referencingDesigns) {
-          const overrideQty = quantityByDesign.get(row.design_id);
+          const overrideQty = sameUnit
+            ? undefined
+            : quantityByDesign.get(row.design_id);
           if (!sameUnit && overrideQty === undefined) {
             return yield* new ValidationError({
               message: `Como cambia la unidad, indicá la cantidad nueva para «${row.design_name}».`,
@@ -2631,6 +2658,15 @@ const makeD1Service = (
               row.existing_target_qty_per_unit_millis + effectiveQtyMillis,
               "Combined quantity per unit"
             );
+          }
+          if (
+            row.existing_target_notes !== null &&
+            mergeRecipeLineNotes(row.existing_target_notes, row.old_notes)
+              .length > MAX_NOTES_LEN
+          ) {
+            return yield* new ValidationError({
+              message: `Las notas combinadas en «${row.design_name}» superan los ${MAX_NOTES_LEN} caracteres. Acortalas en el modelo antes de reemplazar el insumo.`,
+            });
           }
           swapPlans.push({
             designId: row.design_id,
@@ -2686,16 +2722,13 @@ const makeD1Service = (
                   WHERE rl.design_id = ${plan.designId} AND rl.material_id = ${id}
                   ON CONFLICT(design_id, material_id) DO UPDATE SET
                     qty_per_unit_millis = recipe_lines.qty_per_unit_millis + excluded.qty_per_unit_millis,
-                    notes = substr(
-                      CASE
-                        WHEN trim(recipe_lines.notes) = '' THEN excluded.notes
-                        WHEN trim(excluded.notes) = '' THEN recipe_lines.notes
-                        WHEN recipe_lines.notes = excluded.notes THEN recipe_lines.notes
-                        ELSE recipe_lines.notes || ' · ' || excluded.notes
-                      END,
-                      1,
-                      ${MAX_NOTES_LEN}
-                    )
+                    notes = CASE
+                      WHEN trim(recipe_lines.notes) = '' THEN excluded.notes
+                      WHEN trim(excluded.notes) = '' THEN recipe_lines.notes
+                      WHEN recipe_lines.notes = excluded.notes THEN recipe_lines.notes
+                      WHEN length(recipe_lines.notes || ' · ' || excluded.notes) > ${MAX_NOTES_LEN} THEN NULL
+                      ELSE recipe_lines.notes || ' · ' || excluded.notes
+                    END
                 `
               );
             } else {
@@ -2711,28 +2744,32 @@ const makeD1Service = (
                   WHERE rl.design_id = ${plan.designId} AND rl.material_id = ${id}
                   ON CONFLICT(design_id, material_id) DO UPDATE SET
                     qty_per_unit_millis = recipe_lines.qty_per_unit_millis + excluded.qty_per_unit_millis,
-                    notes = substr(
-                      CASE
-                        WHEN trim(recipe_lines.notes) = '' THEN excluded.notes
-                        WHEN trim(excluded.notes) = '' THEN recipe_lines.notes
-                        WHEN recipe_lines.notes = excluded.notes THEN recipe_lines.notes
-                        ELSE recipe_lines.notes || ' · ' || excluded.notes
-                      END,
-                      1,
-                      ${MAX_NOTES_LEN}
-                    )
+                    notes = CASE
+                      WHEN trim(recipe_lines.notes) = '' THEN excluded.notes
+                      WHEN trim(excluded.notes) = '' THEN recipe_lines.notes
+                      WHEN recipe_lines.notes = excluded.notes THEN recipe_lines.notes
+                      WHEN length(recipe_lines.notes || ' · ' || excluded.notes) > ${MAX_NOTES_LEN} THEN NULL
+                      ELSE recipe_lines.notes || ' · ' || excluded.notes
+                    END
                 `
               );
             }
             stmts.push(
               sql`
                 DELETE FROM recipe_lines
-                WHERE design_id = ${plan.designId} AND material_id = ${id}
+                WHERE design_id = ${plan.designId}
+                  AND material_id = ${id}
+                  AND EXISTS (
+                    SELECT 1
+                    FROM designs d
+                    WHERE d.id = recipe_lines.design_id AND d.archived_at IS NULL
+                  )
               `,
               sql`
                 UPDATE designs
-                SET updated_at = ${replacedAt}
-                WHERE id = ${plan.designId} AND archived_at IS NULL
+                SET updated_at = ${replacedAt},
+                    name = CASE WHEN archived_at IS NOT NULL THEN NULL ELSE name END
+                WHERE id = ${plan.designId}
               `
             );
           }
@@ -2760,15 +2797,24 @@ const makeD1Service = (
         }).pipe(
           Effect.catchTag(
             "DbQueryError",
-            (err): Effect.Effect<never, ValidationError | DbError> =>
-              err.message.includes("NOT NULL constraint")
-                ? Effect.fail(
-                    new ValidationError({
-                      message:
-                        "No se pudo reemplazar y eliminar este insumo porque cambió mientras guardabas o está en un encargo activo. Actualizá e intentá de nuevo.",
-                    })
-                  )
-                : Effect.fail(err)
+            (err): Effect.Effect<never, ValidationError | DbError> => {
+              if (!err.message.includes("NOT NULL constraint")) {
+                return Effect.fail(err);
+              }
+              if (err.message.includes("recipe_lines.notes")) {
+                return Effect.fail(
+                  new ValidationError({
+                    message: `Las notas combinadas superan los ${MAX_NOTES_LEN} caracteres. Acortalas en el modelo antes de reemplazar el insumo.`,
+                  })
+                );
+              }
+              return Effect.fail(
+                new ValidationError({
+                  message:
+                    "No se pudo reemplazar y eliminar este insumo porque cambió mientras guardabas o está en un encargo activo. Actualizá e intentá de nuevo.",
+                })
+              );
+            }
           )
         );
 
@@ -3140,7 +3186,12 @@ const makeD1Service = (
             stmts.push(
               sql`
                 INSERT INTO recipe_lines (design_id, material_id, qty_per_unit_millis, notes)
-                VALUES (${id}, ${line.materialId}, ${line.qtyPerUnitMillis}, ${line.notes})
+                VALUES (
+                  ${id},
+                  (SELECT id FROM materials WHERE id = ${line.materialId} AND archived_at IS NULL),
+                  ${line.qtyPerUnitMillis},
+                  ${line.notes}
+                )
               `
             );
           }
@@ -3156,7 +3207,20 @@ const makeD1Service = (
             );
           }
           return sql.batch(stmts);
-        });
+        }).pipe(
+          Effect.catchTag(
+            "DbQueryError",
+            (err): Effect.Effect<never, ValidationError | DbError> =>
+              err.message.includes("NOT NULL constraint")
+                ? Effect.fail(
+                    new ValidationError({
+                      message:
+                        "Uno de los insumos elegidos fue eliminado o archivado. Actualizá e intentá de nuevo.",
+                    })
+                  )
+                : Effect.fail(err)
+          )
+        );
 
         return yield* getDesignWithRecipeEffect(id);
       }),
@@ -3278,12 +3342,30 @@ const makeD1Service = (
             stmts.push(
               sql`
                 INSERT INTO recipe_lines (design_id, material_id, qty_per_unit_millis, notes)
-                VALUES (${designId}, ${line.materialId}, ${line.qtyPerUnitMillis}, ${line.notes})
+                VALUES (
+                  ${designId},
+                  (SELECT id FROM materials WHERE id = ${line.materialId} AND archived_at IS NULL),
+                  ${line.qtyPerUnitMillis},
+                  ${line.notes}
+                )
               `
             );
           }
           return sql.batch(stmts);
-        });
+        }).pipe(
+          Effect.catchTag(
+            "DbQueryError",
+            (err): Effect.Effect<never, ValidationError | DbError> =>
+              err.message.includes("NOT NULL constraint")
+                ? Effect.fail(
+                    new ValidationError({
+                      message:
+                        "Uno de los insumos elegidos fue eliminado o archivado. Actualizá e intentá de nuevo.",
+                    })
+                  )
+                : Effect.fail(err)
+          )
+        );
 
         return yield* getDesignWithRecipeEffect(designId);
       }),
