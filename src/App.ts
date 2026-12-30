@@ -98,7 +98,6 @@ import {
   EMPTY_LOCAL_TRANSFER_FORM,
   EMPTY_SELL_FORM,
   computeMaterialUnitCostMicros,
-  effectiveDraftRecipeLines,
   formatInputMoney,
   formatInputQty,
   parsePositiveDecimal,
@@ -1378,6 +1377,7 @@ export const App = Html.component({
 
     PickedNewMaterialPhoto: ($, { file }) =>
       $.evolve({
+        ...CLEARED_CONFIRMATIONS,
         materialForm: { ...$.model.materialForm, preparingPhoto: true },
         statusBanner: Option.none(),
       }).run(
@@ -1411,6 +1411,7 @@ export const App = Html.component({
     ) => {
       if (!ok) {
         return $.evolve({
+          ...CLEARED_CONFIRMATIONS,
           materialForm: { ...$.model.materialForm, preparingPhoto: false },
           statusBanner: Option.match(error, {
             onNone: () =>
@@ -1420,6 +1421,7 @@ export const App = Html.component({
         });
       }
       return $.evolve({
+        ...CLEARED_CONFIRMATIONS,
         materialForm: {
           ...$.model.materialForm,
           preparingPhoto: false,
@@ -1453,6 +1455,7 @@ export const App = Html.component({
         });
       }
       return $.evolve({
+        ...CLEARED_CONFIRMATIONS,
         materialForm: { ...$.model.materialForm, savingCustomSupplier: true },
         statusBanner: Option.none(),
       }).run(
@@ -1465,6 +1468,7 @@ export const App = Html.component({
     CompletedAddSupplier: ($, { ok, name, suppliers, message }) => {
       if (!ok) {
         return $.evolve({
+          ...CLEARED_CONFIRMATIONS,
           materialForm: {
             ...$.model.materialForm,
             savingCustomSupplier: false,
@@ -1473,6 +1477,7 @@ export const App = Html.component({
         });
       }
       return $.evolve({
+        ...CLEARED_CONFIRMATIONS,
         optimisticSuppliers: [...suppliers],
         materialForm: {
           ...$.model.materialForm,
@@ -1773,6 +1778,7 @@ export const App = Html.component({
 
     PickedEditMaterialPhoto: ($, { file }) =>
       $.evolve({
+        ...CLEARED_CONFIRMATIONS,
         materialEditForm: {
           ...$.model.materialEditForm,
           preparingPhoto: true,
@@ -1806,6 +1812,7 @@ export const App = Html.component({
     ) => {
       if (!ok) {
         return $.evolve({
+          ...CLEARED_CONFIRMATIONS,
           materialEditForm: {
             ...$.model.materialEditForm,
             preparingPhoto: false,
@@ -1818,6 +1825,7 @@ export const App = Html.component({
         });
       }
       return $.evolve({
+        ...CLEARED_CONFIRMATIONS,
         materialEditForm: {
           ...$.model.materialEditForm,
           preparingPhoto: false,
@@ -2135,7 +2143,10 @@ export const App = Html.component({
         $.model.designForm.open &&
         $.model.designForm.anchorDesignId === designId
       ) {
-        return $.evolve({ designForm: EMPTY_DESIGN_FORM });
+        return $.evolve({
+          ...CLEARED_CONFIRMATIONS,
+          designForm: EMPTY_DESIGN_FORM,
+        });
       }
       const found = currentWorkspace($.queries.workspace, $.model).designs.find(
         (d) => d.design.id === designId
@@ -2165,6 +2176,7 @@ export const App = Html.component({
             notes: l.notes,
           })),
         },
+        ...CLEARED_CONFIRMATIONS,
       });
     },
 
@@ -2288,6 +2300,7 @@ export const App = Html.component({
         });
       }
       return $.evolve({
+        ...CLEARED_CONFIRMATIONS,
         designForm: { ...$.model.designForm, savingCustomType: true },
         statusBanner: Option.none(),
       }).run(
@@ -2300,11 +2313,13 @@ export const App = Html.component({
     CompletedAddDesignType: ($, { ok, name, customDesignTypes, message }) => {
       if (!ok) {
         return $.evolve({
+          ...CLEARED_CONFIRMATIONS,
           designForm: { ...$.model.designForm, savingCustomType: false },
           statusBanner: failBanner(message),
         });
       }
       return $.evolve({
+        ...CLEARED_CONFIRMATIONS,
         optimisticDesignTypes: [...customDesignTypes],
         designForm: {
           ...$.model.designForm,
@@ -2328,6 +2343,7 @@ export const App = Html.component({
       const accepted = files.slice(0, remaining);
       if (accepted.length === 0) return $.model;
       return $.evolve({
+        ...CLEARED_CONFIRMATIONS,
         designForm: { ...$.model.designForm, preparingPhotos: true },
         statusBanner:
           files.length > remaining
@@ -2358,6 +2374,7 @@ export const App = Html.component({
         MAX_DESIGN_PHOTOS
       );
       return $.evolve({
+        ...CLEARED_CONFIRMATIONS,
         designForm: {
           ...$.model.designForm,
           photos: merged,
@@ -2595,6 +2612,7 @@ export const App = Html.component({
       );
       if (!found) return $.model;
       return $.evolve({
+        ...CLEARED_CONFIRMATIONS,
         designBrowseState: ensureDesignDetailState(
           $.model.designBrowseState,
           designId
@@ -2709,6 +2727,7 @@ export const App = Html.component({
         (d) => d.design.id === designId
       );
       return $.evolve({
+        ...CLEARED_CONFIRMATIONS,
         designBrowseState: ensureDesignDetailState(
           $.model.designBrowseState,
           designId
@@ -2892,7 +2911,7 @@ export const App = Html.component({
           statusBanner: clearSalesErrorBanner($.model),
           salesRetryAppend: false,
           salesRequestSeq: nextSeq,
-          confirmingVoidSaleId: null,
+          ...CLEARED_CONFIRMATIONS,
         });
       }
       return $.evolve({
@@ -2903,7 +2922,7 @@ export const App = Html.component({
         statusBanner: clearSalesErrorBanner($.model),
         salesRetryAppend: false,
         salesRequestSeq: nextSeq,
-        confirmingVoidSaleId: null,
+        ...CLEARED_CONFIRMATIONS,
       }).run(
         LoadSalesCommand.make({
           requestSeq: nextSeq,
@@ -2939,8 +2958,7 @@ export const App = Html.component({
           expensesLoadError: null,
           expensesRetryAppend: false,
           expensesRequestSeq: nextExpSeq,
-          confirmingVoidSaleId: null,
-          confirmingVoidExpenseId: null,
+          ...CLEARED_CONFIRMATIONS,
         });
       }
       if (activeMonth === null) {
@@ -2957,8 +2975,7 @@ export const App = Html.component({
           expensesLoadError: null,
           expensesRetryAppend: false,
           expensesRequestSeq: nextExpSeq,
-          confirmingVoidSaleId: null,
-          confirmingVoidExpenseId: null,
+          ...CLEARED_CONFIRMATIONS,
         }).run(
           LoadSalesCommand.make({
             requestSeq: nextSeq,
@@ -2984,8 +3001,7 @@ export const App = Html.component({
         expensesLoadError: null,
         expensesRetryAppend: false,
         expensesRequestSeq: nextExpSeq,
-        confirmingVoidSaleId: null,
-        confirmingVoidExpenseId: null,
+        ...CLEARED_CONFIRMATIONS,
       }).run(
         LoadSalesCommand.make({
           requestSeq: nextSeq,
@@ -3683,29 +3699,20 @@ export const App = Html.component({
         });
       }
 
-      const effectiveLines = effectiveDraftRecipeLines(
+      const materialsResult = parseRecipeSubmission(
         form.materials,
         form.addMaterialId,
         form.addQty
       );
-      const parsedMaterials: Array<{
-        readonly materialId: string;
-        readonly qtyMillis: number;
-      }> = [];
-      for (const line of effectiveLines) {
-        const lineQtyOpt = toQtyMillisChecked(line.qty);
-        if (Option.isNone(lineQtyOpt)) {
-          return $.evolve({
-            statusBanner: failBanner(
-              "Revisá las cantidades de los insumos elegidos."
-            ),
-          });
-        }
-        parsedMaterials.push({
-          materialId: line.materialId,
-          qtyMillis: lineQtyOpt.value,
+      if (!materialsResult.ok) {
+        return $.evolve({
+          statusBanner: failBanner(materialsResult.message),
         });
       }
+      const parsedMaterials = materialsResult.lines.map((line) => ({
+        materialId: line.materialId,
+        qtyMillis: line.qtyPerUnitMillis,
+      }));
 
       const manualCostRaw = form.manualCost.trim();
       let manualCostMicros = 0;

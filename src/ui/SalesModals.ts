@@ -22,10 +22,45 @@ import {
   formatMaterialOptionLabel,
   parseStrictPositiveInt,
   toCostMicrosChecked,
+  toQtyMillisChecked,
   type CommissionFormState,
   type ViewModel,
 } from "./model.ts";
 import { renderRequiredLabel } from "./shared.ts";
+
+const computeCommissionMissingFields = (
+  form: CommissionFormState,
+  qtyOpt: Option.Option<number>,
+  unitPriceOpt: Option.Option<number>
+): ReadonlyArray<string> => {
+  const missing: Array<string> = [];
+  if (form.clientName.trim().length === 0) missing.push("clienta");
+  if (form.kind === "custom" && form.title.trim().length === 0) {
+    missing.push("descripción");
+  }
+  if (Option.isNone(qtyOpt)) missing.push("cantidad");
+  if (Option.isNone(unitPriceOpt)) missing.push("precio unitario");
+  if (form.kind === "custom") {
+    const pendingMatId = form.addMaterialId.trim();
+    const pendingQtyRaw = form.addQty.trim();
+    if (pendingMatId.length > 0 && pendingQtyRaw.length === 0) {
+      missing.push("cantidad del insumo elegido");
+    } else if (
+      pendingMatId.length > 0 &&
+      Option.isNone(toQtyMillisChecked(pendingQtyRaw))
+    ) {
+      missing.push("cantidad del insumo elegido");
+    } else if (pendingMatId.length === 0 && pendingQtyRaw.length > 0) {
+      missing.push("insumo para esa cantidad");
+    }
+    if (
+      form.materials.some((line) => Option.isNone(toQtyMillisChecked(line.qty)))
+    ) {
+      missing.push("cantidades de insumos");
+    }
+  }
+  return missing;
+};
 
 export const hasStaleRefresh = (model: ViewModel): boolean =>
   Boolean(model.staleRefreshError);
@@ -671,13 +706,13 @@ export function renderCommissionModal(h: Html.H<AppMessage>, model: ViewModel) {
     manualCostMicros
   );
   const estimatedProfitMicros = totalPriceMicros - estimatedCostMicros;
+  const missingFields = computeCommissionMissingFields(
+    form,
+    qtyOpt,
+    unitPriceOpt
+  );
   const canSubmit =
-    !model.busy &&
-    !hasStaleRefresh(model) &&
-    form.clientName.trim().length > 0 &&
-    (form.kind === "catalog" || form.title.trim().length > 0) &&
-    Option.isSome(qtyOpt) &&
-    Option.isSome(unitPriceOpt);
+    !model.busy && !hasStaleRefresh(model) && missingFields.length === 0;
 
   return h.div
     .attr("role", "dialog")
@@ -917,24 +952,11 @@ export function renderCommissionModal(h: Html.H<AppMessage>, model: ViewModel) {
           !canSubmit && !model.busy && !hasStaleRefresh(model)
             ? h.p.class("text-xs text-muted-foreground").children(
                 (() => {
-                  const missing: Array<string> = [];
-                  if (form.clientName.trim().length === 0)
-                    missing.push("clienta");
-                  if (
-                    form.kind === "custom" &&
-                    form.title.trim().length === 0
-                  ) {
-                    missing.push("descripción");
-                  }
-                  if (Option.isNone(qtyOpt)) missing.push("cantidad");
-                  if (Option.isNone(unitPriceOpt)) {
-                    missing.push("precio unitario");
-                  }
-                  const last = missing.at(-1) ?? "";
+                  const last = missingFields.at(-1) ?? "";
                   const formatted =
-                    missing.length <= 1
+                    missingFields.length <= 1
                       ? last
-                      : `${missing.slice(0, -1).join(", ")} y ${last}`;
+                      : `${missingFields.slice(0, -1).join(", ")} y ${last}`;
                   return `Completá ${formatted} para guardar el encargo.`;
                 })()
               )

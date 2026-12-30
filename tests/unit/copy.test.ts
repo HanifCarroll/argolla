@@ -44,6 +44,13 @@ const ENGLISH_LEAK_PATTERNS: ReadonlyArray<RegExp> = [
   /\bsomething went wrong\b/iu,
   /\bplease try again\b/iu,
   /^unknown$/iu,
+  /\btypeerror:/iu,
+  /\bsyntaxerror:/iu,
+  /\bd1 binding\b/iu,
+  /\bsqlite_/iu,
+  /\bd1_/iu,
+  /\berror!/iu,
+  /\bla acción falló\b/iu,
 ];
 
 const TERMINOLOGY_DRIFT_PATTERNS: ReadonlyArray<RegExp> = [
@@ -51,7 +58,7 @@ const TERMINOLOGY_DRIFT_PATTERNS: ReadonlyArray<RegExp> = [
   /stock listo/iu,
   /stock disponible/iu,
   /\ben stock(?!\s+bajo)\b/iu,
-  /\breceta\b/iu,
+  /\brecetas?\b/iu,
 ];
 
 const BANNED_LEGACY_STRINGS = [
@@ -323,6 +330,11 @@ describe("es-AR copy catalog and AST fence", () => {
       ["src/ui/DesignsView.ts", "Editar receta"],
       ["src/ui/StockView.ts", "Elige una pieza o guarda los cambios."],
       ["src/ui/StockView.ts", "Something went wrong. Please try again."],
+      ["src/ui/LoginView.ts", "TypeError: Cannot read properties of undefined"],
+      ["src/ui/LoginView.ts", "D1 binding unavailable"],
+      ["src/ui/LoginView.ts", "SQLITE_CONSTRAINT: expenses.id"],
+      ["src/ui/DesignsView.ts", "Editar recetas"],
+      ["src/ui/StockView.ts", "Error! La acción falló"],
     ];
 
     for (const [relPath, sample] of badSamples) {

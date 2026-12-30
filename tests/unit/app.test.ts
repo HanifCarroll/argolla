@@ -4965,6 +4965,121 @@ describe("Warehouse UI and PWA runtime", () => {
           story.send(AppMessage.ChangedRoute({ route: AppRoute.Home() }));
           expect(story.model.confirmingCancelCommissionId).toBeNull();
 
+          // R3-1: custom-type save/failure, draft photo prep failure, and sales filters clear confirmations
+          story.send(
+            AppMessage.RequestedConfirmDeleteDesignPhoto({
+              designId: "des-r2-1",
+              photoId: "pho-r2-1",
+            })
+          );
+          story.send(
+            AppMessage.CompletedAddDesignType({
+              ok: false,
+              name: "",
+              customDesignTypes: [],
+              message: COPY_ERRORS.serverError,
+            })
+          );
+          expect(story.model.confirmingDeleteDesignPhoto).toBeNull();
+
+          story.send(
+            AppMessage.RequestedConfirmDeleteDesignPhoto({
+              designId: "des-r2-1",
+              photoId: "pho-r2-1",
+            })
+          );
+          story.send(
+            AppMessage.CompletedPrepareDesignPhotos({
+              photos: [],
+              failedCount: 1,
+            })
+          );
+          expect(story.model.confirmingDeleteDesignPhoto).toBeNull();
+
+          story.send(
+            AppMessage.RequestedConfirmVoidExpense({ expenseId: "exp-1" })
+          );
+          story.send(
+            AppMessage.SelectedSalesChannelFilter({ channel: "direct" })
+          );
+          expect(story.model.confirmingVoidExpenseId).toBeNull();
+          story.resolve(LoadSalesCommand, {
+            ok: true as const,
+            requestSeq: 1,
+            sales: [],
+            hasMore: false,
+            append: false,
+          });
+
+          story.send(
+            AppMessage.RequestedConfirmCancelCommission({
+              commissionId: "com-1",
+            })
+          );
+          story.send(
+            AppMessage.SelectedSalesMonthFilter({ monthKey: "2026-12" })
+          );
+          expect(story.model.confirmingCancelCommissionId).toBeNull();
+          story.resolve(LoadSalesCommand, {
+            ok: true as const,
+            requestSeq: 2,
+            sales: [],
+            hasMore: false,
+            append: false,
+          });
+          story.resolve(LoadExpensesCommand, {
+            ok: true as const,
+            requestSeq: 1,
+            expenses: [],
+            hasMore: false,
+            append: false,
+          });
+
+          // G3: CompletedMutation failure clears active confirmation directly
+          story.send(
+            AppMessage.RequestedConfirmCancelCommission({
+              commissionId: "com-1",
+            })
+          );
+          story.send(
+            AppMessage.CompletedMutation({
+              ok: false,
+              message: COPY_ERRORS.serverError,
+              resetScope: "commission",
+            })
+          );
+          expect(story.model.confirmingCancelCommissionId).toBeNull();
+
+          // R3-2: direct SubmittedCommission rejects pending material with blank qty
+          story.send(AppMessage.OpenedCommissionModal({ kind: "custom" }));
+          story.send(
+            AppMessage.UpdatedCommissionField({
+              field: "clientName",
+              value: "Sofi",
+            })
+          );
+          story.send(
+            AppMessage.UpdatedCommissionField({
+              field: "title",
+              value: "Collar único",
+            })
+          );
+          story.send(
+            AppMessage.UpdatedCommissionField({
+              field: "unitPrice",
+              value: "15000",
+            })
+          );
+          story.send(
+            AppMessage.SelectedCommissionMaterialOption({
+              materialId: sampleMat.id,
+            })
+          );
+          story.send(AppMessage.SubmittedCommission());
+          expect(Option.getOrNull(story.model.statusBanner)?.message).toBe(
+            "Ingresá una cantidad mayor a 0 para el insumo elegido (o limpialo antes de guardar)."
+          );
+
           // Voided sale never renders confirmation bar even if state holds its ID
           story.send(AppMessage.ChangedRoute({ route: AppRoute.Stock() }));
           story.send(AppMessage.SelectedStockTabMode({ mode: "sold" }));
@@ -5089,6 +5204,28 @@ describe("Warehouse UI and PWA runtime", () => {
             HtmlLocator.role("spinbutton", { name: "Cantidad de insumo" })
           )
           .toHaveAttribute("aria-required", "true");
+        yield* play.type(
+          HtmlLocator.role("textbox", { name: "Clienta" }),
+          "Sofi"
+        );
+        yield* play.type(
+          HtmlLocator.role("textbox", { name: "Descripción de la pieza" }),
+          "Collar único"
+        );
+        yield* play.type(
+          HtmlLocator.role("spinbutton", { name: "Precio unitario ($)" }),
+          "15000"
+        );
+        yield* play
+          .expect(
+            Locator.text(
+              "Completá cantidad del insumo elegido para guardar el encargo."
+            )
+          )
+          .toExist();
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Guardar encargo" }))
+          .toBeDisabled();
         yield* play.type(
           HtmlLocator.role("spinbutton", { name: "Cantidad de insumo" }),
           "2"
