@@ -228,6 +228,12 @@ const MaterialsHandlers = HttpApiBuilder.group(
           return yield* db.deleteMaterial(params.id);
         })
       )
+      .handle("replaceAndDelete", ({ params, payload }) =>
+        Effect.gen(function* () {
+          const db = yield* Db;
+          return yield* db.replaceAndDeleteMaterial(params.id, payload);
+        })
+      )
       .handle("createSupplier", ({ payload }) =>
         Effect.gen(function* () {
           const db = yield* Db;

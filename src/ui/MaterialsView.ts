@@ -1,14 +1,16 @@
-import { Button, FileDrop, Input } from "@effect/ui-kit";
+import { Button, Combobox, FileDrop, Input } from "@effect/ui-kit";
 import type { Html } from "@effect/ui/html";
-import { Option } from "effect";
+import { Function, Option } from "effect";
 
 import {
   CUSTOM_SUPPLIER_VALUE,
   MATERIAL_CATEGORIES,
   formatMoneyMicros,
+  formatQtyNumber,
   formatQtyWithUnit,
   formatUnitShort,
   toCostMicros,
+  type DesignWithRecipe,
   type Material,
   type MaterialCategory,
   type StockMovementKind,
@@ -27,10 +29,13 @@ import {
   makeChevronDownIcon,
   makeChevronRightIcon,
   makeMaterialsIcon,
+  makeSearchIcon,
 } from "./icons.ts";
 import {
   AppMessage,
   computeMaterialUnitCostMicros,
+  filterRecipeMaterials,
+  formatMaterialOptionLabel,
   parsePositiveDecimal,
   type ViewModel,
   type MaterialGroupMode,
@@ -947,9 +952,402 @@ const formatMaterialMeta = (m: Material, mode: MaterialGroupMode): string => {
   return CATEGORY_LABELS[m.category];
 };
 
+const renderDeleteMaterialPanel = (
+  h: Html.H<AppMessage>,
+  m: Material,
+  usedBy: ReadonlyArray<DesignWithRecipe>,
+  model: ViewModel
+) => {
+  if (usedBy.length === 0) {
+    return h.div
+      .class(
+        "flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/40 bg-danger/10 px-3.5 py-3 text-xs"
+      )
+      .children(
+        h.p
+          .class("font-medium text-danger")
+          .children(`¿Seguro que querés eliminar «${m.name}»?`),
+        h.div.class("flex items-center gap-2").children(
+          Button(h, {
+            props: { disabled: model.busy },
+            onPress: AppMessage.CancelledDeleteMaterial(),
+          })
+            .class(
+              "min-h-9 rounded-lg border border-border bg-surface px-3 font-semibold text-foreground hover:bg-muted"
+            )
+            .children("Cancelar"),
+          Button(h, {
+            props: { disabled: model.busy },
+            onPress: AppMessage.ConfirmedDeleteMaterial({
+              materialId: m.id,
+            }),
+          })
+            .class(
+              "min-h-9 rounded-lg bg-danger px-3.5 font-semibold text-white hover:opacity-95"
+            )
+            .children("Sí, eliminar")
+        )
+      );
+  }
+
+  const candidateMaterials = model.workspace.materials.filter(
+    (entry) => entry.id !== m.id
+  );
+  const firstDesignName = usedBy[0]?.design.name ?? "";
+  const usedByLabel =
+    usedBy.length === 1 ? `«${firstDesignName}»` : `${usedBy.length} modelos`;
+  const usedByPronoun = usedBy.length === 1 ? "ese modelo" : "esos modelos";
+
+  if (candidateMaterials.length === 0) {
+    return h.div
+      .class(
+        "space-y-3 rounded-xl border border-danger/40 bg-danger/10 px-3.5 py-3 text-xs"
+      )
+      .children(
+        h.p
+          .class("font-medium text-danger")
+          .children(
+            `«${m.name}» se usa en ${usedByLabel}. Primero agregá el insumo nuevo en Insumos para poder reemplazarlo y eliminarlo.`
+          ),
+        h.div.class("flex justify-end").children(
+          Button(h, {
+            props: { disabled: model.busy },
+            onPress: AppMessage.CancelledDeleteMaterial(),
+          })
+            .class(
+              "min-h-9 rounded-lg border border-border bg-surface px-3 font-semibold text-foreground hover:bg-muted"
+            )
+            .children("Cancelar")
+        )
+      );
+  }
+
+  const deleteForm = model.materialDeleteForm;
+  const candidatesById = new Map(
+    candidateMaterials.map((entry) => [entry.id, entry])
+  );
+  const selectedReplacement =
+    deleteForm.replacementMaterialId.length > 0
+      ? (candidatesById.get(deleteForm.replacementMaterialId) ?? null)
+      : null;
+  const allItems = candidateMaterials.map((entry) => ({
+    value: entry.id,
+    label: formatMaterialOptionLabel(entry),
+  }));
+  const filteredItems = filterRecipeMaterials(
+    candidateMaterials,
+    deleteForm.replacementMaterialQuery
+  ).map((entry) => ({
+    value: entry.id,
+    label: formatMaterialOptionLabel(entry),
+  }));
+  const sameUnit =
+    selectedReplacement !== null && selectedReplacement.unit === m.unit;
+  const overlappingEntries = selectedReplacement
+    ? usedBy.filter((entry) =>
+        entry.recipe.some((line) => line.materialId === selectedReplacement.id)
+      )
+    : [];
+  const overlapNames = overlappingEntries
+    .map((entry) => `«${entry.design.name}»`)
+    .join(", ");
+  const overlapVerb = overlappingEntries.length === 1 ? "ya usa" : "ya usan";
+
+  return h.div
+    .class(
+      "space-y-3 rounded-xl border border-danger/40 bg-danger/10 px-3.5 py-3 text-xs"
+    )
+    .children(
+      h.p
+        .class("font-medium text-danger")
+        .children(
+          `«${m.name}» se usa en ${usedByLabel}. Elegí el insumo que lo va a reemplazar en ${usedByPronoun} para poder eliminarlo.`
+        ),
+      Combobox(h, {
+        key: `delete-replace-combobox-${m.id}`,
+        props: {
+          open: deleteForm.replacementPickerOpen,
+          value:
+            deleteForm.replacementMaterialId === ""
+              ? null
+              : deleteForm.replacementMaterialId,
+          inputValue: deleteForm.replacementMaterialQuery,
+          items: allItems,
+          filteredItems,
+          autoHighlight: true,
+          openOnInputClick: true,
+          disabled: model.busy,
+          side: "bottom",
+          align: "start",
+          sideOffset: 6,
+          collisionAvoidance: {
+            side: "flip",
+            align: "shift",
+          },
+          collisionPadding: 12,
+          placeholder: "Buscá el insumo nuevo...",
+          dismissLabel: "Cerrar lista de insumos de reemplazo",
+        },
+        onEmit: {
+          RequestedOpen: () =>
+            AppMessage.ToggledDeleteReplacementPicker({ open: true }),
+          RequestedClose: () =>
+            AppMessage.ToggledDeleteReplacementPicker({ open: false }),
+          Picked: ({ value }) =>
+            AppMessage.PickedDeleteReplacementMaterial({
+              materialId:
+                typeof value === "string" && value.length > 0
+                  ? Option.some(value)
+                  : Option.none(),
+            }),
+          RequestedInputValue: ({ inputValue, reason }) =>
+            AppMessage.UpdatedDeleteReplacementQuery({
+              query: inputValue,
+              clearSelection:
+                reason === "input-change" ||
+                reason === "input-clear" ||
+                reason === "clear-press",
+            }),
+          Highlighted: Function.constUndefined,
+          Settled: Function.constUndefined,
+        },
+        view: (combobox) =>
+          h.div.class("w-full").children(
+            combobox
+              .inputGroup(
+                h.div.class(
+                  "flex min-h-10 w-full items-center gap-1.5 rounded-xl border border-border bg-surface pl-2.5 pr-1 text-foreground transition-colors focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20 data-[popup-open]:border-primary"
+                )
+              )
+              .children(
+                makeSearchIcon(h, "h-4 w-4 shrink-0 text-muted-foreground"),
+                combobox.input(
+                  h.input
+                    .attr("aria-label", "Insumo de reemplazo")
+                    .class(
+                      "min-h-10 min-w-0 flex-1 bg-transparent py-1.5 text-base text-foreground placeholder:text-muted-foreground focus:outline-none"
+                    )
+                ),
+                deleteForm.replacementMaterialQuery.length > 0 ||
+                  deleteForm.replacementMaterialId.length > 0
+                  ? combobox
+                      .clear({
+                        element: h.button
+                          .attr("aria-label", "Limpiar insumo de reemplazo")
+                          .class(
+                            "flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
+                          ),
+                        keepMounted: true,
+                      })
+                      ?.children("×")
+                  : null,
+                combobox
+                  .trigger(
+                    h.button
+                      .attr("aria-label", "Abrir lista de insumos de reemplazo")
+                      .class(
+                        "flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
+                      )
+                  )
+                  .children(
+                    combobox
+                      .icon(
+                        h.span.class(
+                          "inline-flex transition-transform data-[popup-open]:rotate-180"
+                        )
+                      )
+                      .children(makeChevronDownIcon(h, "h-4 w-4"))
+                  )
+              ),
+            combobox
+              .positioner(
+                h.div.class(
+                  "z-50 m-0 w-[min(calc(100vw-3rem),max(var(--anchor-width),22rem))] overflow-visible border-0 bg-transparent p-0"
+                )
+              )
+              .children(
+                combobox
+                  .popup(
+                    h.div.class(
+                      "overflow-hidden rounded-xl border border-border bg-surface text-foreground shadow-lg"
+                    )
+                  )
+                  .children(
+                    combobox
+                      .empty(
+                        h.div.class(
+                          "px-3 py-3 text-xs text-muted-foreground empty:hidden"
+                        )
+                      )
+                      .children("No encontramos insumos con ese texto."),
+                    combobox
+                      .list(
+                        h.div.class(
+                          "max-h-[min(15rem,calc(var(--available-height,15rem)-0.5rem))] divide-y divide-border/60 overflow-y-auto overscroll-contain"
+                        )
+                      )
+                      .children(
+                        ...combobox.items.map(({ value }) => {
+                          const mat = candidatesById.get(value);
+                          if (!mat) return null;
+                          const supplier = mat.supplierName.trim();
+                          const code = mat.supplierCode.trim();
+                          const metaLine = [
+                            formatUnitShort(mat.unit),
+                            supplier,
+                            code.length > 0 ? `#${code}` : "",
+                            `Stock: ${formatQtyNumber(mat.stockQtyMillis)}`,
+                          ]
+                            .filter((part) => part.length > 0)
+                            .join(" · ");
+                          return combobox
+                            .item({
+                              element: h.div.class(
+                                "flex cursor-pointer items-center justify-between gap-2 px-3 py-2.5 text-left transition-colors data-[highlighted]:bg-accent/70 data-[selected]:bg-accent/50"
+                              ),
+                              value,
+                            })
+                            .children(
+                              h.div
+                                .class("min-w-0 flex-1")
+                                .children(
+                                  h.p
+                                    .class(
+                                      "truncate text-sm font-medium text-foreground"
+                                    )
+                                    .children(mat.name),
+                                  h.p
+                                    .class(
+                                      "truncate text-[11px] text-muted-foreground tabular-nums"
+                                    )
+                                    .children(metaLine)
+                                ),
+                              combobox
+                                .itemIndicator({
+                                  element: h.span.class(
+                                    "shrink-0 text-xs font-semibold text-primary"
+                                  ),
+                                  value,
+                                })
+                                ?.children("✓")
+                            );
+                        })
+                      )
+                  )
+              )
+          ),
+      }),
+      selectedReplacement && sameUnit
+        ? h.div
+            .class("space-y-1 text-foreground")
+            .children(
+              h.p.children(
+                usedBy.length === 1
+                  ? "Vamos a mantener la cantidad actual en ese modelo."
+                  : `Vamos a mantener las cantidades actuales en los ${usedBy.length} modelos.`
+              ),
+              overlappingEntries.length > 0
+                ? h.p
+                    .class("font-medium")
+                    .children(
+                      `${overlapNames} ${overlapVerb} «${selectedReplacement.name}»: las cantidades se van a sumar.`
+                    )
+                : null
+            )
+        : null,
+      selectedReplacement && !sameUnit
+        ? h.div.class("space-y-2 text-foreground").children(
+            h.p
+              .class("font-medium")
+              .children(
+                `Como cambia la unidad (${formatUnitShort(m.unit)} → ${formatUnitShort(selectedReplacement.unit)}), indicá cuánto de «${selectedReplacement.name}» lleva cada modelo:`
+              ),
+            ...usedBy.map((entry) => {
+              const oldLine = entry.recipe.find(
+                (line) => line.materialId === m.id
+              );
+              const existingTargetLine = entry.recipe.find(
+                (line) => line.materialId === selectedReplacement.id
+              );
+              const beforeText = oldLine
+                ? `Antes: ${formatQtyWithUnit(oldLine.qtyPerUnitMillis, m.unit)}`
+                : "";
+              const overlapText = existingTargetLine
+                ? ` · Ya usa ${formatQtyWithUnit(existingTargetLine.qtyPerUnitMillis, selectedReplacement.unit)} (se suma)`
+                : "";
+              return h.div
+                .key(entry.design.id)
+                .class(
+                  "flex items-center justify-between gap-2 rounded-xl border border-border bg-surface px-3 py-2"
+                )
+                .children(
+                  h.div
+                    .class("min-w-0 flex-1")
+                    .children(
+                      h.p
+                        .class("truncate text-sm font-medium")
+                        .children(entry.design.name),
+                      h.p
+                        .class("text-[11px] text-muted-foreground tabular-nums")
+                        .children(`${beforeText}${overlapText}`)
+                    ),
+                  h.div.class("flex shrink-0 items-center gap-1.5").children(
+                    Input(h, {
+                      props: {
+                        value:
+                          deleteForm.designQuantities[entry.design.id] ?? "",
+                        disabled: model.busy,
+                      },
+                      onUpdate: ({ value }) =>
+                        AppMessage.UpdatedDeleteReplacementDesignQty({
+                          designId: entry.design.id,
+                          value,
+                        }),
+                    })
+                      .attr(
+                        "aria-label",
+                        `Cantidad de ${selectedReplacement.name} para ${entry.design.name}`
+                      )
+                      .attr("type", "number")
+                      .attr("step", "any")
+                      .attr("min", "0")
+                      .attr("placeholder", "Cant.")
+                      .class(
+                        "min-h-10 w-24 rounded-lg border border-border bg-background px-2 text-center text-base tabular-nums"
+                      ),
+                    h.span
+                      .class("text-[11px] text-muted-foreground")
+                      .children(formatUnitShort(selectedReplacement.unit))
+                  )
+                );
+            })
+          )
+        : null,
+      h.div.class("flex items-center justify-end gap-2").children(
+        Button(h, {
+          props: { disabled: model.busy },
+          onPress: AppMessage.CancelledDeleteMaterial(),
+        })
+          .class(
+            "min-h-9 rounded-lg border border-border bg-surface px-3 font-semibold text-foreground hover:bg-muted"
+          )
+          .children("Cancelar"),
+        Button(h, {
+          props: { disabled: model.busy },
+          onPress: AppMessage.ConfirmedReplaceAndDeleteMaterial(),
+        })
+          .class(
+            "min-h-9 rounded-lg bg-danger px-3.5 font-semibold text-white hover:opacity-95"
+          )
+          .children("Reemplazar y eliminar")
+      )
+    );
+};
+
 const renderMaterialActionsDrawer = (
   h: Html.H<AppMessage>,
   m: Material,
+  usedBy: ReadonlyArray<DesignWithRecipe>,
   model: ViewModel,
   unitLabel: string,
   stockText: string
@@ -959,7 +1357,7 @@ const renderMaterialActionsDrawer = (
   const isEditing = model.materialEditForm.materialId === m.id;
   const isDuplicating =
     model.materialForm.open && model.materialForm.anchorMaterialId === m.id;
-  const isConfirmingDelete = model.confirmDeleteMaterialId === m.id;
+  const isConfirmingDelete = model.materialDeleteForm.materialId === m.id;
   const isHistoryOpen = model.expandedHistoryMaterialId === m.id;
 
   return h.div.class(`${ds.card.inset} space-y-3 p-3`).children(
@@ -1026,37 +1424,7 @@ const renderMaterialActionsDrawer = (
         .children("Eliminar")
     ),
 
-    isConfirmingDelete
-      ? h.div
-          .class(
-            "flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/40 bg-danger/10 px-3.5 py-3 text-xs"
-          )
-          .children(
-            h.p
-              .class("font-medium text-danger")
-              .children(`¿Seguro que querés eliminar «${m.name}»?`),
-            h.div.class("flex items-center gap-2").children(
-              Button(h, {
-                props: { disabled: model.busy },
-                onPress: AppMessage.CancelledDeleteMaterial(),
-              })
-                .class(
-                  "min-h-9 rounded-lg border border-border bg-surface px-3 font-semibold text-foreground hover:bg-muted"
-                )
-                .children("Cancelar"),
-              Button(h, {
-                props: { disabled: model.busy },
-                onPress: AppMessage.ConfirmedDeleteMaterial({
-                  materialId: m.id,
-                }),
-              })
-                .class(
-                  "min-h-9 rounded-lg bg-danger px-3.5 font-semibold text-white hover:opacity-95"
-                )
-                .children("Sí, eliminar")
-            )
-          )
-      : null,
+    isConfirmingDelete ? renderDeleteMaterialPanel(h, m, usedBy, model) : null,
 
     isPurchasing ? renderPurchasePanel(h, unitLabel, model) : null,
     isAdjusting ? renderAdjustmentPanel(h, unitLabel, model) : null,
@@ -1071,7 +1439,7 @@ const hasOpenMaterialSubpanel = (m: Material, model: ViewModel): boolean =>
   model.adjustmentForm.materialId === m.id ||
   model.materialEditForm.materialId === m.id ||
   (model.materialForm.open && model.materialForm.anchorMaterialId === m.id) ||
-  model.confirmDeleteMaterialId === m.id ||
+  model.materialDeleteForm.materialId === m.id ||
   model.expandedHistoryMaterialId === m.id;
 
 const renderMaterialRow = (
@@ -1137,7 +1505,7 @@ const renderMaterialRow = (
             .children(priceText + (m.notes.trim() ? ` · ${m.notes}` : ""))
         : null,
       isActionsOpen
-        ? renderMaterialActionsDrawer(h, m, model, unitLabel, stockText)
+        ? renderMaterialActionsDrawer(h, m, usedBy, model, unitLabel, stockText)
         : null,
       usedBy.length
         ? h.div.class("space-y-1").children(

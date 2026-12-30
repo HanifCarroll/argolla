@@ -34,6 +34,7 @@ See [GLOSSARY.md](./GLOSSARY.md): **Material**, **Design**, **Recipe**, **Build*
 - Each Material stores: `name`, `category` (`chain` | `pearl` | `bead` | `clasp` | `finding` | `wire` | `charm` | `packaging` | `other`), `supplierName`, `supplierCode`, `unit` (`pcs` | `cm` | `g`), `stockQty`, `lowStockThreshold`, `currentUnitCost`, and optional `notes`.
 - **One preferred store per Material:** Each Material binds directly to the store where it is purchased and that store's exact item code (`supplierCode`). Search matches across both Material name and `supplierCode` (e.g., searching `CH-18G` immediately surfaces the chain).
 - Stock can be adjusted manually (`adjustment` with reason) when doing a physical inventory count, strictly preventing negative balances.
+- Deleting a Material that is unused archives it directly (`Sí, eliminar`). If active Designs still reference it, `Eliminar` guides the user to pick an existing replacement Material (asking for per-Design quantities when units differ, and merging quantities when a Design already uses the replacement) to atomically swap affected Recipes and archive the old Material without affecting historical Builds, Sales, or Purchase totals.
 
 ### FR-2: Automatic Cost Tracking & Price History
 - Recording a **Purchase** (`quantity` + `totalCost`, or `quantity` + `unitCost`) atomically:

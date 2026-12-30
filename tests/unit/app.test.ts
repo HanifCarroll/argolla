@@ -942,8 +942,15 @@ describe("Warehouse UI and PWA runtime", () => {
         );
         yield* play.click(HtmlLocator.role("button", { name: "Eliminar" }));
         yield* play
-          .expect(HtmlLocator.role("button", { name: "Sí, eliminar" }))
+          .expect(
+            Locator.text(
+              "«Perla de río 6 mm» se usa en «Collar Perla Clásico». Primero agregá el insumo nuevo en Insumos para poder reemplazarlo y eliminarlo."
+            )
+          )
           .toExist();
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Sí, eliminar" }))
+          .toBeAbsent();
         yield* play.click(HtmlLocator.role("button", { name: "Cancelar" }));
       }).pipe(
         Effect.scoped,
@@ -3115,6 +3122,682 @@ describe("Warehouse UI and PWA runtime", () => {
         ).toBeUndefined();
         expect(story.model.localTransferForm.quantities["des-tr-2"]).toBe("1");
       }).pipe(Effect.scoped)
+    );
+  });
+
+  it("deletes unused materials directly and guides replacement on same-unit, overlap, and unit-change deletes", async () => {
+    const unusedMat = {
+      ...pearl,
+      id: "mat-unused",
+      name: "Dije estrella",
+      category: "charm" as const,
+      supplierCode: "DJ-01",
+    };
+    const sameUnitReplacement = {
+      ...pearl,
+      id: "mat-pearl-v2",
+      name: "Perla cultivada 6 mm",
+      supplierCode: "PRL-V2",
+      currentUnitCostMicros: toCostMicros(200),
+    };
+    const diffUnitReplacement = {
+      ...pearl,
+      id: "mat-chain-cm",
+      name: "Cadena rolo",
+      category: "chain" as const,
+      unit: "cm" as const,
+      supplierCode: "CAD-01",
+      stockQtyMillis: toQtyMillis(200),
+      currentUnitCostMicros: toCostMicros(80),
+    };
+
+    // 1. Unused material keeps direct confirmation ("Sí, eliminar")
+    const unusedCommands = ClaspCommandsLayer.pipe(
+      Layer.provide(
+        ClaspClient.testLayer({
+          suppliers: ["Once Perlas"],
+          materials: [unusedMat, pearl],
+          designs: [
+            {
+              design: {
+                id: "des-u",
+                name: "Collar Perla",
+                sku: "",
+                category: "necklace",
+                wholesalePriceMicros: null,
+                retailPriceMicros: toCostMicros(20_000),
+                finishedStockQty: 0,
+                localStockQty: 0,
+                notes: "",
+                createdAt: "2026-12-13T00:00:00.000Z",
+                updatedAt: "2026-12-13T00:00:00.000Z",
+                archivedAt: null,
+              },
+              recipe: [
+                {
+                  designId: "des-u",
+                  materialId: pearl.id,
+                  qtyPerUnitMillis: toQtyMillis(10),
+                  notes: "",
+                },
+              ],
+              photos: [],
+              unitCostMicros: toCostMicros(1500),
+              canBuild: 8,
+            },
+          ],
+        })
+      )
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play.click(
+          HtmlLocator.role("button", { name: /Dije estrella/u })
+        );
+        yield* play.click(HtmlLocator.role("button", { name: "Eliminar" }));
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Sí, eliminar" }))
+          .toExist();
+        yield* play.click(HtmlLocator.role("button", { name: "Sí, eliminar" }));
+        yield* play
+          .expect(Locator.text("Insumo «Dije estrella» eliminado."))
+          .toExist();
+        yield* play
+          .expect(HtmlLocator.role("button", { name: /Dije estrella/u }))
+          .toBeAbsent();
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/materials" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            unusedCommands
+          )
+        )
+      )
+    );
+
+    // 2. Same-unit replacement with overlap merge note
+    const overlapCommands = ClaspCommandsLayer.pipe(
+      Layer.provide(
+        ClaspClient.testLayer({
+          suppliers: ["Once Perlas"],
+          materials: [pearl, sameUnitReplacement],
+          designs: [
+            {
+              design: {
+                id: "des-ov",
+                name: "Collar Doble Perla",
+                sku: "",
+                category: "necklace",
+                wholesalePriceMicros: null,
+                retailPriceMicros: toCostMicros(28_000),
+                finishedStockQty: 0,
+                localStockQty: 0,
+                notes: "",
+                createdAt: "2026-12-13T00:00:00.000Z",
+                updatedAt: "2026-12-13T00:00:00.000Z",
+                archivedAt: null,
+              },
+              recipe: [
+                {
+                  designId: "des-ov",
+                  materialId: pearl.id,
+                  qtyPerUnitMillis: toQtyMillis(10),
+                  notes: "",
+                },
+                {
+                  designId: "des-ov",
+                  materialId: sameUnitReplacement.id,
+                  qtyPerUnitMillis: toQtyMillis(4),
+                  notes: "",
+                },
+              ],
+              photos: [],
+              unitCostMicros: toCostMicros(2300),
+              canBuild: 8,
+            },
+          ],
+        })
+      )
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play.click(
+          HtmlLocator.role("button", { name: /Perla de río 6 mm/u })
+        );
+        yield* play.click(HtmlLocator.role("button", { name: "Eliminar" }));
+
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Reemplazar y eliminar" })
+        );
+        yield* play
+          .expect(
+            Locator.text("Elegí un insumo de la lista para reemplazarlo.")
+          )
+          .toExist();
+
+        const picker = HtmlLocator.role("combobox", {
+          name: "Insumo de reemplazo",
+        });
+        yield* play.type(picker, "cultivada");
+        yield* play.click(
+          HtmlLocator.role("option", { name: /Perla cultivada 6 mm/u })
+        );
+        yield* play
+          .expect(
+            Locator.text(
+              "«Collar Doble Perla» ya usa «Perla cultivada 6 mm»: las cantidades se van a sumar."
+            )
+          )
+          .toExist();
+
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Reemplazar y eliminar" })
+        );
+        yield* play
+          .expect(
+            Locator.text(
+              "Reemplazamos «Perla de río 6 mm» por «Perla cultivada 6 mm» en 1 modelo y lo eliminamos."
+            )
+          )
+          .toExist();
+        yield* play
+          .expect(HtmlLocator.role("button", { name: /Perla de río 6 mm/u }))
+          .toBeAbsent();
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/materials" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            overlapCommands
+          )
+        )
+      )
+    );
+
+    // 3. Different-unit replacement (pcs -> cm) prompts for per-design quantity
+    const diffUnitCommands = ClaspCommandsLayer.pipe(
+      Layer.provide(
+        ClaspClient.testLayer({
+          suppliers: ["Once Perlas"],
+          materials: [pearl, diffUnitReplacement],
+          designs: [
+            {
+              design: {
+                id: "des-diff",
+                name: "Pulsera Mix",
+                sku: "",
+                category: "bracelet",
+                wholesalePriceMicros: null,
+                retailPriceMicros: toCostMicros(16_000),
+                finishedStockQty: 0,
+                localStockQty: 0,
+                notes: "",
+                createdAt: "2026-12-13T00:00:00.000Z",
+                updatedAt: "2026-12-13T00:00:00.000Z",
+                archivedAt: null,
+              },
+              recipe: [
+                {
+                  designId: "des-diff",
+                  materialId: pearl.id,
+                  qtyPerUnitMillis: toQtyMillis(8),
+                  notes: "",
+                },
+              ],
+              photos: [],
+              unitCostMicros: toCostMicros(1200),
+              canBuild: 10,
+            },
+          ],
+        })
+      )
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play.click(
+          HtmlLocator.role("button", { name: /Perla de río 6 mm/u })
+        );
+        yield* play.click(HtmlLocator.role("button", { name: "Eliminar" }));
+
+        const picker = HtmlLocator.role("combobox", {
+          name: "Insumo de reemplazo",
+        });
+        yield* play.type(picker, "cadena");
+        yield* play.click(HtmlLocator.role("option", { name: /Cadena rolo/u }));
+        const qtyInput = HtmlLocator.role("spinbutton", {
+          name: "Cantidad de Cadena rolo para Pulsera Mix",
+        });
+        yield* play.expect(qtyInput).toExist();
+
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Reemplazar y eliminar" })
+        );
+        yield* play
+          .expect(
+            Locator.text(
+              "Indicá una cantidad válida de «Cadena rolo» para «Pulsera Mix»."
+            )
+          )
+          .toExist();
+
+        yield* play.type(qtyInput, "18");
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Reemplazar y eliminar" })
+        );
+        yield* play
+          .expect(
+            Locator.text(
+              "Reemplazamos «Perla de río 6 mm» por «Cadena rolo» en 1 modelo y lo eliminamos."
+            )
+          )
+          .toExist();
+        yield* play
+          .expect(HtmlLocator.role("button", { name: /Perla de río 6 mm/u }))
+          .toBeAbsent();
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/materials" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            diffUnitCommands
+          )
+        )
+      )
+    );
+
+    // 4. Sub-milli decimal ("0.0004") is rejected client-side in Spanish
+    const tinyQtyCommands = ClaspCommandsLayer.pipe(
+      Layer.provide(
+        ClaspClient.testLayer({
+          suppliers: ["Once Perlas"],
+          materials: [pearl, diffUnitReplacement],
+          designs: [
+            {
+              design: {
+                id: "des-tiny",
+                name: "Pulsera Tiny",
+                sku: "",
+                category: "bracelet",
+                wholesalePriceMicros: null,
+                retailPriceMicros: toCostMicros(16_000),
+                finishedStockQty: 0,
+                localStockQty: 0,
+                notes: "",
+                createdAt: "2026-12-13T00:00:00.000Z",
+                updatedAt: "2026-12-13T00:00:00.000Z",
+                archivedAt: null,
+              },
+              recipe: [
+                {
+                  designId: "des-tiny",
+                  materialId: pearl.id,
+                  qtyPerUnitMillis: toQtyMillis(8),
+                  notes: "",
+                },
+              ],
+              photos: [],
+              unitCostMicros: toCostMicros(1200),
+              canBuild: 10,
+            },
+          ],
+        })
+      )
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play.click(
+          HtmlLocator.role("button", { name: /Perla de río 6 mm/u })
+        );
+        yield* play.click(HtmlLocator.role("button", { name: "Eliminar" }));
+
+        const picker = HtmlLocator.role("combobox", {
+          name: "Insumo de reemplazo",
+        });
+        yield* play.type(picker, "cadena");
+        yield* play.click(HtmlLocator.role("option", { name: /Cadena rolo/u }));
+        const qtyInput = HtmlLocator.role("spinbutton", {
+          name: "Cantidad de Cadena rolo para Pulsera Tiny",
+        });
+        yield* play.type(qtyInput, "0.0004");
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Reemplazar y eliminar" })
+        );
+        yield* play
+          .expect(
+            Locator.text(
+              "Indicá una cantidad válida de «Cadena rolo» para «Pulsera Tiny»."
+            )
+          )
+          .toExist();
+        yield* play
+          .expect(HtmlLocator.role("button", { name: /Perla de río 6 mm/u }))
+          .toExist();
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/materials" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            tinyQtyCommands
+          )
+        )
+      )
+    );
+
+    // 5. Open recipe editor closes on replacement so returning to the Design shows the swapped Material
+    const staleDraftCommands = ClaspCommandsLayer.pipe(
+      Layer.provide(
+        ClaspClient.testLayer({
+          suppliers: ["Once Perlas"],
+          materials: [pearl, sameUnitReplacement],
+          designs: [
+            {
+              design: {
+                id: "des-stale",
+                name: "Collar Stale",
+                sku: "",
+                category: "necklace",
+                wholesalePriceMicros: null,
+                retailPriceMicros: toCostMicros(28_000),
+                finishedStockQty: 0,
+                localStockQty: 0,
+                notes: "",
+                createdAt: "2026-12-13T00:00:00.000Z",
+                updatedAt: "2026-12-13T00:00:00.000Z",
+                archivedAt: null,
+              },
+              recipe: [
+                {
+                  designId: "des-stale",
+                  materialId: pearl.id,
+                  qtyPerUnitMillis: toQtyMillis(10),
+                  notes: "",
+                },
+              ],
+              photos: [],
+              unitCostMicros: toCostMicros(1500),
+              canBuild: 8,
+            },
+          ],
+        })
+      )
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play.click(
+          HtmlLocator.role("button", { name: /Collar Stale/u })
+        );
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Editar materiales" })
+        );
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Guardar materiales" }))
+          .toExist();
+
+        yield* play.click(
+          HtmlLocator.role("button", { name: /Perla de río 6 mm/u })
+        );
+        yield* play.click(HtmlLocator.role("button", { name: "Eliminar" }));
+        const picker = HtmlLocator.role("combobox", {
+          name: "Insumo de reemplazo",
+        });
+        yield* play.type(picker, "cultivada");
+        yield* play.click(
+          HtmlLocator.role("option", { name: /Perla cultivada 6 mm/u })
+        );
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Reemplazar y eliminar" })
+        );
+        yield* play
+          .expect(
+            Locator.text(
+              "Reemplazamos «Perla de río 6 mm» por «Perla cultivada 6 mm» en 1 modelo y lo eliminamos."
+            )
+          )
+          .toExist();
+
+        const router = yield* Router.Router;
+        yield* router.push(AppRoute.Designs());
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Guardar materiales" }))
+          .toBeAbsent();
+        yield* play.expect(Locator.text("Perla cultivada 6 mm")).toExist();
+        yield* play.expect(Locator.text("mat-pearl")).toBeAbsent();
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Editar materiales" })
+        );
+        yield* play.expect(Locator.text("Perla cultivada 6 mm (u.)")).toExist();
+        yield* play.expect(Locator.text("mat-pearl")).toBeAbsent();
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/designs" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            staleDraftCommands
+          )
+        )
+      )
+    );
+  });
+
+  it("preserves unrelated new Design drafts while invalidating drafts referencing a deleted Material", async () => {
+    const unusedCharm = {
+      ...pearl,
+      id: "mat-unused",
+      name: "Dije estrella",
+      category: "charm" as const,
+      supplierCode: "DJ-01",
+    };
+    const makeDraftCommands = () =>
+      ClaspCommandsLayer.pipe(
+        Layer.provide(
+          ClaspClient.testLayer({
+            suppliers: ["Once Perlas"],
+            materials: [pearl, unusedCharm],
+            designs: [],
+          })
+        )
+      );
+
+    // 1. Unrelated draft stays intact and saves cleanly
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        const router = yield* Router.Router;
+        yield* play.click(HtmlLocator.role("button", { name: "+ Nuevo" }));
+        yield* play.type(
+          HtmlLocator.role("textbox", { name: "Nombre del modelo" }),
+          "Collar Brisa"
+        );
+        const picker = HtmlLocator.role("combobox", {
+          name: "Insumo para agregar",
+        });
+        yield* play.type(picker, "perla");
+        yield* play.click(
+          HtmlLocator.role("option", { name: /Perla de río 6 mm/u })
+        );
+        yield* play.type(
+          HtmlLocator.role("spinbutton", { name: "Cantidad de insumo" }),
+          "10"
+        );
+        yield* play.click(HtmlLocator.role("button", { name: "+ Agregar" }));
+        yield* play.expect(Locator.text("Costo: $1.500")).toExist();
+
+        yield* router.push(AppRoute.Materials());
+        yield* play.click(
+          HtmlLocator.role("button", { name: /Dije estrella/u })
+        );
+        yield* play.click(HtmlLocator.role("button", { name: "Eliminar" }));
+        yield* play.click(HtmlLocator.role("button", { name: "Sí, eliminar" }));
+        yield* play
+          .expect(Locator.text("Insumo «Dije estrella» eliminado."))
+          .toExist();
+
+        yield* router.push(AppRoute.Designs());
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Guardar modelo" }))
+          .toExist();
+        yield* play
+          .expect(HtmlLocator.role("textbox", { name: "Nombre del modelo" }))
+          .toHaveValue("Collar Brisa");
+        yield* play
+          .expect(
+            HtmlLocator.role("spinbutton", {
+              name: "Cantidad de Perla de río 6 mm",
+            })
+          )
+          .toHaveValue("10");
+        yield* play.expect(Locator.text("Costo: $1.500")).toExist();
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Guardar modelo" })
+        );
+        yield* play
+          .expect(Locator.text("Modelo «Collar Brisa» guardado."))
+          .toExist();
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/designs" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            makeDraftCommands()
+          )
+        )
+      )
+    );
+
+    // 2. Draft containing deleted Material in recipeLines is cleared
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        const router = yield* Router.Router;
+        yield* play.click(HtmlLocator.role("button", { name: "+ Nuevo" }));
+        yield* play.type(
+          HtmlLocator.role("textbox", { name: "Nombre del modelo" }),
+          "Collar Dije"
+        );
+        const picker = HtmlLocator.role("combobox", {
+          name: "Insumo para agregar",
+        });
+        yield* play.type(picker, "estrella");
+        yield* play.click(
+          HtmlLocator.role("option", { name: /Dije estrella/u })
+        );
+        yield* play.type(
+          HtmlLocator.role("spinbutton", { name: "Cantidad de insumo" }),
+          "2"
+        );
+        yield* play.click(HtmlLocator.role("button", { name: "+ Agregar" }));
+
+        yield* router.push(AppRoute.Materials());
+        yield* play.click(
+          HtmlLocator.role("button", { name: /Dije estrella/u })
+        );
+        yield* play.click(HtmlLocator.role("button", { name: "Eliminar" }));
+        yield* play.click(HtmlLocator.role("button", { name: "Sí, eliminar" }));
+
+        yield* router.push(AppRoute.Designs());
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Guardar modelo" }))
+          .toBeAbsent();
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/designs" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            makeDraftCommands()
+          )
+        )
+      )
+    );
+
+    // 3. Pending picker selection of deleted Material clears only the picker
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        const router = yield* Router.Router;
+        yield* play.click(HtmlLocator.role("button", { name: "+ Nuevo" }));
+        yield* play.type(
+          HtmlLocator.role("textbox", { name: "Nombre del modelo" }),
+          "Collar Pendiente"
+        );
+        const picker = HtmlLocator.role("combobox", {
+          name: "Insumo para agregar",
+        });
+        yield* play.type(picker, "perla");
+        yield* play.click(
+          HtmlLocator.role("option", { name: /Perla de río 6 mm/u })
+        );
+        yield* play.type(
+          HtmlLocator.role("spinbutton", { name: "Cantidad de insumo" }),
+          "4"
+        );
+        yield* play.click(HtmlLocator.role("button", { name: "+ Agregar" }));
+
+        yield* play.type(picker, "estrella");
+        yield* play.click(
+          HtmlLocator.role("option", { name: /Dije estrella/u })
+        );
+        yield* play.expect(picker).toHaveValue("Dije estrella (u.)");
+
+        yield* router.push(AppRoute.Materials());
+        yield* play.click(
+          HtmlLocator.role("button", { name: /Dije estrella/u })
+        );
+        yield* play.click(HtmlLocator.role("button", { name: "Eliminar" }));
+        yield* play.click(HtmlLocator.role("button", { name: "Sí, eliminar" }));
+
+        yield* router.push(AppRoute.Designs());
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Guardar modelo" }))
+          .toExist();
+        yield* play
+          .expect(HtmlLocator.role("textbox", { name: "Nombre del modelo" }))
+          .toHaveValue("Collar Pendiente");
+        yield* play
+          .expect(
+            HtmlLocator.role("spinbutton", {
+              name: "Cantidad de Perla de río 6 mm",
+            })
+          )
+          .toHaveValue("4");
+        yield* play
+          .expect(HtmlLocator.role("combobox", { name: "Insumo para agregar" }))
+          .toHaveValue("");
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/designs" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            makeDraftCommands()
+          )
+        )
+      )
     );
   });
 });

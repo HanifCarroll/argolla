@@ -30,6 +30,7 @@ import {
   CreateMaterialCommand,
   DeleteDesignPhotoCommand,
   DeleteMaterialCommand,
+  ReplaceAndDeleteMaterialCommand,
   EMPTY_WORKSPACE,
   LoadMaterialHistoryCommand,
   LoadExpensesCommand,
@@ -83,6 +84,7 @@ import {
   EMPTY_ADJUSTMENT_FORM,
   EMPTY_DESIGN_EDIT_FORM,
   EMPTY_DESIGN_FORM,
+  EMPTY_MATERIAL_DELETE_FORM,
   EMPTY_MATERIAL_EDIT_FORM,
   EMPTY_MATERIAL_FORM,
   EMPTY_PURCHASE_FORM,
@@ -266,6 +268,7 @@ const mapMutation = (
   res: SimpleMutationResult,
   resetScope:
     | "all"
+    | "deleteMaterial"
     | "sell"
     | "finishedStockAdjust"
     | "localTransfer"
@@ -839,7 +842,7 @@ export const App = Html.component({
       expandedMaterialActionsId: Option.none(),
       materialForm: EMPTY_MATERIAL_FORM,
       materialEditForm: EMPTY_MATERIAL_EDIT_FORM,
-      confirmDeleteMaterialId: null,
+      materialDeleteForm: EMPTY_MATERIAL_DELETE_FORM,
       purchaseForm: EMPTY_PURCHASE_FORM,
       adjustmentForm: EMPTY_ADJUSTMENT_FORM,
       expandedHistoryMaterialId: null,
@@ -1205,10 +1208,10 @@ export const App = Html.component({
         return $.evolve({
           linkedMaterial: false,
           expandedMaterialActionsId: Option.none(),
-          confirmDeleteMaterialId:
-            $.model.confirmDeleteMaterialId === materialId
-              ? null
-              : $.model.confirmDeleteMaterialId,
+          materialDeleteForm:
+            $.model.materialDeleteForm.materialId === materialId
+              ? EMPTY_MATERIAL_DELETE_FORM
+              : $.model.materialDeleteForm,
           purchaseForm:
             $.model.purchaseForm.materialId === materialId
               ? EMPTY_PURCHASE_FORM
@@ -1233,7 +1236,7 @@ export const App = Html.component({
       }
       return $.evolve({
         expandedMaterialActionsId: Option.some(materialId),
-        confirmDeleteMaterialId: null,
+        materialDeleteForm: EMPTY_MATERIAL_DELETE_FORM,
         purchaseForm: EMPTY_PURCHASE_FORM,
         adjustmentForm: EMPTY_ADJUSTMENT_FORM,
         materialEditForm: EMPTY_MATERIAL_EDIT_FORM,
@@ -1256,7 +1259,7 @@ export const App = Html.component({
         materialEditForm: isTopOpen
           ? $.model.materialEditForm
           : EMPTY_MATERIAL_EDIT_FORM,
-        confirmDeleteMaterialId: null,
+        materialDeleteForm: EMPTY_MATERIAL_DELETE_FORM,
       });
     },
 
@@ -1275,7 +1278,7 @@ export const App = Html.component({
       return $.evolve({
         expandedMaterialActionsId: Option.some(found.id),
         materialEditForm: EMPTY_MATERIAL_EDIT_FORM,
-        confirmDeleteMaterialId: null,
+        materialDeleteForm: EMPTY_MATERIAL_DELETE_FORM,
         purchaseForm: EMPTY_PURCHASE_FORM,
         adjustmentForm: EMPTY_ADJUSTMENT_FORM,
         materialForm: {
@@ -1450,8 +1453,10 @@ export const App = Html.component({
     RequestedConfirmDeleteMaterial: ($, { materialId }) =>
       $.evolve({
         expandedMaterialActionsId: Option.some(materialId),
-        confirmDeleteMaterialId:
-          $.model.confirmDeleteMaterialId === materialId ? null : materialId,
+        materialDeleteForm:
+          $.model.materialDeleteForm.materialId === materialId
+            ? EMPTY_MATERIAL_DELETE_FORM
+            : { ...EMPTY_MATERIAL_DELETE_FORM, materialId },
         purchaseForm: EMPTY_PURCHASE_FORM,
         adjustmentForm: EMPTY_ADJUSTMENT_FORM,
         materialEditForm: EMPTY_MATERIAL_EDIT_FORM,
@@ -1461,20 +1466,138 @@ export const App = Html.component({
             : EMPTY_MATERIAL_FORM,
       }),
 
-    CancelledDeleteMaterial: ($) => $.evolve({ confirmDeleteMaterialId: null }),
+    CancelledDeleteMaterial: ($) =>
+      $.evolve({ materialDeleteForm: EMPTY_MATERIAL_DELETE_FORM }),
+
+    ToggledDeleteReplacementPicker: ($, { open }) =>
+      $.evolve({
+        materialDeleteForm: {
+          ...$.model.materialDeleteForm,
+          replacementPickerOpen: open,
+        },
+      }),
+
+    PickedDeleteReplacementMaterial: ($, { materialId }) => {
+      const prev = $.model.materialDeleteForm;
+      const nextId = Option.getOrElse(materialId, () => "");
+      return $.evolve({
+        statusBanner: Option.isSome(materialId)
+          ? Option.none()
+          : $.model.statusBanner,
+        materialDeleteForm: {
+          ...prev,
+          replacementMaterialId: nextId,
+          designQuantities:
+            nextId === prev.replacementMaterialId ? prev.designQuantities : {},
+        },
+      });
+    },
+
+    UpdatedDeleteReplacementQuery: ($, { query, clearSelection }) => {
+      const prev = $.model.materialDeleteForm;
+      const candidates = currentWorkspace(
+        $.queries.workspace,
+        $.model
+      ).materials.filter((m) => m.id !== prev.materialId);
+      const updated = resolveMaterialQueryUpdate(
+        prev.replacementMaterialId,
+        query,
+        clearSelection,
+        candidates
+      );
+      return $.evolve({
+        materialDeleteForm: {
+          ...prev,
+          replacementMaterialId: updated.addMaterialId,
+          replacementMaterialQuery: updated.addMaterialQuery,
+          designQuantities:
+            updated.addMaterialId === prev.replacementMaterialId
+              ? prev.designQuantities
+              : {},
+        },
+      });
+    },
+
+    UpdatedDeleteReplacementDesignQty: ($, { designId, value }) =>
+      $.evolve({
+        materialDeleteForm: {
+          ...$.model.materialDeleteForm,
+          designQuantities: {
+            ...$.model.materialDeleteForm.designQuantities,
+            [designId]: value,
+          },
+        },
+      }),
 
     ConfirmedDeleteMaterial: ($, { materialId }) =>
       $.evolve({
         busy: true,
-        confirmDeleteMaterialId: null,
-        linkedMaterial: false,
-        expandedMaterialActionsId: Option.none(),
+        materialDeleteForm: {
+          ...$.model.materialDeleteForm,
+          materialId,
+        },
         statusBanner: Option.none(),
       }).run(
         DeleteMaterialCommand.make({ materialId }).pipe(
-          Command.map((res) => mapMutation(res))
+          Command.map((res) => mapMutation(res, "deleteMaterial"))
         )
       ),
+
+    ConfirmedReplaceAndDeleteMaterial: ($) => {
+      const f = $.model.materialDeleteForm;
+      const ws = currentWorkspace($.queries.workspace, $.model);
+      const source = ws.materials.find((m) => m.id === f.materialId);
+      if (!source) {
+        return $.evolve({
+          statusBanner: failBanner("No encontramos el insumo para eliminar."),
+        });
+      }
+      const replacement = ws.materials.find(
+        (m) => m.id === f.replacementMaterialId && m.id !== source.id
+      );
+      if (!replacement) {
+        return $.evolve({
+          statusBanner: failBanner(
+            "Elegí un insumo de la lista para reemplazarlo."
+          ),
+        });
+      }
+      const usedBy = ws.designs.filter((entry) =>
+        entry.recipe.some((line) => line.materialId === source.id)
+      );
+      const designQuantities: Array<{
+        readonly designId: string;
+        readonly qtyPerUnitMillis: number;
+      }> = [];
+      if (source.unit !== replacement.unit) {
+        for (const entry of usedBy) {
+          const qtyOpt = toQtyMillisChecked(
+            f.designQuantities[entry.design.id] ?? ""
+          );
+          if (Option.isNone(qtyOpt)) {
+            return $.evolve({
+              statusBanner: failBanner(
+                `Indicá una cantidad válida de «${replacement.name}» para «${entry.design.name}».`
+              ),
+            });
+          }
+          designQuantities.push({
+            designId: entry.design.id,
+            qtyPerUnitMillis: qtyOpt.value,
+          });
+        }
+      }
+      return $.evolve({
+        busy: true,
+        statusBanner: Option.none(),
+      }).run(
+        ReplaceAndDeleteMaterialCommand.make({
+          materialId: source.id,
+          replacementMaterialId: replacement.id,
+          ...(source.unit === replacement.unit ? {} : { designQuantities }),
+        }).pipe(Command.map((res) => mapMutation(res, "deleteMaterial")))
+      );
+    },
 
     SubmittedNewMaterial: ($) => {
       const f = $.model.materialForm;
@@ -1546,7 +1669,7 @@ export const App = Html.component({
       if (!found) return $.model;
       return $.evolve({
         expandedMaterialActionsId: Option.some(found.id),
-        confirmDeleteMaterialId: null,
+        materialDeleteForm: EMPTY_MATERIAL_DELETE_FORM,
         purchaseForm: EMPTY_PURCHASE_FORM,
         adjustmentForm: EMPTY_ADJUSTMENT_FORM,
         materialForm:
@@ -1739,7 +1862,7 @@ export const App = Html.component({
     OpenedPurchaseForm: ($, { materialId, supplierName }) =>
       $.evolve({
         expandedMaterialActionsId: Option.some(materialId),
-        confirmDeleteMaterialId: null,
+        materialDeleteForm: EMPTY_MATERIAL_DELETE_FORM,
         purchaseForm: {
           ...EMPTY_PURCHASE_FORM,
           materialId,
@@ -1792,7 +1915,7 @@ export const App = Html.component({
     OpenedAdjustmentForm: ($, { materialId }) =>
       $.evolve({
         expandedMaterialActionsId: Option.some(materialId),
-        confirmDeleteMaterialId: null,
+        materialDeleteForm: EMPTY_MATERIAL_DELETE_FORM,
         adjustmentForm: { ...EMPTY_ADJUSTMENT_FORM, materialId },
         purchaseForm: EMPTY_PURCHASE_FORM,
         materialEditForm: EMPTY_MATERIAL_EDIT_FORM,
@@ -3671,6 +3794,51 @@ export const App = Html.component({
           statusBanner,
         });
       }
+      if (scope === "deleteMaterial") {
+        const deletedMaterialId = $.model.materialDeleteForm.materialId;
+        const prevDesignForm = $.model.designForm;
+        let nextDesignForm = prevDesignForm;
+        if (deletedMaterialId !== null) {
+          const hasDeletedLine = prevDesignForm.recipeLines.some(
+            (line) => line.materialId === deletedMaterialId
+          );
+          if (hasDeletedLine) {
+            nextDesignForm = EMPTY_DESIGN_FORM;
+          } else if (prevDesignForm.addMaterialId === deletedMaterialId) {
+            nextDesignForm = {
+              ...prevDesignForm,
+              addMaterialId: "",
+              addMaterialQuery: "",
+              addMaterialOpen: false,
+            };
+          }
+        }
+        return $.evolve({
+          busy: false,
+          olderBuilds: [],
+          historyEnd: false,
+          batchPlanResult: null,
+          materialForm: EMPTY_MATERIAL_FORM,
+          materialEditForm: EMPTY_MATERIAL_EDIT_FORM,
+          materialDeleteForm: EMPTY_MATERIAL_DELETE_FORM,
+          purchaseForm: EMPTY_PURCHASE_FORM,
+          adjustmentForm: EMPTY_ADJUSTMENT_FORM,
+          designForm: nextDesignForm,
+          designEditForm: EMPTY_DESIGN_EDIT_FORM,
+          recipeEditor: EMPTY_RECIPE_EDITOR,
+          sellForm: EMPTY_SELL_FORM,
+          finishedStockAdjustForm: EMPTY_FINISHED_STOCK_ADJUST_FORM,
+          localTransferForm: EMPTY_LOCAL_TRANSFER_FORM,
+          commissionForm: EMPTY_COMMISSION_FORM,
+          expenseForm: EMPTY_EXPENSE_FORM,
+          linkedMaterial: false,
+          expandedMaterialActionsId: Option.none(),
+          expandedHistoryMaterialId: null,
+          expandedPriceHistory: [],
+          expandedMovements: [],
+          statusBanner,
+        });
+      }
       if (scope === "expense") {
         return $.evolve({
           busy: false,
@@ -3685,7 +3853,7 @@ export const App = Html.component({
         batchPlanResult: null,
         materialForm: EMPTY_MATERIAL_FORM,
         materialEditForm: EMPTY_MATERIAL_EDIT_FORM,
-        confirmDeleteMaterialId: null,
+        materialDeleteForm: EMPTY_MATERIAL_DELETE_FORM,
         purchaseForm: EMPTY_PURCHASE_FORM,
         adjustmentForm: EMPTY_ADJUSTMENT_FORM,
         designEditForm: EMPTY_DESIGN_EDIT_FORM,
