@@ -16,8 +16,19 @@ import { Auth } from "../../src/services/Auth.ts";
 import { ClaspClient } from "../../src/services/ClaspClient.ts";
 import { ClaspClientServerLayer } from "../../src/services/ClaspServer.ts";
 import { Db } from "../../src/services/Db.ts";
+import { normalizePhotoDataUrl } from "../../src/ui/model.ts";
 
 const ORIGIN = "https://warehouse.hanifcarroll.com";
+
+const decodeBase64Bytes = (b64: string): Uint8Array<ArrayBuffer> => {
+  const bin = atob(b64);
+  const buffer = new ArrayBuffer(bin.length);
+  const bytes = new Uint8Array(buffer);
+  for (let i = 0; i < bin.length; i += 1) {
+    bytes[i] = bin.codePointAt(i) ?? 0;
+  }
+  return bytes;
+};
 
 const runMigrations = async (db: D1Database): Promise<void> => {
   const dir = path.resolve(process.cwd(), "migrations");
@@ -3561,6 +3572,140 @@ describe("Clasp D1 persistence and end-to-end HTTP workflows via Miniflare", () 
       expect(serverErr.message).toBe(COPY_ERRORS.serverError);
     } finally {
       console.error = origError;
+      await handler.dispose();
+    }
+  });
+
+  it("persists browser-prepared material photos through POST/PATCH/GET and still rejects double-prefixed payloads", async () => {
+    const routerLayer = makeServerRouterLayer({
+      document: (rendered) =>
+        `<!doctype html><html><body>${rendered.html}</body></html>`,
+    }).pipe(
+      Layer.provideMerge(
+        Layer.mergeAll(AppConfig.testLayer(), Db.fromD1(d1), Auth.testLayer())
+      )
+    );
+    const handler = HttpRouter.toWebHandler(routerLayer, {
+      disableLogger: true,
+    });
+    await handler.ready();
+    try {
+      const pngBytes = decodeBase64Bytes(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+      );
+      const webpBytes = decodeBase64Bytes(
+        "UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA="
+      );
+      const pngFile = new File([pngBytes], "perla.png", {
+        type: "image/png",
+      });
+      const webpFile = new File([webpBytes], "cierre.webp", {
+        type: "image/webp",
+      });
+      const preparedPng = await Effect.runPromise(
+        Effect.gen(function* () {
+          const client = yield* ClaspClient;
+          return yield* client.preparePhotoFile(pngFile);
+        }).pipe(Effect.provide(ClaspClient.browserLayer))
+      );
+      const preparedWebp = await Effect.runPromise(
+        Effect.gen(function* () {
+          const client = yield* ClaspClient;
+          return yield* client.preparePhotoFile(webpFile);
+        }).pipe(Effect.provide(ClaspClient.browserLayer))
+      );
+
+      const createRes = await handler.handler(
+        new Request(`${ORIGIN}/api/materials`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            name: "Perla navegador",
+            category: "pearl",
+            supplierName: "Once Perlas",
+            unit: "pcs",
+            stockQtyMillis: toQtyMillis(10),
+            currentUnitCostMicros: toCostMicros(100),
+            photo: {
+              mimeType: preparedPng.mimeType,
+              dataBase64: normalizePhotoDataUrl(
+                preparedPng.mimeType,
+                preparedPng.dataUrl
+              ),
+            },
+          }),
+        })
+      );
+      expect(createRes.status).toBe(201);
+      const created = (await createRes.json()) as {
+        readonly id: string;
+        readonly photoUrl: string | null;
+      };
+      expect(created.photoUrl).toMatch(/^\/api\/material-photos\/mph-/u);
+
+      const createdPhotoRes = await handler.handler(
+        new Request(`${ORIGIN}${created.photoUrl}`)
+      );
+      expect(createdPhotoRes.status).toBe(200);
+      expect(createdPhotoRes.headers.get("content-type")).toBe("image/png");
+      expect([...new Uint8Array(await createdPhotoRes.arrayBuffer())]).toEqual([
+        ...pngBytes,
+      ]);
+
+      const patchRes = await handler.handler(
+        new Request(`${ORIGIN}/api/materials/${created.id}`, {
+          method: "PATCH",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            photo: {
+              mimeType: preparedWebp.mimeType,
+              dataBase64: normalizePhotoDataUrl(
+                preparedWebp.mimeType,
+                preparedWebp.dataUrl
+              ),
+            },
+          }),
+        })
+      );
+      expect(patchRes.status).toBe(200);
+      const patched = (await patchRes.json()) as {
+        readonly photoUrl: string | null;
+      };
+      expect(patched.photoUrl).toMatch(/^\/api\/material-photos\/mph-/u);
+      expect(patched.photoUrl).not.toBe(created.photoUrl);
+
+      const patchedPhotoRes = await handler.handler(
+        new Request(`${ORIGIN}${patched.photoUrl}`)
+      );
+      expect(patchedPhotoRes.status).toBe(200);
+      expect(patchedPhotoRes.headers.get("content-type")).toBe("image/webp");
+      expect([...new Uint8Array(await patchedPhotoRes.arrayBuffer())]).toEqual([
+        ...webpBytes,
+      ]);
+
+      const doublePrefixedRes = await handler.handler(
+        new Request(`${ORIGIN}/api/materials`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            name: "Perla doble prefijo",
+            category: "pearl",
+            supplierName: "Once Perlas",
+            unit: "pcs",
+            stockQtyMillis: toQtyMillis(5),
+            currentUnitCostMicros: toCostMicros(100),
+            photo: {
+              mimeType: "image/png",
+              dataBase64: "data:image/png;base64,data:image/png;base64,AQID",
+            },
+          }),
+        })
+      );
+      expect(doublePrefixedRes.status).toBe(400);
+      expect(await doublePrefixedRes.text()).toContain(
+        "La foto elegida está dañada o vacía."
+      );
+    } finally {
       await handler.dispose();
     }
   });

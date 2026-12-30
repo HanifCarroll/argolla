@@ -100,6 +100,7 @@ import {
   computeMaterialUnitCostMicros,
   formatInputMoney,
   formatInputQty,
+  normalizePhotoDataUrl,
   parsePositiveDecimal,
   parseStrictPositiveInt,
   toCostMicrosChecked,
@@ -854,6 +855,7 @@ export const App = Html.component({
       expandedMaterialActionsId: Option.none(),
       materialForm: EMPTY_MATERIAL_FORM,
       materialEditForm: EMPTY_MATERIAL_EDIT_FORM,
+      materialPhotoRequestSeq: 0,
       materialDeleteForm: EMPTY_MATERIAL_DELETE_FORM,
       purchaseForm: EMPTY_PURCHASE_FORM,
       adjustmentForm: EMPTY_ADJUSTMENT_FORM,
@@ -1337,6 +1339,7 @@ export const App = Html.component({
           copyPhotoFromMaterialId: found.photoUrl ? found.id : null,
           copyPhotoPreviewUrl: found.photoUrl,
           preparingPhoto: false,
+          activePhotoRequestId: null,
         },
       });
     },
@@ -1375,10 +1378,17 @@ export const App = Html.component({
       return $.evolve({ materialForm: next });
     },
 
-    PickedNewMaterialPhoto: ($, { file }) =>
-      $.evolve({
+    PickedNewMaterialPhoto: ($, { file }) => {
+      if (!$.model.materialForm.open) return $.model;
+      const requestId = $.model.materialPhotoRequestSeq + 1;
+      return $.evolve({
         ...CLEARED_CONFIRMATIONS,
-        materialForm: { ...$.model.materialForm, preparingPhoto: true },
+        materialPhotoRequestSeq: requestId,
+        materialForm: {
+          ...$.model.materialForm,
+          preparingPhoto: true,
+          activePhotoRequestId: requestId,
+        },
         statusBanner: Option.none(),
       }).run(
         PreparePhotoFileCommand.make({ file }).pipe(
@@ -1386,33 +1396,46 @@ export const App = Html.component({
             res.ok
               ? AppMessage.CompletedPrepareNewMaterialPhoto({
                   ok: true,
+                  requestId,
                   fileName: res.fileName,
                   mimeType: res.mimeType,
-                  imageBase64: res.imageBase64,
+                  dataUrl: res.dataUrl,
                   error: Option.none(),
                 })
               : AppMessage.CompletedPrepareNewMaterialPhoto({
                   ok: false,
+                  requestId,
                   fileName: "",
                   mimeType: "",
-                  imageBase64: "",
+                  dataUrl: "",
                   error: Option.some(res.message),
                 })
           )
         )
-      ),
+      );
+    },
 
     RejectedMaterialPhoto: ($, { reason }) =>
       $.evolve({ statusBanner: failBanner(rejectPhotoMessage(reason)) }),
 
     CompletedPrepareNewMaterialPhoto: (
       $,
-      { ok, fileName, mimeType, imageBase64, error }
+      { ok, requestId, fileName, mimeType, dataUrl, error }
     ) => {
+      if (
+        !$.model.materialForm.open ||
+        $.model.materialForm.activePhotoRequestId !== requestId
+      ) {
+        return $.model;
+      }
       if (!ok) {
         return $.evolve({
           ...CLEARED_CONFIRMATIONS,
-          materialForm: { ...$.model.materialForm, preparingPhoto: false },
+          materialForm: {
+            ...$.model.materialForm,
+            preparingPhoto: false,
+            activePhotoRequestId: null,
+          },
           statusBanner: Option.match(error, {
             onNone: () =>
               failBanner("No pudimos leer esa foto. Probá con JPG o PNG."),
@@ -1425,13 +1448,14 @@ export const App = Html.component({
         materialForm: {
           ...$.model.materialForm,
           preparingPhoto: false,
+          activePhotoRequestId: null,
           copyPhotoFromMaterialId: null,
           copyPhotoPreviewUrl: null,
           photo: {
             id: `mat-draft-${fileName}`,
             fileName,
             mimeType,
-            dataUrl: `data:${mimeType};base64,${imageBase64}`,
+            dataUrl: normalizePhotoDataUrl(mimeType, dataUrl),
           },
         },
       });
@@ -1444,6 +1468,8 @@ export const App = Html.component({
           photo: null,
           copyPhotoFromMaterialId: null,
           copyPhotoPreviewUrl: null,
+          preparingPhoto: false,
+          activePhotoRequestId: null,
         },
       }),
 
@@ -1743,6 +1769,7 @@ export const App = Html.component({
           removeExistingPhoto: false,
           newPhoto: null,
           preparingPhoto: false,
+          activePhotoRequestId: null,
         },
       });
     },
@@ -1776,12 +1803,17 @@ export const App = Html.component({
       return $.evolve({ materialEditForm: next });
     },
 
-    PickedEditMaterialPhoto: ($, { file }) =>
-      $.evolve({
+    PickedEditMaterialPhoto: ($, { file }) => {
+      const targetMaterialId = $.model.materialEditForm.materialId;
+      if (targetMaterialId === null) return $.model;
+      const requestId = $.model.materialPhotoRequestSeq + 1;
+      return $.evolve({
         ...CLEARED_CONFIRMATIONS,
+        materialPhotoRequestSeq: requestId,
         materialEditForm: {
           ...$.model.materialEditForm,
           preparingPhoto: true,
+          activePhotoRequestId: requestId,
         },
         statusBanner: Option.none(),
       }).run(
@@ -1790,32 +1822,44 @@ export const App = Html.component({
             res.ok
               ? AppMessage.CompletedPrepareEditMaterialPhoto({
                   ok: true,
+                  requestId,
+                  materialId: targetMaterialId,
                   fileName: res.fileName,
                   mimeType: res.mimeType,
-                  imageBase64: res.imageBase64,
+                  dataUrl: res.dataUrl,
                   error: Option.none(),
                 })
               : AppMessage.CompletedPrepareEditMaterialPhoto({
                   ok: false,
+                  requestId,
+                  materialId: targetMaterialId,
                   fileName: "",
                   mimeType: "",
-                  imageBase64: "",
+                  dataUrl: "",
                   error: Option.some(res.message),
                 })
           )
         )
-      ),
+      );
+    },
 
     CompletedPrepareEditMaterialPhoto: (
       $,
-      { ok, fileName, mimeType, imageBase64, error }
+      { ok, requestId, materialId, fileName, mimeType, dataUrl, error }
     ) => {
+      if (
+        $.model.materialEditForm.materialId !== materialId ||
+        $.model.materialEditForm.activePhotoRequestId !== requestId
+      ) {
+        return $.model;
+      }
       if (!ok) {
         return $.evolve({
           ...CLEARED_CONFIRMATIONS,
           materialEditForm: {
             ...$.model.materialEditForm,
             preparingPhoto: false,
+            activePhotoRequestId: null,
           },
           statusBanner: Option.match(error, {
             onNone: () =>
@@ -1829,12 +1873,13 @@ export const App = Html.component({
         materialEditForm: {
           ...$.model.materialEditForm,
           preparingPhoto: false,
+          activePhotoRequestId: null,
           removeExistingPhoto: false,
           newPhoto: {
             id: `mat-edit-${fileName}`,
             fileName,
             mimeType,
-            dataUrl: `data:${mimeType};base64,${imageBase64}`,
+            dataUrl: normalizePhotoDataUrl(mimeType, dataUrl),
           },
         },
       });
@@ -1846,6 +1891,8 @@ export const App = Html.component({
           ...$.model.materialEditForm,
           newPhoto: null,
           removeExistingPhoto: true,
+          preparingPhoto: false,
+          activePhotoRequestId: null,
         },
       }),
 
