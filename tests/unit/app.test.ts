@@ -5808,4 +5808,272 @@ describe("Warehouse UI and PWA runtime", () => {
       },
     ]);
   });
+
+  it("ignores stale photo success and failure after reopening with a fresh pick or removing a photo", async () => {
+    const TINY_PNG_B64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const TINY_WEBP_B64 =
+      "UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=";
+    const TINY_PNG_DATA_URL = `data:image/png;base64,${TINY_PNG_B64}`;
+    const TINY_WEBP_DATA_URL = `data:image/webp;base64,${TINY_WEBP_B64}`;
+    const pngBytes = decodeBase64Bytes(TINY_PNG_B64);
+    const webpBytes = decodeBase64Bytes(TINY_WEBP_B64);
+
+    const snapshot: WorkspaceSnapshot = {
+      ...EMPTY_WORKSPACE,
+      materials: [pearl],
+      suppliers: ["Once Perlas"],
+    };
+
+    // 1. Story: removal invalidates pending photo request on both new and edit forms
+    await Effect.runPromise(
+      Effect.sync(() => {
+        const story = Story.start(App, { route: AppRoute.Materials() }).loaded(
+          "workspace",
+          snapshot
+        );
+        story.send(AppMessage.ToggledNewMaterialForm());
+        story.send(
+          AppMessage.PickedNewMaterialPhoto({
+            file: new File([pngBytes], "nuevo.png", { type: "image/png" }),
+          })
+        );
+        const newReqId = story.model.materialForm.activePhotoRequestId ?? 0;
+        expect(newReqId).toBeGreaterThan(0);
+        story.keepPending(PreparePhotoFileCommand);
+        story.send(AppMessage.RemovedNewMaterialPhoto());
+        expect(story.model.materialForm.preparingPhoto).toBeFalsy();
+        expect(story.model.materialForm.activePhotoRequestId).toBeNull();
+        story.send(
+          AppMessage.CompletedPrepareNewMaterialPhoto({
+            ok: true,
+            requestId: newReqId,
+            fileName: "nuevo.png",
+            mimeType: "image/png",
+            dataUrl: TINY_PNG_DATA_URL,
+            error: Option.none(),
+          })
+        );
+        story.send(
+          AppMessage.CompletedPrepareNewMaterialPhoto({
+            ok: false,
+            requestId: newReqId,
+            fileName: "",
+            mimeType: "",
+            dataUrl: "",
+            error: Option.some("Error viejo"),
+          })
+        );
+        expect(story.model.materialForm.photo).toBeNull();
+        expect(Option.isNone(story.model.statusBanner)).toBeTruthy();
+
+        story.send(AppMessage.OpenedMaterialEditor({ materialId: pearl.id }));
+        story.send(
+          AppMessage.PickedEditMaterialPhoto({
+            file: new File([pngBytes], "edit.png", { type: "image/png" }),
+          })
+        );
+        const editReqId =
+          story.model.materialEditForm.activePhotoRequestId ?? 0;
+        expect(editReqId).toBeGreaterThan(0);
+        story.keepPending(PreparePhotoFileCommand);
+        story.send(AppMessage.RemovedEditMaterialPhoto());
+        expect(story.model.materialEditForm.preparingPhoto).toBeFalsy();
+        expect(story.model.materialEditForm.activePhotoRequestId).toBeNull();
+        expect(story.model.materialEditForm.removeExistingPhoto).toBeTruthy();
+        story.send(
+          AppMessage.CompletedPrepareEditMaterialPhoto({
+            ok: true,
+            requestId: editReqId,
+            materialId: pearl.id,
+            fileName: "edit.png",
+            mimeType: "image/png",
+            dataUrl: TINY_PNG_DATA_URL,
+            error: Option.none(),
+          })
+        );
+        story.send(
+          AppMessage.CompletedPrepareEditMaterialPhoto({
+            ok: false,
+            requestId: editReqId,
+            materialId: pearl.id,
+            fileName: "",
+            mimeType: "",
+            dataUrl: "",
+            error: Option.some("Error viejo"),
+          })
+        );
+        expect(story.model.materialEditForm.newPhoto).toBeNull();
+        expect(story.model.materialEditForm.removeExistingPhoto).toBeTruthy();
+        expect(Option.isNone(story.model.statusBanner)).toBeTruthy();
+      }).pipe(
+        Effect.provide(Router.memory({ routes: AppRoute, url: "/materials" }))
+      )
+    );
+
+    // 2. HtmlPlay: reopened new-material form with fresh pick ignores stale success and stale failure
+    const createdPayloads: Array<{
+      readonly name: string;
+      readonly photo?: {
+        readonly mimeType: string;
+        readonly dataBase64: string;
+      } | null;
+      readonly copyPhotoFromMaterialId?: string | null;
+    }> = [];
+    const cmds = Layer.mergeAll(
+      ClaspCommandsLayer.pipe(Layer.provide(ClaspClient.testLayer(snapshot))),
+      Layer.fresh(
+        PreparePhotoFileCommand.layer.pipe(
+          Layer.provide(ClaspClient.browserLayer)
+        )
+      ),
+      CreateMaterialCommand.toLayer((payload) =>
+        Effect.sync(() => {
+          createdPayloads.push({
+            name: payload.name,
+            photo: payload.photo,
+            copyPhotoFromMaterialId: payload.copyPhotoFromMaterialId,
+          });
+          return { ok: true as const, message: "Insumo guardado." };
+        })
+      )
+    );
+
+    const reopenFreshOldPng = makeDelayedFile(
+      "vieja.png",
+      "image/png",
+      pngBytes
+    );
+    const reopenFreshNewWebp = makeDelayedFile(
+      "fresca.webp",
+      "image/webp",
+      webpBytes
+    );
+    const reopenErrOldPng = makeDelayedFile(
+      "error-viejo.png",
+      "image/png",
+      pngBytes
+    );
+    const reopenErrNewWebp = makeDelayedFile(
+      "valida.webp",
+      "image/webp",
+      webpBytes
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+
+        // Stale success during fresh pick after reopening new-material form
+        yield* play.click(HtmlLocator.role("button", { name: "+ Agregar" }));
+        yield* play.drop(
+          HtmlLocator.role("button", { name: "Sacar o elegir foto" }),
+          { files: [reopenFreshOldPng.file] }
+        );
+        yield* play.click(HtmlLocator.role("button", { name: "Cancelar" }));
+        yield* play.click(HtmlLocator.role("button", { name: "+ Agregar" }));
+        yield* play.drop(
+          HtmlLocator.role("button", { name: "Sacar o elegir foto" }),
+          { files: [reopenFreshNewWebp.file] }
+        );
+        reopenFreshOldPng.resolve();
+        yield* Effect.promise(async () => {
+          await delay(10);
+        });
+        expect(play.root.model()?.materialForm.preparingPhoto).toBeTruthy();
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Guardar insumo" }))
+          .toHaveAttribute("aria-disabled", "true");
+        reopenFreshNewWebp.resolve();
+        yield* Effect.promise(async () => {
+          await delay(10);
+        });
+        yield* play.type(
+          HtmlLocator.role("textbox", { name: "¿Qué es?" }),
+          "Con foto fresca"
+        );
+        yield* play.change(
+          HtmlLocator.role("combobox", { name: "¿Dónde lo comprás?" }),
+          "Once Perlas"
+        );
+        yield* play
+          .expect(HtmlLocator.role("img", { name: "Con foto fresca" }))
+          .toHaveAttribute("src", TINY_WEBP_DATA_URL);
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Guardar insumo" })
+        );
+
+        // Stale failure during fresh pick after reopening new-material form
+        yield* play.click(HtmlLocator.role("button", { name: "+ Agregar" }));
+        yield* play.drop(
+          HtmlLocator.role("button", { name: "Sacar o elegir foto" }),
+          { files: [reopenErrOldPng.file] }
+        );
+        yield* play.click(HtmlLocator.role("button", { name: "Cancelar" }));
+        yield* play.click(HtmlLocator.role("button", { name: "+ Agregar" }));
+        yield* play.drop(
+          HtmlLocator.role("button", { name: "Sacar o elegir foto" }),
+          { files: [reopenErrNewWebp.file] }
+        );
+        reopenErrOldPng.reject(new Error("stale new-form read failed"));
+        yield* Effect.promise(async () => {
+          await delay(10);
+        });
+        yield* play
+          .expect(Locator.text(COPY_ERRORS.photoFallback))
+          .toBeAbsent();
+        expect(play.root.model()?.materialForm.preparingPhoto).toBeTruthy();
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Guardar insumo" }))
+          .toHaveAttribute("aria-disabled", "true");
+        reopenErrNewWebp.resolve();
+        yield* Effect.promise(async () => {
+          await delay(10);
+        });
+        yield* play.type(
+          HtmlLocator.role("textbox", { name: "¿Qué es?" }),
+          "Con foto válida"
+        );
+        yield* play.change(
+          HtmlLocator.role("combobox", { name: "¿Dónde lo comprás?" }),
+          "Once Perlas"
+        );
+        yield* play
+          .expect(HtmlLocator.role("img", { name: "Con foto válida" }))
+          .toHaveAttribute("src", TINY_WEBP_DATA_URL);
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Guardar insumo" })
+        );
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/materials" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            cmds
+          )
+        )
+      )
+    );
+
+    expect(createdPayloads).toEqual([
+      {
+        name: "Con foto fresca",
+        photo: {
+          mimeType: "image/webp",
+          dataBase64: TINY_WEBP_DATA_URL,
+        },
+        copyPhotoFromMaterialId: null,
+      },
+      {
+        name: "Con foto válida",
+        photo: {
+          mimeType: "image/webp",
+          dataBase64: TINY_WEBP_DATA_URL,
+        },
+        copyPhotoFromMaterialId: null,
+      },
+    ]);
+  });
 });
