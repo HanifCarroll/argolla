@@ -100,6 +100,7 @@ import {
   computeMaterialUnitCostMicros,
   formatInputMoney,
   formatInputQty,
+  normalizePhotoDataUrl,
   parsePositiveDecimal,
   parseStrictPositiveInt,
   toCostMicrosChecked,
@@ -1388,14 +1389,14 @@ export const App = Html.component({
                   ok: true,
                   fileName: res.fileName,
                   mimeType: res.mimeType,
-                  imageBase64: res.imageBase64,
+                  dataUrl: res.dataUrl,
                   error: Option.none(),
                 })
               : AppMessage.CompletedPrepareNewMaterialPhoto({
                   ok: false,
                   fileName: "",
                   mimeType: "",
-                  imageBase64: "",
+                  dataUrl: "",
                   error: Option.some(res.message),
                 })
           )
@@ -1407,8 +1408,9 @@ export const App = Html.component({
 
     CompletedPrepareNewMaterialPhoto: (
       $,
-      { ok, fileName, mimeType, imageBase64, error }
+      { ok, fileName, mimeType, dataUrl, error }
     ) => {
+      if (!$.model.materialForm.open) return $.model;
       if (!ok) {
         return $.evolve({
           ...CLEARED_CONFIRMATIONS,
@@ -1431,7 +1433,7 @@ export const App = Html.component({
             id: `mat-draft-${fileName}`,
             fileName,
             mimeType,
-            dataUrl: `data:${mimeType};base64,${imageBase64}`,
+            dataUrl: normalizePhotoDataUrl(mimeType, dataUrl),
           },
         },
       });
@@ -1776,8 +1778,10 @@ export const App = Html.component({
       return $.evolve({ materialEditForm: next });
     },
 
-    PickedEditMaterialPhoto: ($, { file }) =>
-      $.evolve({
+    PickedEditMaterialPhoto: ($, { file }) => {
+      const targetMaterialId = $.model.materialEditForm.materialId;
+      if (targetMaterialId === null) return $.model;
+      return $.evolve({
         ...CLEARED_CONFIRMATIONS,
         materialEditForm: {
           ...$.model.materialEditForm,
@@ -1790,26 +1794,30 @@ export const App = Html.component({
             res.ok
               ? AppMessage.CompletedPrepareEditMaterialPhoto({
                   ok: true,
+                  materialId: targetMaterialId,
                   fileName: res.fileName,
                   mimeType: res.mimeType,
-                  imageBase64: res.imageBase64,
+                  dataUrl: res.dataUrl,
                   error: Option.none(),
                 })
               : AppMessage.CompletedPrepareEditMaterialPhoto({
                   ok: false,
+                  materialId: targetMaterialId,
                   fileName: "",
                   mimeType: "",
-                  imageBase64: "",
+                  dataUrl: "",
                   error: Option.some(res.message),
                 })
           )
         )
-      ),
+      );
+    },
 
     CompletedPrepareEditMaterialPhoto: (
       $,
-      { ok, fileName, mimeType, imageBase64, error }
+      { ok, materialId, fileName, mimeType, dataUrl, error }
     ) => {
+      if ($.model.materialEditForm.materialId !== materialId) return $.model;
       if (!ok) {
         return $.evolve({
           ...CLEARED_CONFIRMATIONS,
@@ -1834,7 +1842,7 @@ export const App = Html.component({
             id: `mat-edit-${fileName}`,
             fileName,
             mimeType,
-            dataUrl: `data:${mimeType};base64,${imageBase64}`,
+            dataUrl: normalizePhotoDataUrl(mimeType, dataUrl),
           },
         },
       });

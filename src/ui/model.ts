@@ -377,7 +377,7 @@ export const AppMessage = UiSchema.TaggedEnum({
     ok: Schema.Boolean,
     fileName: Schema.String,
     mimeType: Schema.String,
-    imageBase64: Schema.String,
+    dataUrl: Schema.String,
     error: Schema.Option(Schema.String),
   },
   RemovedNewMaterialPhoto: {},
@@ -415,9 +415,10 @@ export const AppMessage = UiSchema.TaggedEnum({
   },
   CompletedPrepareEditMaterialPhoto: {
     ok: Schema.Boolean,
+    materialId: Schema.String,
     fileName: Schema.String,
     mimeType: Schema.String,
-    imageBase64: Schema.String,
+    dataUrl: Schema.String,
     error: Schema.Option(Schema.String),
   },
   RemovedEditMaterialPhoto: {},
@@ -813,6 +814,21 @@ export const EMPTY_EXPENSE_FORM: ExpenseFormState = {
   amount: "",
   category: "packaging",
   notes: "",
+};
+
+const DATA_URL_BASE64_PREFIX = /^data:[^;,]+;base64,/iu;
+
+export const normalizePhotoDataUrl = (
+  mimeType: string,
+  raw: string
+): string => {
+  const trimmed = raw.trim();
+  if (DATA_URL_BASE64_PREFIX.test(trimmed)) {
+    return trimmed;
+  }
+  const cleanMime =
+    (mimeType.split(";")[0] ?? "").trim().toLowerCase() || "image/jpeg";
+  return `data:${cleanMime};base64,${trimmed}`;
 };
 
 const STRICT_INT_RE = /^\d+$/u;

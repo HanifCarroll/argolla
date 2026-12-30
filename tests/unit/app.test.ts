@@ -22,10 +22,13 @@ import {
   AdjustFinishedStockCommand,
   CreateDesignCommand,
   CreateExpenseCommand,
+  CreateMaterialCommand,
   DeleteDesignPhotoCommand,
   DeliverCommissionCommand,
+  PreparePhotoFileCommand,
   RecordSaleCommand,
   RefreshWorkspaceCommand,
+  UpdateMaterialCommand,
   VoidSaleCommand,
   WorkspaceQuery,
   type WorkspaceSnapshot,
@@ -40,6 +43,7 @@ import type { ViewModel } from "../../src/ui/model.ts";
 import {
   computeMaterialUnitCostMicros,
   filterRecipeMaterials,
+  normalizePhotoDataUrl,
 } from "../../src/ui/model.ts";
 import { renderStockView } from "../../src/ui/StockView.ts";
 
@@ -817,7 +821,7 @@ describe("Warehouse UI and PWA runtime", () => {
             ok: true,
             fileName: "perlas.png",
             mimeType: "image/png",
-            imageBase64: "dGVzdA==",
+            dataUrl: "data:image/png;base64,dGVzdA==",
             error: Option.none(),
           })
         );
@@ -826,6 +830,9 @@ describe("Warehouse UI and PWA runtime", () => {
           "Perlas de agua dulce por tira."
         );
         expect(story.model.materialForm.photo?.mimeType).toBe("image/png");
+        expect(story.model.materialForm.photo?.dataUrl).toBe(
+          "data:image/png;base64,dGVzdA=="
+        );
       }).pipe(
         Effect.provide(Router.memory({ routes: AppRoute, url: "/materials" }))
       )
@@ -5250,5 +5257,238 @@ describe("Warehouse UI and PWA runtime", () => {
         )
       )
     );
+  });
+
+  it("normalizes material photo data URLs without double-prefixing and guards stale completions", async () => {
+    expect(
+      normalizePhotoDataUrl("image/jpeg", "data:image/jpeg;base64,AQID")
+    ).toBe("data:image/jpeg;base64,AQID");
+    expect(
+      normalizePhotoDataUrl("image/png", "  DATA:IMAGE/PNG;BASE64,AQID  ")
+    ).toBe("DATA:IMAGE/PNG;BASE64,AQID");
+    expect(
+      normalizePhotoDataUrl("image/png", "data:application/pdf;base64,AQID")
+    ).toBe("data:application/pdf;base64,AQID");
+    expect(normalizePhotoDataUrl("image/png; charset=utf-8", "AQID")).toBe(
+      "data:image/png;base64,AQID"
+    );
+
+    const otherMaterial = {
+      ...pearl,
+      id: "mat-chain",
+      name: "Cadena dorada",
+      supplierName: "Once Cadenas",
+      photoUrl: null,
+    };
+    const snapshot: WorkspaceSnapshot = {
+      ...EMPTY_WORKSPACE,
+      materials: [pearl, otherMaterial],
+      suppliers: ["Once Perlas", "Once Cadenas"],
+    };
+
+    await Effect.runPromise(
+      Effect.sync(() => {
+        const story = Story.start(App, { route: AppRoute.Materials() }).loaded(
+          "workspace",
+          snapshot
+        );
+        story.send(AppMessage.ToggledNewMaterialForm());
+        story.send(AppMessage.ToggledNewMaterialForm());
+        story.send(
+          AppMessage.CompletedPrepareNewMaterialPhoto({
+            ok: true,
+            fileName: "tarde.png",
+            mimeType: "image/png",
+            dataUrl: "data:image/png;base64,AQID",
+            error: Option.none(),
+          })
+        );
+        expect(story.model.materialForm.open).toBeFalsy();
+        expect(story.model.materialForm.photo).toBeNull();
+
+        story.send(AppMessage.OpenedMaterialEditor({ materialId: pearl.id }));
+        story.send(AppMessage.ClosedMaterialEditor());
+        story.send(
+          AppMessage.CompletedPrepareEditMaterialPhoto({
+            ok: true,
+            materialId: pearl.id,
+            fileName: "vieja.webp",
+            mimeType: "image/webp",
+            dataUrl: "data:image/webp;base64,BAUG",
+            error: Option.none(),
+          })
+        );
+        expect(story.model.materialEditForm.materialId).toBeNull();
+        expect(story.model.materialEditForm.newPhoto).toBeNull();
+
+        story.send(AppMessage.OpenedMaterialEditor({ materialId: pearl.id }));
+        story.send(
+          AppMessage.OpenedMaterialEditor({ materialId: otherMaterial.id })
+        );
+        story.send(
+          AppMessage.CompletedPrepareEditMaterialPhoto({
+            ok: false,
+            materialId: pearl.id,
+            fileName: "",
+            mimeType: "",
+            dataUrl: "",
+            error: Option.some("Error viejo"),
+          })
+        );
+        expect(story.model.materialEditForm.materialId).toBe(otherMaterial.id);
+        expect(story.model.materialEditForm.newPhoto).toBeNull();
+        expect(Option.isNone(story.model.statusBanner)).toBeTruthy();
+      }).pipe(
+        Effect.provide(Router.memory({ routes: AppRoute, url: "/materials" }))
+      )
+    );
+
+    const createdPayloads: Array<{
+      readonly photo?: {
+        readonly mimeType: string;
+        readonly dataBase64: string;
+      } | null;
+      readonly copyPhotoFromMaterialId?: string | null;
+    }> = [];
+    const updatedPayloads: Array<{
+      readonly materialId: string;
+      readonly photoMode: "keep" | "remove" | "replace";
+      readonly photo?: {
+        readonly mimeType: string;
+        readonly dataBase64: string;
+      } | null;
+    }> = [];
+
+    const testClient = ClaspClient.testLayer(snapshot);
+    const cmds = Layer.mergeAll(
+      ClaspCommandsLayer.pipe(Layer.provide(testClient)),
+      Layer.fresh(
+        PreparePhotoFileCommand.layer.pipe(
+          Layer.provide(ClaspClient.browserLayer)
+        )
+      ),
+      CreateMaterialCommand.toLayer((payload) =>
+        Effect.sync(() => {
+          createdPayloads.push({
+            photo: payload.photo,
+            copyPhotoFromMaterialId: payload.copyPhotoFromMaterialId,
+          });
+          return { ok: true as const, message: "Insumo guardado." };
+        })
+      ),
+      UpdateMaterialCommand.toLayer((payload) =>
+        Effect.sync(() => {
+          updatedPayloads.push({
+            materialId: payload.materialId,
+            photoMode: payload.photoMode,
+            photo: payload.photo,
+          });
+          return { ok: true as const, message: "Cambios guardados." };
+        })
+      )
+    );
+
+    const pngFile = new File([new Uint8Array([1, 2, 3])], "perla.png", {
+      type: "image/png",
+    });
+    const webpFile = new File([new Uint8Array([4, 5, 6])], "cierre.webp", {
+      type: "image/webp",
+    });
+    const dupFile = new File([new Uint8Array([7, 8, 9])], "copia.jpg", {
+      type: "image/jpeg",
+    });
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+
+        // 1. New material photo via real ClaspClient.browserLayer
+        yield* play.click(HtmlLocator.role("button", { name: "+ Agregar" }));
+        yield* play.type(
+          HtmlLocator.role("textbox", { name: "¿Qué es?" }),
+          "Perla nueva"
+        );
+        yield* play.change(
+          HtmlLocator.role("combobox", { name: "¿Dónde lo comprás?" }),
+          "Once Perlas"
+        );
+        yield* play.drop(
+          HtmlLocator.role("button", { name: "Sacar o elegir foto" }),
+          { files: [pngFile] }
+        );
+        yield* play
+          .expect(HtmlLocator.role("img", { name: "Perla nueva" }))
+          .toHaveAttribute("src", "data:image/png;base64,AQID");
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Guardar insumo" })
+        );
+
+        // 2. Edit existing material photo via real ClaspClient.browserLayer
+        yield* play.click(
+          HtmlLocator.role("button", { name: /Perla de río 6 mm/u })
+        );
+        yield* play.click(HtmlLocator.role("button", { name: "Editar" }));
+        yield* play.drop(HtmlLocator.role("button", { name: "Cambiar foto" }), {
+          files: [webpFile],
+        });
+        yield* play
+          .expect(HtmlLocator.role("img", { name: "Perla de río 6 mm" }))
+          .toHaveAttribute("src", "data:image/webp;base64,BAUG");
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Guardar cambios" })
+        );
+
+        // 3. Duplicate material with existing photo and replace it before saving
+        yield* play.click(HtmlLocator.role("button", { name: "Duplicar" }));
+        yield* play.drop(HtmlLocator.role("button", { name: "Cambiar foto" }), {
+          files: [dupFile],
+        });
+        yield* play
+          .expect(
+            HtmlLocator.role("img", { name: "Perla de río 6 mm (copia)" })
+          )
+          .toHaveAttribute("src", "data:image/jpeg;base64,BwgJ");
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Guardar copia" })
+        );
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/materials" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            cmds
+          )
+        )
+      )
+    );
+
+    expect(createdPayloads).toEqual([
+      {
+        photo: {
+          mimeType: "image/png",
+          dataBase64: "data:image/png;base64,AQID",
+        },
+        copyPhotoFromMaterialId: null,
+      },
+      {
+        photo: {
+          mimeType: "image/jpeg",
+          dataBase64: "data:image/jpeg;base64,BwgJ",
+        },
+        copyPhotoFromMaterialId: null,
+      },
+    ]);
+    expect(updatedPayloads).toEqual([
+      {
+        materialId: pearl.id,
+        photoMode: "replace",
+        photo: {
+          mimeType: "image/webp",
+          dataBase64: "data:image/webp;base64,BAUG",
+        },
+      },
+    ]);
   });
 });

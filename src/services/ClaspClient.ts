@@ -149,7 +149,7 @@ export const PreparedPhotoResultSchema = Schema.Union([
     ok: Schema.Literal(true),
     fileName: Schema.String,
     mimeType: Schema.String,
-    imageBase64: Schema.String,
+    dataUrl: Schema.String,
   }),
   Schema.Struct({
     ok: Schema.Literal(false),
@@ -493,7 +493,7 @@ export interface ClaspClientService {
     {
       readonly fileName: string;
       readonly mimeType: string;
-      readonly imageBase64: string;
+      readonly dataUrl: string;
     },
     ClaspActionError
   >;
@@ -681,7 +681,7 @@ const readAndResizeImageFile = async (
 ): Promise<{
   readonly fileName: string;
   readonly mimeType: string;
-  readonly imageBase64: string;
+  readonly dataUrl: string;
 }> => {
   const buffer = await file.arrayBuffer();
   const rawMime =
@@ -701,7 +701,7 @@ const readAndResizeImageFile = async (
     return {
       fileName: file.name,
       mimeType: rawMime,
-      imageBase64: rawDataUrl,
+      dataUrl: rawDataUrl,
     };
   }
 
@@ -716,13 +716,13 @@ const readAndResizeImageFile = async (
         return {
           fileName: file.name,
           mimeType: rawMime,
-          imageBase64: rawDataUrl,
+          dataUrl: rawDataUrl,
         };
       }
       return {
         fileName: file.name,
         mimeType: "image/jpeg",
-        imageBase64: resized,
+        dataUrl: resized,
       };
     } finally {
       bitmap.close();
@@ -731,7 +731,7 @@ const readAndResizeImageFile = async (
     return {
       fileName: file.name,
       mimeType: rawMime,
-      imageBase64: rawDataUrl,
+      dataUrl: rawDataUrl,
     };
   }
 };
@@ -1073,7 +1073,7 @@ export class ClaspClient extends Context.Service<
                   id: makeDraftPhotoId(index),
                   fileName: prepared.fileName,
                   mimeType: prepared.mimeType,
-                  dataUrl: prepared.imageBase64,
+                  dataUrl: prepared.dataUrl,
                 };
               },
               catch: (cause) =>
@@ -1721,12 +1721,16 @@ export class ClaspClient extends Context.Service<
           voidedAt: "2026-12-13T00:05:00.000Z",
           snapshots: [],
         }),
-      preparePhotoFile: (file) =>
-        Effect.succeed({
+      preparePhotoFile: (file) => {
+        const mimeType =
+          (file.type || "image/jpeg").split(";")[0]?.trim().toLowerCase() ||
+          "image/jpeg";
+        return Effect.succeed({
           fileName: file.name,
-          mimeType: file.type || "image/jpeg",
-          imageBase64: "data:image/jpeg;base64,dGVzdA==",
-        }),
+          mimeType,
+          dataUrl: `data:${mimeType};base64,dGVzdA==`,
+        });
+      },
       preparePhotoFiles: (files) =>
         Effect.succeed({
           photos: files.map((file, idx) => ({
