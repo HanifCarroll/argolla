@@ -41,7 +41,18 @@ export function renderLoginView(h: Html.H<AppMessage>, model: ViewModel) {
                 .class(
                   "flex min-h-12 w-full items-center justify-center rounded-xl bg-primary px-4 py-3 text-base font-semibold text-primary-foreground transition hover:opacity-95"
                 )
-                .children("Abrir mi taller")
+                .children("Abrir mi taller"),
+              h.form
+                .attr("method", "post")
+                .attr("action", "/auth/logout")
+                .children(
+                  h.button
+                    .attr("type", "submit")
+                    .class(
+                      "flex min-h-11 w-full items-center justify-center rounded-xl border border-border bg-background px-4 py-2.5 text-sm font-semibold text-muted-foreground transition hover:bg-muted hover:text-foreground"
+                    )
+                    .children("Cerrar sesión")
+                )
             )
         : h.div
             .class("space-y-4")
@@ -61,10 +72,15 @@ export function renderLoginView(h: Html.H<AppMessage>, model: ViewModel) {
                   makeGoogleGIcon(h, "h-5 w-5 shrink-0"),
                   h.span.children("Continuar con Google")
                 ),
-              h.p
-                .class("text-center text-xs text-muted-foreground")
+              h.div
+                .class("space-y-1.5 text-center text-xs text-muted-foreground")
                 .children(
-                  "Espacio privado de tu taller. Tu sesión queda abierta en este celular."
+                  h.p.children(
+                    "Usamos tu cuenta de Google solo para confirmar tu identidad. Nunca publicamos ni accedemos a tus archivos."
+                  ),
+                  h.p.children(
+                    "Espacio privado de tu taller. Tu sesión queda abierta en este dispositivo."
+                  )
                 )
             )
     );

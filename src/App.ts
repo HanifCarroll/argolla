@@ -4,6 +4,7 @@ import { Html, HtmlHead } from "@effect/ui/html";
 import { Option, Schema } from "effect";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 
+import { COPY_ERRORS, normalizeUserErrorMessage } from "./copy/esAr.ts";
 import {
   LAST_3_MONTHS_FILTER,
   listAvailableSaleMonthsFromRollups,
@@ -453,12 +454,12 @@ const rejectPhotoMessage = (reason: string): string => {
     return "Solo podés subir imágenes (JPG, PNG o WebP).";
   }
   if (reason === "file-too-large") {
-    return "Alguna foto pesa demasiado.";
+    return "Esa foto es demasiado pesada. Probá con una más liviana o sacala en calidad estándar.";
   }
   if (reason === "too-many-files") {
     return `Podés subir hasta ${MAX_DESIGN_PHOTOS} fotos por modelo.`;
   }
-  return `No pudimos cargar esa foto (${reason}).`;
+  return COPY_ERRORS.photoFallback;
 };
 
 const routeTitle = (route: AppRoute): string =>
@@ -871,6 +872,10 @@ export const App = Html.component({
       localTransferForm: EMPTY_LOCAL_TRANSFER_FORM,
       commissionForm: EMPTY_COMMISSION_FORM,
       expenseForm: EMPTY_EXPENSE_FORM,
+      confirmingCancelCommissionId: null,
+      confirmingVoidSaleId: null,
+      confirmingVoidExpenseId: null,
+      confirmingDeleteDesignPhoto: null,
     };
 
     return baseModel;
@@ -886,6 +891,10 @@ export const App = Html.component({
             ? Option.none()
             : $.model.expandedMaterialActionsId,
         batchPlanOpen: route._tag === "Materials" && $.model.batchPlanOpen,
+        confirmingCancelCommissionId: null,
+        confirmingVoidSaleId: null,
+        confirmingVoidExpenseId: null,
+        confirmingDeleteDesignPhoto: null,
       }),
 
     ToggledTheme: ($, { darkMode }) => $.evolve({ darkMode }),
@@ -1105,7 +1114,7 @@ export const App = Html.component({
       return rows === null
         ? $.evolve({
             busy: false,
-            statusBanner: failBanner("No pudimos cargar el historial."),
+            statusBanner: failBanner(COPY_ERRORS.historyLoadFailed),
           })
         : $.evolve({
             busy: false,
@@ -1180,8 +1189,7 @@ export const App = Html.component({
         : $.evolve({
             busy: false,
             statusBanner: Option.match(error, {
-              onNone: () =>
-                failBanner("No pudimos calcular la lista de compras."),
+              onNone: () => failBanner(COPY_ERRORS.batchPlanFailed),
               onSome: failBanner,
             }),
           }),
@@ -1603,7 +1611,11 @@ export const App = Html.component({
       const f = $.model.materialForm;
       if (f.preparingPhoto || f.savingCustomSupplier) {
         return $.evolve({
-          statusBanner: failBanner("Esperá un segundo antes de guardar."),
+          statusBanner: failBanner(
+            f.preparingPhoto
+              ? COPY_ERRORS.waitingForPhoto
+              : COPY_ERRORS.waitingForSupplier
+          ),
         });
       }
       const resolvedSupplier =
@@ -1802,7 +1814,7 @@ export const App = Html.component({
       if (!f.materialId) return $.model;
       if (f.preparingPhoto) {
         return $.evolve({
-          statusBanner: failBanner("Esperá un segundo antes de guardar."),
+          statusBanner: failBanner(COPY_ERRORS.waitingForPhoto),
         });
       }
       const resolvedSupplier =
@@ -1993,7 +2005,7 @@ export const App = Html.component({
         : $.evolve({
             busy: false,
             statusBanner: Option.match(error, {
-              onNone: () => failBanner("No pudimos cargar el historial ahora."),
+              onNone: () => failBanner(COPY_ERRORS.historyLoadFailed),
               onSome: failBanner,
             }),
           }),
@@ -2037,6 +2049,7 @@ export const App = Html.component({
         }),
         designEditForm: EMPTY_DESIGN_EDIT_FORM,
         recipeEditor: EMPTY_RECIPE_EDITOR,
+        confirmingDeleteDesignPhoto: null,
         designForm:
           $.model.designForm.anchorDesignId === null
             ? $.model.designForm
@@ -2378,8 +2391,25 @@ export const App = Html.component({
       );
     },
 
+    RequestedConfirmDeleteDesignPhoto: ($, { designId, photoId }) =>
+      $.model.busy
+        ? $.model
+        : $.evolve({
+            confirmingCancelCommissionId: null,
+            confirmingVoidSaleId: null,
+            confirmingVoidExpenseId: null,
+            confirmingDeleteDesignPhoto: { designId, photoId },
+          }),
+
+    DismissedConfirmDeleteDesignPhoto: ($) =>
+      $.evolve({ confirmingDeleteDesignPhoto: null }),
+
     RequestedDeleteDesignPhoto: ($, { designId, photoId }) =>
-      $.evolve({ busy: true, statusBanner: Option.none() }).run(
+      $.evolve({
+        busy: true,
+        statusBanner: Option.none(),
+        confirmingDeleteDesignPhoto: null,
+      }).run(
         DeleteDesignPhotoCommand.make({ designId, photoId }).pipe(
           Command.map((res) => mapMutation(res))
         )
@@ -2389,7 +2419,11 @@ export const App = Html.component({
       const f = $.model.designForm;
       if (f.preparingPhotos || f.savingCustomType) {
         return $.evolve({
-          statusBanner: failBanner("Esperá un segundo antes de guardar."),
+          statusBanner: failBanner(
+            f.preparingPhotos
+              ? COPY_ERRORS.waitingForPhotos
+              : COPY_ERRORS.waitingForDesignType
+          ),
         });
       }
       if (f.name.trim().length === 0) {
@@ -2761,7 +2795,14 @@ export const App = Html.component({
       );
     },
 
-    SelectedStockTabMode: ($, { mode }) => $.evolve({ stockTabMode: mode }),
+    SelectedStockTabMode: ($, { mode }) =>
+      $.evolve({
+        stockTabMode: mode,
+        confirmingCancelCommissionId: null,
+        confirmingVoidSaleId: null,
+        confirmingVoidExpenseId: null,
+        confirmingDeleteDesignPhoto: null,
+      }),
 
     UpdatedStockSearch: ($, { value }) => $.evolve({ stockSearch: value }),
 
@@ -2781,6 +2822,7 @@ export const App = Html.component({
           statusBanner: clearSalesErrorBanner($.model),
           salesRetryAppend: false,
           salesRequestSeq: nextSeq,
+          confirmingVoidSaleId: null,
         });
       }
       return $.evolve({
@@ -2791,6 +2833,7 @@ export const App = Html.component({
         statusBanner: clearSalesErrorBanner($.model),
         salesRetryAppend: false,
         salesRequestSeq: nextSeq,
+        confirmingVoidSaleId: null,
       }).run(
         LoadSalesCommand.make({
           requestSeq: nextSeq,
@@ -2826,6 +2869,8 @@ export const App = Html.component({
           expensesLoadError: null,
           expensesRetryAppend: false,
           expensesRequestSeq: nextExpSeq,
+          confirmingVoidSaleId: null,
+          confirmingVoidExpenseId: null,
         });
       }
       if (activeMonth === null) {
@@ -2842,6 +2887,8 @@ export const App = Html.component({
           expensesLoadError: null,
           expensesRetryAppend: false,
           expensesRequestSeq: nextExpSeq,
+          confirmingVoidSaleId: null,
+          confirmingVoidExpenseId: null,
         }).run(
           LoadSalesCommand.make({
             requestSeq: nextSeq,
@@ -2867,6 +2914,8 @@ export const App = Html.component({
         expensesLoadError: null,
         expensesRetryAppend: false,
         expensesRequestSeq: nextExpSeq,
+        confirmingVoidSaleId: null,
+        confirmingVoidExpenseId: null,
       }).run(
         LoadSalesCommand.make({
           requestSeq: nextSeq,
@@ -3189,7 +3238,7 @@ export const App = Html.component({
             statusBanner: failBanner(
               form.stockSource === "local"
                 ? `Solo tenés ${available} en el local.`
-                : `Solo tenés ${available} en stock.`
+                : `Solo tenés ${available} en taller.`
             ),
           });
         }
@@ -3216,10 +3265,26 @@ export const App = Html.component({
       );
     },
 
+    RequestedConfirmVoidSale: ($, { saleId }) =>
+      $.model.busy
+        ? $.model
+        : $.evolve({
+            confirmingCancelCommissionId: null,
+            confirmingVoidSaleId: saleId,
+            confirmingVoidExpenseId: null,
+            confirmingDeleteDesignPhoto: null,
+          }),
+
+    DismissedConfirmVoidSale: ($) => $.evolve({ confirmingVoidSaleId: null }),
+
     RequestedVoidSale: ($, { saleId }) =>
       $.model.busy
         ? $.model
-        : $.evolve({ busy: true, statusBanner: Option.none() }).run(
+        : $.evolve({
+            busy: true,
+            statusBanner: Option.none(),
+            confirmingVoidSaleId: null,
+          }).run(
             VoidSaleCommand.make({ saleId }).pipe(
               Command.map((res) => mapMutation(res, "sell"))
             )
@@ -3604,10 +3669,27 @@ export const App = Html.component({
             )
           ),
 
+    RequestedConfirmCancelCommission: ($, { commissionId }) =>
+      $.model.busy
+        ? $.model
+        : $.evolve({
+            confirmingCancelCommissionId: commissionId,
+            confirmingVoidSaleId: null,
+            confirmingVoidExpenseId: null,
+            confirmingDeleteDesignPhoto: null,
+          }),
+
+    DismissedConfirmCancelCommission: ($) =>
+      $.evolve({ confirmingCancelCommissionId: null }),
+
     RequestedCancelCommission: ($, { commissionId }) =>
       $.model.busy
         ? $.model
-        : $.evolve({ busy: true, statusBanner: Option.none() }).run(
+        : $.evolve({
+            busy: true,
+            statusBanner: Option.none(),
+            confirmingCancelCommissionId: null,
+          }).run(
             CancelCommissionCommand.make({ commissionId }).pipe(
               Command.map((res) => mapMutation(res, "commission"))
             )
@@ -3672,10 +3754,27 @@ export const App = Html.component({
       );
     },
 
+    RequestedConfirmVoidExpense: ($, { expenseId }) =>
+      $.model.busy
+        ? $.model
+        : $.evolve({
+            confirmingCancelCommissionId: null,
+            confirmingVoidSaleId: null,
+            confirmingVoidExpenseId: expenseId,
+            confirmingDeleteDesignPhoto: null,
+          }),
+
+    DismissedConfirmVoidExpense: ($) =>
+      $.evolve({ confirmingVoidExpenseId: null }),
+
     RequestedVoidExpense: ($, { expenseId }) =>
       $.model.busy
         ? $.model
-        : $.evolve({ busy: true, statusBanner: Option.none() }).run(
+        : $.evolve({
+            busy: true,
+            statusBanner: Option.none(),
+            confirmingVoidExpenseId: null,
+          }).run(
             VoidExpenseCommand.make({ expenseId }).pipe(
               Command.map((res) => mapMutation(res, "expense"))
             )
@@ -3766,6 +3865,10 @@ export const App = Html.component({
       if (scope === "sell") {
         return $.evolve({
           busy: false,
+          confirmingCancelCommissionId: null,
+          confirmingVoidSaleId: null,
+          confirmingVoidExpenseId: null,
+          confirmingDeleteDesignPhoto: null,
           sellForm: EMPTY_SELL_FORM,
           statusBanner,
         });
@@ -3773,6 +3876,10 @@ export const App = Html.component({
       if (scope === "finishedStockAdjust") {
         return $.evolve({
           busy: false,
+          confirmingCancelCommissionId: null,
+          confirmingVoidSaleId: null,
+          confirmingVoidExpenseId: null,
+          confirmingDeleteDesignPhoto: null,
           finishedStockAdjustForm: EMPTY_FINISHED_STOCK_ADJUST_FORM,
           statusBanner,
         });
@@ -3780,6 +3887,10 @@ export const App = Html.component({
       if (scope === "localTransfer") {
         return $.evolve({
           busy: false,
+          confirmingCancelCommissionId: null,
+          confirmingVoidSaleId: null,
+          confirmingVoidExpenseId: null,
+          confirmingDeleteDesignPhoto: null,
           localTransferForm: EMPTY_LOCAL_TRANSFER_FORM,
           statusBanner,
         });
@@ -3790,6 +3901,10 @@ export const App = Html.component({
           olderBuilds: [],
           historyEnd: false,
           busy: false,
+          confirmingCancelCommissionId: null,
+          confirmingVoidSaleId: null,
+          confirmingVoidExpenseId: null,
+          confirmingDeleteDesignPhoto: null,
           commissionForm: EMPTY_COMMISSION_FORM,
           statusBanner,
         });
@@ -3835,6 +3950,10 @@ export const App = Html.component({
           expandedMaterialActionsId: Option.none(),
           expandedHistoryMaterialId: null,
           expandedPriceHistory: [],
+          confirmingCancelCommissionId: null,
+          confirmingVoidSaleId: null,
+          confirmingVoidExpenseId: null,
+          confirmingDeleteDesignPhoto: null,
           expandedMovements: [],
           statusBanner,
         });
@@ -3842,6 +3961,10 @@ export const App = Html.component({
       if (scope === "expense") {
         return $.evolve({
           busy: false,
+          confirmingCancelCommissionId: null,
+          confirmingVoidSaleId: null,
+          confirmingVoidExpenseId: null,
+          confirmingDeleteDesignPhoto: null,
           expenseForm: EMPTY_EXPENSE_FORM,
           statusBanner,
         });
@@ -3862,6 +3985,10 @@ export const App = Html.component({
         finishedStockAdjustForm: EMPTY_FINISHED_STOCK_ADJUST_FORM,
         localTransferForm: EMPTY_LOCAL_TRANSFER_FORM,
         commissionForm: EMPTY_COMMISSION_FORM,
+        confirmingCancelCommissionId: null,
+        confirmingVoidSaleId: null,
+        confirmingVoidExpenseId: null,
+        confirmingDeleteDesignPhoto: null,
         expenseForm: EMPTY_EXPENSE_FORM,
         statusBanner,
       });
@@ -3893,9 +4020,11 @@ export const App = Html.component({
     const workspace = resolveWorkspace(h.queries.workspace, model);
     const workspaceWaiting = AsyncResult.isWaiting(h.queries.workspace);
     const workspaceFailure = AsyncResult.isFailure(h.queries.workspace);
-    const workspaceErrorMessage = Option.getOrElse(
-      AsyncResult.error(h.queries.workspace),
-      () => "Revisá tu conexión e intentá nuevamente."
+    const workspaceErrorMessage = normalizeUserErrorMessage(
+      Option.getOrElse(
+        AsyncResult.error(h.queries.workspace),
+        () => COPY_ERRORS.connectionFailed
+      )
     );
     const isStaleRefreshFailure =
       !isLogin && workspace !== null && workspaceFailure;
@@ -4010,7 +4139,7 @@ export const App = Html.component({
                           parts
                             .root(
                               h.button
-                                .attr("aria-label", "Cambiar tema oscuro")
+                                .attr("aria-label", "Modo oscuro")
                                 .class(
                                   "inline-flex h-6 w-10 items-center rounded-full border border-border bg-muted p-0.5 transition-colors data-[checked]:bg-primary"
                                 )
@@ -4105,20 +4234,46 @@ export const App = Html.component({
                   renderLoginView(h, { ...model, workspace: EMPTY_WORKSPACE }),
                 NotFound: () =>
                   h.section
-                    .class("space-y-3 py-10 text-center")
+                    .class("space-y-4 py-10 text-center")
                     .children(
                       h.h1
                         .class("text-2xl font-semibold")
-                        .children("Página no encontrada"),
+                        .children("No encontramos esta pantalla"),
                       h.p
-                        .class("text-sm text-muted-foreground")
-                        .children("Esa pantalla no existe."),
-                      h.a
-                        .attr("href", AppRoute.Home.href())
+                        .class("mx-auto max-w-md text-sm text-muted-foreground")
+                        .children(
+                          "Puede que el enlace haya cambiado o que la dirección tenga un error. Volvé a tu taller desde acá:"
+                        ),
+                      h.div
                         .class(
-                          "inline-flex min-h-11 items-center rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground"
+                          "flex flex-wrap items-center justify-center gap-2 pt-1"
                         )
-                        .children("Volver a Hacer")
+                        .children(
+                          h.a
+                            .attr("href", AppRoute.Home.href())
+                            .class(
+                              "inline-flex min-h-11 items-center rounded-xl bg-primary px-5 text-sm font-semibold text-primary-foreground hover:opacity-95"
+                            )
+                            .children("Ir a Hacer"),
+                          h.a
+                            .attr("href", AppRoute.Stock.href())
+                            .class(
+                              "inline-flex min-h-11 items-center rounded-xl border border-border bg-surface px-4 text-sm font-semibold text-foreground hover:bg-muted"
+                            )
+                            .children("Stock"),
+                          h.a
+                            .attr("href", AppRoute.Materials.href())
+                            .class(
+                              "inline-flex min-h-11 items-center rounded-xl border border-border bg-surface px-4 text-sm font-semibold text-foreground hover:bg-muted"
+                            )
+                            .children("Insumos"),
+                          h.a
+                            .attr("href", AppRoute.Designs.href())
+                            .class(
+                              "inline-flex min-h-11 items-center rounded-xl border border-border bg-surface px-4 text-sm font-semibold text-foreground hover:bg-muted"
+                            )
+                            .children("Modelos")
+                        )
                     ),
               });
             })(),

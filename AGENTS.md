@@ -4,7 +4,8 @@ Open-source handmade accessories inventory, costing, forecasting, finished-goods
 
 ## Required reading before editing
 
-- Product & domain specs: `docs/PRD.md`, `docs/GLOSSARY.md`, `docs/ARCHITECTURE.md`, `docs/API.md`, `docs/DESIGN_SYSTEM.md`
+- Product & domain specs: `docs/PRD.md`, `docs/GLOSSARY.md`, `docs/ARCHITECTURE.md`, `docs/API.md`, `docs/DESIGN_SYSTEM.md`, `docs/VOICE.md`
+- Before writing or editing user-facing UI copy, onboarding, empty states, error messages, or metadata, read `docs/VOICE.md` (and `docs/GLOSSARY.md` for canonical domain terms).
 - Coding standards & traits: `~/projects/agent-home/docs/coding-standards.md`, `.agents/traits/*.md`
 - Shared skills: `effect`, `tear`, `traits`, `cloudflare-workers`, `wizard`
 

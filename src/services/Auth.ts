@@ -9,6 +9,7 @@ import {
 } from "effect";
 import { SecureRandom } from "effect/crypto";
 
+import { COPY_AUTH } from "../copy/esAr.ts";
 import type { SessionUser } from "../domain/types.ts";
 import { AppConfig, type AppConfigShape } from "./AppConfig.ts";
 import { Db, type DbError } from "./Db.ts";
@@ -145,9 +146,9 @@ export class GoogleOAuthClient extends Context.Service<
               name: profile.name?.trim() ?? profile.email,
             };
           },
-          catch: (cause) =>
+          catch: () =>
             new AuthExchangeError({
-              message: cause instanceof Error ? cause.message : String(cause),
+              message: COPY_AUTH.googleExchangeFailed,
             }),
         }),
     }
@@ -376,8 +377,7 @@ const makeLiveAuthService = Effect.gen(function* () {
         if (!hasCompleteAuthConfig(cfg)) {
           return {
             _tag: "Misconfigured" as const,
-            message:
-              "Google OAuth allowlist authentication is not configured (fail closed).",
+            message: COPY_AUTH.misconfigured,
           };
         }
 
@@ -467,8 +467,7 @@ const makeLiveAuthService = Effect.gen(function* () {
           cfg.allowedEmails.length === 0
         ) {
           return yield* new AuthMisconfiguredError({
-            message:
-              "Google OAuth credentials and ALLOWED_EMAILS must be configured",
+            message: COPY_AUTH.misconfigured,
           });
         }
 
@@ -526,8 +525,7 @@ const makeLiveAuthService = Effect.gen(function* () {
           cfg.allowedEmails.length === 0
         ) {
           return yield* new AuthMisconfiguredError({
-            message:
-              "Google OAuth credentials and ALLOWED_EMAILS must be configured",
+            message: COPY_AUTH.misconfigured,
           });
         }
 
@@ -535,7 +533,7 @@ const makeLiveAuthService = Effect.gen(function* () {
         const oauthError = url.searchParams.get("error");
         if (oauthError) {
           return yield* new AuthDeniedError({
-            message: `Google sign-in was cancelled or denied (${oauthError}).`,
+            message: COPY_AUTH.googleCancelled,
           });
         }
 
@@ -543,7 +541,7 @@ const makeLiveAuthService = Effect.gen(function* () {
         const state = url.searchParams.get("state") ?? "";
         if (!code || !state) {
           return yield* new AuthDeniedError({
-            message: "Faltó el código o estado de inicio de sesión.",
+            message: COPY_AUTH.googleMissingParams,
           });
         }
 
@@ -551,7 +549,7 @@ const makeLiveAuthService = Effect.gen(function* () {
         const rawTx = cookies.get(OAUTH_TX_COOKIE_NAME);
         if (!rawTx || !rawTx.includes(".")) {
           return yield* new AuthDeniedError({
-            message: "Faltó la cookie de sesión. Probá entrar otra vez.",
+            message: COPY_AUTH.googleMissingTxCookie,
           });
         }
         const dotIdx = rawTx.indexOf(".");
@@ -563,7 +561,7 @@ const makeLiveAuthService = Effect.gen(function* () {
         );
         if (!timingSafeEqual(providedSig, expectedSig)) {
           return yield* new AuthDeniedError({
-            message: "Invalid OAuth state signature.",
+            message: COPY_AUTH.googleInvalidSession,
           });
         }
 
@@ -576,7 +574,7 @@ const makeLiveAuthService = Effect.gen(function* () {
           },
           catch: () =>
             new AuthDeniedError({
-              message: "Malformed OAuth state payload.",
+              message: COPY_AUTH.googleInvalidSession,
             }),
         });
 
@@ -606,8 +604,7 @@ const makeLiveAuthService = Effect.gen(function* () {
           !cfg.allowedEmails.includes(normalizedEmail)
         ) {
           return yield* new AuthDeniedError({
-            message:
-              "Esta cuenta de Google no está autorizada para entrar a este taller.",
+            message: COPY_AUTH.unauthorizedEmail,
           });
         }
 

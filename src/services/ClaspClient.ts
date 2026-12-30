@@ -2,6 +2,14 @@ import { Command, Query } from "@effect/ui";
 import { Context, Effect, Layer, Schema } from "effect";
 
 import {
+  COPY_ERRORS,
+  formatHttpStatusError,
+  formatNotFoundError,
+  formatPositiveIntError,
+  formatMergedNotesOverflowError,
+  normalizeUserErrorMessage,
+} from "../copy/esAr.ts";
+import {
   ALLOWED_DESIGN_PHOTO_MIME_TYPES,
   BatchPlanResultSchema,
   BuildRecordSchema,
@@ -546,15 +554,26 @@ const fetchJson = async <A>(url: string, init?: RequestInit): Promise<A> => {
   const res = await fetch(url, init);
   if (res.status === 401 && typeof window !== "undefined") {
     window.location.assign("/login");
-    throw new Error("Session expired. Redirecting to sign in.");
+    throw new Error(COPY_ERRORS.sessionExpired);
   }
   if (!res.ok) {
     const body = (await res.json().catch(() => null)) as {
+      readonly _tag?: string;
+      readonly entity?: string;
       readonly message?: string;
       readonly error?: string;
     } | null;
+    if (body?._tag === "NotFoundError") {
+      throw new Error(formatNotFoundError(body.entity ?? ""));
+    }
+    if (body?._tag === "BuildAlreadyVoidedError") {
+      throw new Error(COPY_ERRORS.buildAlreadyVoided);
+    }
     throw new Error(
-      body?.message ?? body?.error ?? `Request failed (${res.status})`
+      normalizeUserErrorMessage(
+        body?.message ?? body?.error ?? "",
+        formatHttpStatusError(res.status)
+      )
     );
   }
   return (await res.json()) as A;
@@ -695,7 +714,9 @@ export class ClaspClient extends Context.Service<
         try: async () => await fetchJson<WorkspaceSnapshot>("/api/workspace"),
         catch: (cause) =>
           new ClaspActionError({
-            message: cause instanceof Error ? cause.message : String(cause),
+            message: normalizeUserErrorMessage(
+              cause instanceof Error ? cause.message : String(cause)
+            ),
           }),
       }),
 
@@ -708,7 +729,9 @@ export class ClaspClient extends Context.Service<
             }>(`/api/materials/${encodeURIComponent(materialId)}/history`),
           catch: (cause) =>
             new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
+              message: normalizeUserErrorMessage(
+                cause instanceof Error ? cause.message : String(cause)
+              ),
             }),
         }),
 
@@ -722,7 +745,9 @@ export class ClaspClient extends Context.Service<
             }),
           catch: (cause) =>
             new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
+              message: normalizeUserErrorMessage(
+                cause instanceof Error ? cause.message : String(cause)
+              ),
             }),
         }),
 
@@ -751,7 +776,9 @@ export class ClaspClient extends Context.Service<
             ),
           catch: (cause) =>
             new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
+              message: normalizeUserErrorMessage(
+                cause instanceof Error ? cause.message : String(cause)
+              ),
             }),
         }),
 
@@ -766,7 +793,9 @@ export class ClaspClient extends Context.Service<
             }),
           catch: (cause) =>
             new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
+              message: normalizeUserErrorMessage(
+                cause instanceof Error ? cause.message : String(cause)
+              ),
             }),
         }),
 
@@ -788,7 +817,9 @@ export class ClaspClient extends Context.Service<
             ),
           catch: (cause) =>
             new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
+              message: normalizeUserErrorMessage(
+                cause instanceof Error ? cause.message : String(cause)
+              ),
             }),
         }),
 
@@ -805,7 +836,9 @@ export class ClaspClient extends Context.Service<
             }),
           catch: (cause) =>
             new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
+              message: normalizeUserErrorMessage(
+                cause instanceof Error ? cause.message : String(cause)
+              ),
             }),
         }),
 
@@ -828,7 +861,9 @@ export class ClaspClient extends Context.Service<
           },
           catch: (cause) =>
             new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
+              message: normalizeUserErrorMessage(
+                cause instanceof Error ? cause.message : String(cause)
+              ),
             }),
         }),
 
@@ -849,7 +884,9 @@ export class ClaspClient extends Context.Service<
           },
           catch: (cause) =>
             new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
+              message: normalizeUserErrorMessage(
+                cause instanceof Error ? cause.message : String(cause)
+              ),
             }),
         }),
 
@@ -863,7 +900,9 @@ export class ClaspClient extends Context.Service<
             }),
           catch: (cause) =>
             new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
+              message: normalizeUserErrorMessage(
+                cause instanceof Error ? cause.message : String(cause)
+              ),
             }),
         }),
 
@@ -887,7 +926,9 @@ export class ClaspClient extends Context.Service<
             ),
           catch: (cause) =>
             new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
+              message: normalizeUserErrorMessage(
+                cause instanceof Error ? cause.message : String(cause)
+              ),
             }),
         }),
 
@@ -904,7 +945,9 @@ export class ClaspClient extends Context.Service<
             ),
           catch: (cause) =>
             new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
+              message: normalizeUserErrorMessage(
+                cause instanceof Error ? cause.message : String(cause)
+              ),
             }),
         }),
 
@@ -919,7 +962,9 @@ export class ClaspClient extends Context.Service<
             ),
           catch: (cause) =>
             new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
+              message: normalizeUserErrorMessage(
+                cause instanceof Error ? cause.message : String(cause)
+              ),
             }),
         }),
 
@@ -936,7 +981,9 @@ export class ClaspClient extends Context.Service<
             }),
           catch: (cause) =>
             new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
+              message: normalizeUserErrorMessage(
+                cause instanceof Error ? cause.message : String(cause)
+              ),
             }),
         }),
 
@@ -953,7 +1000,9 @@ export class ClaspClient extends Context.Service<
             ),
           catch: (cause) =>
             new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
+              message: normalizeUserErrorMessage(
+                cause instanceof Error ? cause.message : String(cause)
+              ),
             }),
         }),
 
@@ -967,7 +1016,9 @@ export class ClaspClient extends Context.Service<
             }),
           catch: (cause) =>
             new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
+              message: normalizeUserErrorMessage(
+                cause instanceof Error ? cause.message : String(cause)
+              ),
             }),
         }),
 
@@ -981,7 +1032,7 @@ export class ClaspClient extends Context.Service<
           },
           catch: () =>
             new ClaspActionError({
-              message: "No pudimos cargar el historial.",
+              message: COPY_ERRORS.historyLoadFailed,
             }),
         }),
       logBuild: (payload) =>
@@ -994,7 +1045,9 @@ export class ClaspClient extends Context.Service<
             }),
           catch: (cause) =>
             new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
+              message: normalizeUserErrorMessage(
+                cause instanceof Error ? cause.message : String(cause)
+              ),
             }),
         }),
 
@@ -1007,7 +1060,9 @@ export class ClaspClient extends Context.Service<
             ),
           catch: (cause) =>
             new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
+              message: normalizeUserErrorMessage(
+                cause instanceof Error ? cause.message : String(cause)
+              ),
             }),
         }),
 
@@ -1016,7 +1071,9 @@ export class ClaspClient extends Context.Service<
           try: async () => await readAndResizeImageFile(file),
           catch: (cause) =>
             new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
+              message: normalizeUserErrorMessage(
+                cause instanceof Error ? cause.message : String(cause)
+              ),
             }),
         }),
 
@@ -1036,8 +1093,9 @@ export class ClaspClient extends Context.Service<
               },
               catch: (cause) =>
                 new ClaspActionError({
-                  message:
-                    cause instanceof Error ? cause.message : String(cause),
+                  message: normalizeUserErrorMessage(
+                    cause instanceof Error ? cause.message : String(cause)
+                  ),
                 }),
             }).pipe(Effect.option),
           { concurrency: 2 }
@@ -1073,7 +1131,9 @@ export class ClaspClient extends Context.Service<
           },
           catch: (cause) =>
             new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
+              message: normalizeUserErrorMessage(
+                cause instanceof Error ? cause.message : String(cause)
+              ),
             }),
         }),
 
@@ -1093,7 +1153,9 @@ export class ClaspClient extends Context.Service<
           },
           catch: (cause) =>
             new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
+              message: normalizeUserErrorMessage(
+                cause instanceof Error ? cause.message : String(cause)
+              ),
             }),
         }),
 
@@ -1107,7 +1169,9 @@ export class ClaspClient extends Context.Service<
             }),
           catch: (cause) =>
             new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
+              message: normalizeUserErrorMessage(
+                cause instanceof Error ? cause.message : String(cause)
+              ),
             }),
         }),
 
@@ -1120,7 +1184,9 @@ export class ClaspClient extends Context.Service<
             ),
           catch: (cause) =>
             new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
+              message: normalizeUserErrorMessage(
+                cause instanceof Error ? cause.message : String(cause)
+              ),
             }),
         }),
 
@@ -1142,7 +1208,9 @@ export class ClaspClient extends Context.Service<
           },
           catch: (cause) =>
             new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
+              message: normalizeUserErrorMessage(
+                cause instanceof Error ? cause.message : String(cause)
+              ),
             }),
         }),
 
@@ -1158,7 +1226,9 @@ export class ClaspClient extends Context.Service<
             }),
           catch: (cause) =>
             new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
+              message: normalizeUserErrorMessage(
+                cause instanceof Error ? cause.message : String(cause)
+              ),
             }),
         }),
 
@@ -1172,7 +1242,9 @@ export class ClaspClient extends Context.Service<
             }),
           catch: (cause) =>
             new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
+              message: normalizeUserErrorMessage(
+                cause instanceof Error ? cause.message : String(cause)
+              ),
             }),
         }),
 
@@ -1185,7 +1257,9 @@ export class ClaspClient extends Context.Service<
             ),
           catch: (cause) =>
             new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
+              message: normalizeUserErrorMessage(
+                cause instanceof Error ? cause.message : String(cause)
+              ),
             }),
         }),
 
@@ -1208,7 +1282,9 @@ export class ClaspClient extends Context.Service<
             ),
           catch: (cause) =>
             new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
+              message: normalizeUserErrorMessage(
+                cause instanceof Error ? cause.message : String(cause)
+              ),
             }),
         }),
 
@@ -1221,7 +1297,9 @@ export class ClaspClient extends Context.Service<
             ),
           catch: (cause) =>
             new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
+              message: normalizeUserErrorMessage(
+                cause instanceof Error ? cause.message : String(cause)
+              ),
             }),
         }),
 
@@ -1235,7 +1313,9 @@ export class ClaspClient extends Context.Service<
             }),
           catch: (cause) =>
             new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
+              message: normalizeUserErrorMessage(
+                cause instanceof Error ? cause.message : String(cause)
+              ),
             }),
         }),
 
@@ -1248,7 +1328,9 @@ export class ClaspClient extends Context.Service<
             ),
           catch: (cause) =>
             new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
+              message: normalizeUserErrorMessage(
+                cause instanceof Error ? cause.message : String(cause)
+              ),
             }),
         }),
 
@@ -1264,7 +1346,9 @@ export class ClaspClient extends Context.Service<
         },
         catch: (cause) =>
           new ClaspActionError({
-            message: cause instanceof Error ? cause.message : String(cause),
+            message: normalizeUserErrorMessage(
+              cause instanceof Error ? cause.message : String(cause)
+            ),
           }),
       }),
     }
@@ -1386,7 +1470,7 @@ export class ClaspClient extends Context.Service<
           const source = materialsById.get(payload.materialId);
           if (!source) {
             return yield* new ClaspActionError({
-              message: "Material not found",
+              message: formatNotFoundError("Material"),
             });
           }
           const replacement = materialsById.get(payload.replacementMaterialId);
@@ -1432,7 +1516,7 @@ export class ClaspClient extends Context.Service<
             const effectiveQty = overrideQty ?? oldLine.qtyPerUnitMillis;
             if (!Number.isSafeInteger(effectiveQty) || effectiveQty <= 0) {
               return yield* new ClaspActionError({
-                message: "Quantity per unit must be greater than zero",
+                message: formatPositiveIntError("Cantidad por pieza"),
               });
             }
             const existingTarget = entry.recipe.find(
@@ -1444,7 +1528,11 @@ export class ClaspClient extends Context.Service<
             );
             if (existingTarget && mergedNotes.length > 500) {
               return yield* new ClaspActionError({
-                message: `Las notas combinadas en «${entry.design.name}» superan los 500 caracteres. Acortalas en el modelo antes de reemplazar el insumo.`,
+                message: formatMergedNotesOverflowError(
+                  500,
+                  entry.design.name,
+                  source.name
+                ),
               });
             }
             const nextRecipe = existingTarget
@@ -2390,7 +2478,7 @@ export class LogBuildCommand extends Command.Service<LogBuildCommand>()(
         Effect.match(client.logBuild(payload), {
           onSuccess: (build) => ({
             ok: true as const,
-            message: `¡Listo! Descontamos ${build.quantityBuilt} × ${build.designName}.`,
+            message: `¡Listo! Sumamos ${build.quantityBuilt} × ${build.designName} al taller y descontamos sus insumos.`,
           }),
           onFailure: (err) => ({ ok: false as const, message: err.message }),
         });
@@ -2701,12 +2789,12 @@ export class VoidSaleCommand extends Command.Service<VoidSaleCommand>()(
             ok: true as const,
             message: (() => {
               if (sale.stockSource === "commission") {
-                return `Venta anulada: el encargo «${sale.designName}» volvió a Lista.`;
+                return `Venta anulada: el encargo «${sale.designName}» volvió a Encargos (lista para entregar).`;
               }
               if (sale.stockSource === "local") {
                 return `Venta anulada: volvieron ${sale.quantitySold} × «${sale.designName}» al local.`;
               }
-              return `Venta anulada: volvieron ${sale.quantitySold} × «${sale.designName}» al stock.`;
+              return `Venta anulada: volvieron ${sale.quantitySold} × «${sale.designName}» al taller.`;
             })(),
           }),
           onFailure: (err) => ({ ok: false as const, message: err.message }),
@@ -2734,7 +2822,7 @@ export class AdjustFinishedStockCommand extends Command.Service<AdjustFinishedSt
         Effect.match(client.adjustFinishedStock(payload), {
           onSuccess: (d) => ({
             ok: true as const,
-            message: `Stock actualizado: «${d.design.name}» ahora tiene ${d.design.finishedStockQty} en stock.`,
+            message: `Stock actualizado: «${d.design.name}» ahora tiene ${d.design.finishedStockQty} en taller.`,
           }),
           onFailure: (err) => ({ ok: false as const, message: err.message }),
         });

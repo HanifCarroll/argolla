@@ -1,5 +1,10 @@
 import { Effect, Layer, Option } from "effect";
 
+import {
+  COPY_ERRORS,
+  formatNotFoundError,
+  normalizeUserErrorMessage,
+} from "../copy/esAr.ts";
 import { RequestSessionUser } from "./Auth.ts";
 import {
   ClaspActionError,
@@ -9,7 +14,7 @@ import {
 import { Db } from "./Db.ts";
 
 const toActionError = (cause: { readonly message: string }) =>
-  new ClaspActionError({ message: cause.message });
+  new ClaspActionError({ message: normalizeUserErrorMessage(cause.message) });
 
 export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
   Layer.effect(
@@ -66,8 +71,8 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
                 new ClaspActionError({
                   message:
                     failure._tag === "NotFoundError"
-                      ? `${failure.entity} not found`
-                      : failure.message,
+                      ? formatNotFoundError(failure.entity)
+                      : normalizeUserErrorMessage(failure.message),
                 })
             )
           ),
@@ -94,8 +99,8 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
                   new ClaspActionError({
                     message:
                       failure._tag === "NotFoundError"
-                        ? `${failure.entity} not found`
-                        : failure.message,
+                        ? formatNotFoundError(failure.entity)
+                        : normalizeUserErrorMessage(failure.message),
                   })
               )
             ),
@@ -107,8 +112,8 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
                 new ClaspActionError({
                   message:
                     failure._tag === "NotFoundError"
-                      ? `${failure.entity} not found`
-                      : failure.message,
+                      ? formatNotFoundError(failure.entity)
+                      : normalizeUserErrorMessage(failure.message),
                 })
             )
           ),
@@ -125,8 +130,8 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
                   new ClaspActionError({
                     message:
                       failure._tag === "NotFoundError"
-                        ? `${failure.entity} not found`
-                        : failure.message,
+                        ? formatNotFoundError(failure.entity)
+                        : normalizeUserErrorMessage(failure.message),
                   })
               )
             ),
@@ -149,8 +154,8 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
                   new ClaspActionError({
                     message:
                       failure._tag === "NotFoundError"
-                        ? `${failure.entity} not found`
-                        : failure.message,
+                        ? formatNotFoundError(failure.entity)
+                        : normalizeUserErrorMessage(failure.message),
                   })
               )
             ),
@@ -168,8 +173,8 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
                   new ClaspActionError({
                     message:
                       failure._tag === "NotFoundError"
-                        ? `${failure.entity} not found`
-                        : failure.message,
+                        ? formatNotFoundError(failure.entity)
+                        : normalizeUserErrorMessage(failure.message),
                   })
               )
             ),
@@ -181,8 +186,8 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
                 new ClaspActionError({
                   message:
                     failure._tag === "NotFoundError"
-                      ? `${failure.entity} not found`
-                      : failure.message,
+                      ? formatNotFoundError(failure.entity)
+                      : normalizeUserErrorMessage(failure.message),
                 })
             )
           ),
@@ -203,8 +208,8 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
                   new ClaspActionError({
                     message:
                       failure._tag === "NotFoundError"
-                        ? `${failure.entity} not found`
-                        : failure.message,
+                        ? formatNotFoundError(failure.entity)
+                        : normalizeUserErrorMessage(failure.message),
                   })
               )
             ),
@@ -216,8 +221,8 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
                 new ClaspActionError({
                   message:
                     failure._tag === "NotFoundError"
-                      ? `${failure.entity} not found`
-                      : failure.message,
+                      ? formatNotFoundError(failure.entity)
+                      : normalizeUserErrorMessage(failure.message),
                 })
             )
           ),
@@ -229,8 +234,8 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
                 new ClaspActionError({
                   message:
                     failure._tag === "NotFoundError"
-                      ? `${failure.entity} not found`
-                      : failure.message,
+                      ? formatNotFoundError(failure.entity)
+                      : normalizeUserErrorMessage(failure.message),
                 })
             )
           ),
@@ -245,8 +250,8 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
                 new ClaspActionError({
                   message:
                     failure._tag === "NotFoundError"
-                      ? `${failure.entity} not found`
-                      : failure.message,
+                      ? formatNotFoundError(failure.entity)
+                      : normalizeUserErrorMessage(failure.message),
                 })
             )
           ),
@@ -261,8 +266,8 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
                 new ClaspActionError({
                   message:
                     failure._tag === "NotFoundError"
-                      ? `${failure.entity} not found`
-                      : failure.message,
+                      ? formatNotFoundError(failure.entity)
+                      : normalizeUserErrorMessage(failure.message),
                 })
             )
           ),
@@ -274,10 +279,10 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
                 new ClaspActionError({
                   message: (() => {
                     if (failure._tag === "NotFoundError")
-                      return `${failure.entity} not found`;
+                      return formatNotFoundError(failure.entity);
                     if (failure._tag === "BuildAlreadyVoidedError")
-                      return "Build was already voided";
-                    return failure.message;
+                      return COPY_ERRORS.buildAlreadyVoided;
+                    return normalizeUserErrorMessage(failure.message);
                   })(),
                 })
             )
@@ -286,14 +291,14 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
         preparePhotoFile: () =>
           Effect.fail(
             new ClaspActionError({
-              message: "Photo preparation runs in the browser",
+              message: COPY_ERRORS.photoBrowserOnly,
             })
           ),
 
         preparePhotoFiles: () =>
           Effect.fail(
             new ClaspActionError({
-              message: "Photo preparation runs in the browser",
+              message: COPY_ERRORS.photoBrowserOnly,
             })
           ),
 
@@ -330,8 +335,8 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
                 new ClaspActionError({
                   message:
                     failure._tag === "NotFoundError"
-                      ? `${failure.entity} not found`
-                      : failure.message,
+                      ? formatNotFoundError(failure.entity)
+                      : normalizeUserErrorMessage(failure.message),
                 })
             )
           ),
@@ -343,10 +348,10 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
                 new ClaspActionError({
                   message: (() => {
                     if (failure._tag === "NotFoundError")
-                      return `${failure.entity} not found`;
+                      return formatNotFoundError(failure.entity);
                     if (failure._tag === "SaleAlreadyVoidedError")
                       return "La venta ya fue anulada";
-                    return failure.message;
+                    return normalizeUserErrorMessage(failure.message);
                   })(),
                 })
             )
@@ -365,8 +370,8 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
                   new ClaspActionError({
                     message:
                       failure._tag === "NotFoundError"
-                        ? `${failure.entity} not found`
-                        : failure.message,
+                        ? formatNotFoundError(failure.entity)
+                        : normalizeUserErrorMessage(failure.message),
                   })
               )
             ),
@@ -378,8 +383,8 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
                 new ClaspActionError({
                   message:
                     failure._tag === "NotFoundError"
-                      ? `${failure.entity} not found`
-                      : failure.message,
+                      ? formatNotFoundError(failure.entity)
+                      : normalizeUserErrorMessage(failure.message),
                 })
             )
           ),
@@ -391,8 +396,8 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
                 new ClaspActionError({
                   message:
                     failure._tag === "NotFoundError"
-                      ? `${failure.entity} not found`
-                      : failure.message,
+                      ? formatNotFoundError(failure.entity)
+                      : normalizeUserErrorMessage(failure.message),
                 })
             )
           ),
@@ -404,8 +409,8 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
                 new ClaspActionError({
                   message:
                     failure._tag === "NotFoundError"
-                      ? `${failure.entity} not found`
-                      : failure.message,
+                      ? formatNotFoundError(failure.entity)
+                      : normalizeUserErrorMessage(failure.message),
                 })
             )
           ),
@@ -422,8 +427,8 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
                   new ClaspActionError({
                     message:
                       failure._tag === "NotFoundError"
-                        ? `${failure.entity} not found`
-                        : failure.message,
+                        ? formatNotFoundError(failure.entity)
+                        : normalizeUserErrorMessage(failure.message),
                   })
               )
             ),
@@ -435,8 +440,8 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
                 new ClaspActionError({
                   message:
                     failure._tag === "NotFoundError"
-                      ? `${failure.entity} not found`
-                      : failure.message,
+                      ? formatNotFoundError(failure.entity)
+                      : normalizeUserErrorMessage(failure.message),
                 })
             )
           ),
@@ -451,8 +456,8 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
                 new ClaspActionError({
                   message:
                     failure._tag === "NotFoundError"
-                      ? `${failure.entity} not found`
-                      : failure.message,
+                      ? formatNotFoundError(failure.entity)
+                      : normalizeUserErrorMessage(failure.message),
                 })
             )
           ),

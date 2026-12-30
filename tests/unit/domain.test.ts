@@ -587,4 +587,54 @@ describe("domain forecasting, costing, and sales summaries", () => {
     );
     expect(months).toEqual(["2026-09"]);
   });
+
+  it("uses Spanish fallback labels when a recipe references a missing material", () => {
+    const forecast = computeDesignForecast(
+      {
+        id: "des-missing",
+        name: "Collar Fantasma",
+        sku: "CF-1",
+        category: "necklace",
+        wholesalePriceMicros: null,
+        retailPriceMicros: toCostMicros(10_000),
+        finishedStockQty: 0,
+        localStockQty: 0,
+        notes: "",
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-01T00:00:00.000Z",
+        archivedAt: null,
+      },
+      [
+        {
+          designId: "des-missing",
+          materialId: "mat-gone",
+          qtyPerUnitMillis: toQtyMillis(1),
+          notes: "",
+        },
+      ],
+      new Map()
+    );
+    expect(forecast.lines[0]?.materialName).toBe("Insumo eliminado");
+    expect(forecast.lines[0]?.supplierName).toBe("Sin local");
+
+    const plan = computeBatchPlan(
+      [{ designId: "des-missing", desiredQty: 2 }],
+      new Map([
+        [
+          "des-missing",
+          [
+            {
+              designId: "des-missing",
+              materialId: "mat-gone",
+              qtyPerUnitMillis: toQtyMillis(1),
+              notes: "",
+            },
+          ],
+        ],
+      ]),
+      new Map()
+    );
+    expect(plan.shortfalls[0]?.materialName).toBe("Insumo eliminado");
+    expect(plan.shortfalls[0]?.supplierName).toBe("Sin local");
+  });
 });

@@ -548,7 +548,9 @@ describe("Warehouse UI and PWA runtime", () => {
         expect(container.textContent).toContain(
           "Te damos la bienvenida a Warehouse"
         );
-        expect(container.textContent).not.toContain("Página no encontrada");
+        expect(container.textContent).not.toContain(
+          "No encontramos esta pantalla"
+        );
       }).pipe(Effect.scoped, Effect.provide(hydrateLayer))
     );
 
@@ -951,7 +953,7 @@ describe("Warehouse UI and PWA runtime", () => {
         yield* play
           .expect(HtmlLocator.role("button", { name: "Sí, eliminar" }))
           .toBeAbsent();
-        yield* play.click(HtmlLocator.role("button", { name: "Cancelar" }));
+        yield* play.click(HtmlLocator.role("button", { name: "Entendido" }));
       }).pipe(
         Effect.scoped,
         Effect.provide(
@@ -1820,7 +1822,7 @@ describe("Warehouse UI and PWA runtime", () => {
               onNone: () => "",
               onSome: (b) => b.message,
             })
-          ).toBe("Solo tenés 4 en stock.");
+          ).toBe("Solo tenés 4 en taller.");
 
           // Unsaved model edits are preserved when a sale mutation succeeds
           story.send(
@@ -2123,7 +2125,7 @@ describe("Warehouse UI and PWA runtime", () => {
     );
     expect(unexpectedLoads).toBe(0);
     expect(noLoadRenders[0]?.html).toContain("Continuar con Google");
-    expect(noLoadRenders[1]?.html).toContain("Página no encontrada");
+    expect(noLoadRenders[1]?.html).toContain("No encontramos esta pantalla");
 
     // 2. Real mutation invalidation -> failed workspace refetch shows error banner, disables mutations, and recovers on Reintentar
     const designStock: WorkspaceSnapshot["designs"][number] = {
@@ -2223,8 +2225,14 @@ describe("Warehouse UI and PWA runtime", () => {
           .expect(HtmlLocator.role("button", { name: "Anular" }))
           .toExist();
 
-        // Void sale succeeds -> invalidates WorkspaceQuery -> attempt 2 fails (503)
+        // Void sale uses two-step confirmation -> succeeds -> invalidates WorkspaceQuery -> attempt 2 fails (503)
         yield* play.click(HtmlLocator.role("button", { name: "Anular" }));
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Mantener venta" }))
+          .toExist();
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Sí, anular venta" })
+        );
         yield* play
           .expect(
             Locator.text(
@@ -3795,6 +3803,502 @@ describe("Warehouse UI and PWA runtime", () => {
             TestHost.layer(),
             TestClock.layer(),
             makeDraftCommands()
+          )
+        )
+      )
+    );
+  });
+
+  it("confirms destructive actions inline and keeps records when cancelled", async () => {
+    const sampleMat: WorkspaceSnapshot["materials"][number] = {
+      id: "mat-c-1",
+      name: "Perla 6 mm",
+      category: "pearl",
+      supplierName: "Once",
+      supplierCode: "P6",
+      unit: "pcs",
+      stockQtyMillis: toQtyMillis(100),
+      lowStockThresholdMillis: toQtyMillis(10),
+      currentUnitCostMicros: toCostMicros(100),
+      currency: "ARS",
+      notes: "",
+      photoUrl: null,
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+      archivedAt: null,
+    };
+    const sampleDesign: WorkspaceSnapshot["designs"][number] = {
+      design: {
+        id: "des-c-1",
+        name: "Collar Brisa",
+        sku: "CB-1",
+        category: "necklace",
+        wholesalePriceMicros: toCostMicros(15_000),
+        retailPriceMicros: toCostMicros(25_000),
+        finishedStockQty: 2,
+        localStockQty: 0,
+        notes: "",
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-01T00:00:00.000Z",
+        archivedAt: null,
+      },
+      recipe: [],
+      photos: [
+        {
+          id: "pho-c-1",
+          designId: "des-c-1",
+          mimeType: "image/jpeg",
+          sortOrder: 0,
+          url: "/api/design-photos/pho-c-1",
+          createdAt: "2026-12-01T00:00:00.000Z",
+        },
+      ],
+      unitCostMicros: toCostMicros(1000),
+      canBuild: 0,
+    };
+    const sampleCommission: WorkspaceSnapshot["commissions"][number] = {
+      id: "com-c-1",
+      clientName: "Martina G.",
+      kind: "custom",
+      designId: null,
+      title: "Pulsera piedra verde",
+      quantity: 1,
+      unitPriceMicros: toCostMicros(20_000),
+      totalPriceMicros: toCostMicros(20_000),
+      estimatedCostMicros: toCostMicros(5000),
+      builtCostMicros: toCostMicros(5000),
+      materialsDeducted: true,
+      status: "ready",
+      saleId: null,
+      notes: "",
+      createdAt: "2026-12-20T12:00:00.000Z",
+      readyAt: "2026-12-20T13:00:00.000Z",
+      deliveredAt: null,
+      cancelledAt: null,
+      materials: [],
+    };
+    const sampleSale: WorkspaceSnapshot["sales"][number] = {
+      id: "sal-c-1",
+      designId: "des-c-1",
+      designName: "Collar Brisa",
+      quantitySold: 1,
+      channel: "direct",
+      stockSource: "studio",
+      commissionId: null,
+      clientName: "Sofi",
+      isCustom: false,
+      unitPriceMicros: toCostMicros(25_000),
+      totalRevenueMicros: toCostMicros(25_000),
+      unitCostMicros: toCostMicros(1000),
+      totalCostMicros: toCostMicros(1000),
+      status: "active",
+      notes: "",
+      soldAt: "2026-12-20T15:00:00.000Z",
+      voidedAt: null,
+    };
+    const sampleExpense: WorkspaceSnapshot["expenses"][number] = {
+      id: "exp-c-1",
+      title: "Bolsitas",
+      amountMicros: toCostMicros(8000),
+      category: "packaging",
+      notes: "",
+      incurredAt: "2026-12-20T16:00:00.000Z",
+      status: "active",
+      voidedAt: null,
+    };
+
+    const cmds = ClaspCommandsLayer.pipe(
+      Layer.provide(
+        ClaspClient.testLayer({
+          serverNowIso: "2026-12-21T12:00:00.000Z",
+          materials: [sampleMat],
+          designs: [sampleDesign],
+          commissions: [sampleCommission],
+          sales: [sampleSale],
+          expenses: [sampleExpense],
+          salesMonthlyRollups: [
+            {
+              monthKey: "2026-12",
+              channel: "direct",
+              saleCount: 1,
+              unitsSold: 1,
+              revenueMicros: toCostMicros(25_000),
+              costMicros: toCostMicros(1000),
+            },
+          ],
+        })
+      )
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+
+        // Commission cancel inline confirmation
+        yield* play.click(HtmlLocator.role("tab", { name: "Encargos (1)" }));
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Cancelar encargo" })
+        );
+        yield* play
+          .expect(
+            Locator.text(
+              "¿Cancelás este encargo? Los insumos descontados vuelven al stock."
+            )
+          )
+          .toExist();
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Mantener encargo" })
+        );
+        yield* play.expect(Locator.text("Pulsera piedra verde")).toExist();
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Cancelar encargo" })
+        );
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Sí, cancelar encargo" })
+        );
+        yield* play
+          .expect(Locator.text("Encargo «Test Commission» cancelado."))
+          .toExist();
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Sí, cancelar encargo" }))
+          .toBeAbsent();
+
+        // Sale void & Expense delete inline confirmation
+        yield* play.click(HtmlLocator.role("tab", { name: "Vendidas (1)" }));
+        yield* play.click(HtmlLocator.role("button", { name: "Anular" }));
+        yield* play
+          .expect(
+            Locator.text("¿Anulás esta venta? Vuelven 1 pieza al taller.")
+          )
+          .toExist();
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Mantener venta" })
+        );
+        yield* play.click(HtmlLocator.role("button", { name: "Eliminar" }));
+        yield* play
+          .expect(Locator.text("¿Eliminás el gasto «Bolsitas»?"))
+          .toExist();
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Mantener gasto" })
+        );
+        yield* play.expect(Locator.text("Bolsitas")).toExist();
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/stock" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            cmds
+          )
+        )
+      )
+    );
+
+    // Design photo delete inline confirmation + unit display in recipe picker
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play.click(
+          HtmlLocator.role("button", { name: /Collar Brisa/u })
+        );
+        yield* play.click(
+          HtmlLocator.role("button", {
+            name: "Eliminar foto 1 de Collar Brisa",
+          })
+        );
+        yield* play
+          .expect(Locator.text("¿Seguro que querés eliminar esta foto?"))
+          .toExist();
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Mantener foto" })
+        );
+        yield* play
+          .expect(
+            HtmlLocator.role("button", {
+              name: "Eliminar foto 1 de Collar Brisa",
+            })
+          )
+          .toExist();
+        yield* play.click(
+          HtmlLocator.role("button", {
+            name: "Eliminar foto 1 de Collar Brisa",
+          })
+        );
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Sí, eliminar foto" })
+        );
+        yield* play.expect(Locator.text("Foto eliminada.")).toExist();
+
+        // Recipe picker shows unit beside quantity after selecting a material
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Cargar materiales" })
+        );
+        yield* play.click(
+          HtmlLocator.role("combobox", { name: "Insumo para agregar" })
+        );
+        yield* play.click(HtmlLocator.role("option", { name: /Perla 6 mm/u }));
+        yield* play.expect(Locator.text("u.")).toExist();
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/designs" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            cmds
+          )
+        )
+      )
+    );
+  });
+
+  it("provides recovery actions for zero search, empty shopping list, loading sales, 404, and login privacy", async () => {
+    const emptyCmds = ClaspCommandsLayer.pipe(
+      Layer.provide(
+        ClaspClient.testLayer({
+          materials: [
+            {
+              id: "mat-r-1",
+              name: "Cadena dorada",
+              category: "chain",
+              supplierName: "Once",
+              supplierCode: "CD-1",
+              unit: "cm",
+              stockQtyMillis: toQtyMillis(200),
+              lowStockThresholdMillis: toQtyMillis(10),
+              currentUnitCostMicros: toCostMicros(50),
+              currency: "ARS",
+              notes: "",
+              photoUrl: null,
+              createdAt: "2026-12-01T00:00:00.000Z",
+              updatedAt: "2026-12-01T00:00:00.000Z",
+              archivedAt: null,
+            },
+          ],
+          designs: [
+            {
+              design: {
+                id: "des-r-1",
+                name: "Collar Sol",
+                sku: "CS-1",
+                category: "necklace",
+                wholesalePriceMicros: null,
+                retailPriceMicros: toCostMicros(10_000),
+                finishedStockQty: 0,
+                localStockQty: 0,
+                notes: "",
+                createdAt: "2026-12-01T00:00:00.000Z",
+                updatedAt: "2026-12-01T00:00:00.000Z",
+                archivedAt: null,
+              },
+              recipe: [],
+              photos: [],
+              unitCostMicros: 0,
+              canBuild: 0,
+            },
+          ],
+        })
+      )
+    );
+
+    // 404 shows empathetic copy and 4 main navigation links
+    const notFoundRendered = await Effect.runPromise(
+      ssr(App, Router.props(AppRoute), { budget: "300 millis" }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/no-existe" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            emptyCmds
+          )
+        )
+      )
+    );
+    expect(notFoundRendered.html).toContain("No encontramos esta pantalla");
+    expect(notFoundRendered.html).toContain("Ir a Hacer");
+    expect(notFoundRendered.html).toContain("Stock");
+    expect(notFoundRendered.html).toContain("Insumos");
+    expect(notFoundRendered.html).toContain("Modelos");
+
+    // Login renders OAuth privacy reassurance and device-neutral copy
+    const loginRendered = await Effect.runPromise(
+      ssr(App, Router.props(AppRoute), { budget: "300 millis" }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/login" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            emptyCmds
+          )
+        )
+      )
+    );
+    expect(loginRendered.html).toContain(
+      "Usamos tu cuenta de Google solo para confirmar tu identidad. Nunca publicamos ni accedemos a tus archivos."
+    );
+    expect(loginRendered.html).toContain("en este dispositivo");
+
+    // Insumos zero-search recovery + empty Lista de compras hides Ver qué comprar
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play.click(HtmlLocator.role("button", { name: "Stock bajo" }));
+        yield* play.type(
+          HtmlLocator.role("searchbox", { name: "Buscar insumo" }),
+          "zzzz"
+        );
+        yield* play
+          .expect(
+            Locator.text(
+              "No encontramos insumos con stock bajo para esa búsqueda."
+            )
+          )
+          .toExist();
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Limpiar búsqueda" })
+        );
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Ver todos los insumos" })
+        );
+        yield* play.expect(Locator.text("Cadena dorada")).toExist();
+
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Lista de compras" })
+        );
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Ver qué comprar" }))
+          .toBeAbsent();
+        yield* play
+          .expect(HtmlLocator.role("link", { name: "Ir a Modelos" }))
+          .toExist();
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/materials" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            emptyCmds
+          )
+        )
+      )
+    );
+
+    // Modelos shelves + category grid zero-search recovery
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play.type(
+          HtmlLocator.role("searchbox", { name: "Buscar modelo" }),
+          "zzzz"
+        );
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Limpiar búsqueda" }))
+          .toExist();
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Limpiar búsqueda" })
+        );
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Ver todos en Collares" })
+        );
+        yield* play.type(
+          HtmlLocator.role("searchbox", { name: "Buscar modelo" }),
+          "zzzz"
+        );
+        yield* play
+          .expect(
+            Locator.text("No encontramos modelos con esa búsqueda en Collares.")
+          )
+          .toExist();
+        yield* play
+          .expect(
+            HtmlLocator.role("button", { name: "Buscar en todos los modelos" })
+          )
+          .toExist();
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/designs" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            emptyCmds
+          )
+        )
+      )
+    );
+
+    // Stock zero-search recovery + matching checkbox copy
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play.type(
+          HtmlLocator.role("searchbox", { name: "Buscar modelo en taller" }),
+          "zzzz"
+        );
+        yield* play
+          .expect(
+            Locator.text("Probá con otro nombre o activá «Ver sin stock».")
+          )
+          .toExist();
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Limpiar búsqueda" }))
+          .toExist();
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Ver sin stock" })
+        );
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Limpiar búsqueda" })
+        );
+        yield* play.expect(Locator.text("Collar Sol")).toExist();
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/stock" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            emptyCmds
+          )
+        )
+      )
+    );
+
+    // Vendidas loading state hides empty-state subtext
+    const pendingSalesCmds = Layer.mergeAll(
+      ClaspCommandsLayer.pipe(
+        Layer.provide(
+          ClaspClient.testLayer({
+            serverNowIso: "2026-12-21T12:00:00.000Z",
+          })
+        )
+      ),
+      LoadSalesCommand.toLayer(() => Effect.never)
+    );
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play.click(HtmlLocator.role("tab", { name: "Vendidas (0)" }));
+        yield* play.click(HtmlLocator.role("button", { name: "Directa" }));
+        yield* play.expect(Locator.text("Cargando ventas...")).toExist();
+        yield* play
+          .expect(
+            Locator.text(
+              "Cuando vendas desde Stock, desde el local o entregues un encargo, va a sumar acá."
+            )
+          )
+          .toBeAbsent();
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/stock" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            pendingSalesCmds
           )
         )
       )

@@ -3286,4 +3286,160 @@ describe("Clasp D1 persistence and end-to-end HTTP workflows via Miniflare", () 
       await handler.dispose();
     }
   });
+
+  it("returns Spanish validation errors and writes Spanish stock movement notes", async () => {
+    const layer = makeServerRouterLayer({
+      document: (rendered) =>
+        `<!doctype html><html><head>${rendered.head}</head><body><div id="app">${rendered.html}</div></body></html>`,
+    }).pipe(
+      Layer.provideMerge(
+        Layer.mergeAll(AppConfig.testLayer(), Db.fromD1(d1), Auth.testLayer())
+      )
+    );
+    const handler = HttpRouter.toWebHandler(layer, { disableLogger: true });
+    await handler.ready();
+    const matIds: Array<string> = [];
+    const designIds: Array<string> = [];
+    const buildIds: Array<string> = [];
+    try {
+      const post = async (urlPath: string, body: unknown) =>
+        await handler.handler(
+          new Request(`${ORIGIN}${urlPath}`, {
+            method: "POST",
+            headers: { "content-type": "application/json", origin: ORIGIN },
+            body: JSON.stringify(body),
+          })
+        );
+
+      // Required & max-length errors in Spanish
+      const missingNameRes = await post("/api/materials", {
+        name: "   ",
+        category: "pearl",
+        supplierName: "Once",
+        unit: "pcs",
+        stockQtyMillis: toQtyMillis(10),
+        lowStockThresholdMillis: 0,
+        currentUnitCostMicros: toCostMicros(100),
+      });
+      expect(missingNameRes.status).toBe(400);
+      const missingNameBody = (await missingNameRes.json()) as {
+        readonly message?: string;
+      };
+      expect(missingNameBody.message).toBe(
+        "Completá «Nombre del insumo» antes de guardar."
+      );
+
+      const longNotesRes = await post("/api/materials", {
+        name: "Perla Larga",
+        category: "pearl",
+        supplierName: "Once",
+        unit: "pcs",
+        stockQtyMillis: toQtyMillis(10),
+        lowStockThresholdMillis: 0,
+        currentUnitCostMicros: toCostMicros(100),
+        notes: "x".repeat(501),
+      });
+      expect(longNotesRes.status).toBe(400);
+      const longNotesBody = (await longNotesRes.json()) as {
+        readonly message?: string;
+      };
+      expect(longNotesBody.message).toBe(
+        "«Notas» no puede superar los 500 caracteres."
+      );
+
+      // Initial movement note is empty (no "Opening stock"), void build note is in Spanish
+      const matRes = await post("/api/materials", {
+        name: "Perla Copy Test",
+        category: "pearl",
+        supplierName: "Once",
+        unit: "pcs",
+        stockQtyMillis: toQtyMillis(10),
+        lowStockThresholdMillis: 0,
+        currentUnitCostMicros: toCostMicros(100),
+      });
+      expect(matRes.status).toBe(201);
+      const mat = (await matRes.json()) as { readonly id: string };
+      matIds.push(mat.id);
+
+      const dupRecipeRes = await post("/api/designs", {
+        name: "Collar Dup Test",
+        category: "necklace",
+        retailPriceMicros: null,
+        recipe: [
+          { materialId: mat.id, qtyPerUnitMillis: toQtyMillis(1) },
+          { materialId: mat.id, qtyPerUnitMillis: toQtyMillis(2) },
+        ],
+      });
+      expect(dupRecipeRes.status).toBe(400);
+      const dupRecipeBody = (await dupRecipeRes.json()) as {
+        readonly message?: string;
+      };
+      expect(dupRecipeBody.message).toContain("repetido");
+
+      const designRes = await post("/api/designs", {
+        name: "Collar Copy Test",
+        category: "necklace",
+        retailPriceMicros: null,
+        recipe: [{ materialId: mat.id, qtyPerUnitMillis: toQtyMillis(2) }],
+      });
+      expect(designRes.status).toBe(201);
+      const design = (await designRes.json()) as {
+        readonly design: { readonly id: string };
+      };
+      designIds.push(design.design.id);
+
+      const buildRes = await post("/api/builds", {
+        designId: design.design.id,
+        quantityBuilt: 1,
+      });
+      expect(buildRes.status).toBe(201);
+      const build = (await buildRes.json()) as { readonly id: string };
+      buildIds.push(build.id);
+
+      const voidRes = await post(`/api/builds/${build.id}/void`, {});
+      expect(voidRes.status).toBe(200);
+
+      const historyRes = await handler.handler(
+        new Request(`${ORIGIN}/api/materials/${mat.id}/history`)
+      );
+      expect(historyRes.status).toBe(200);
+      const history = (await historyRes.json()) as {
+        readonly movements: ReadonlyArray<{
+          readonly kind: string;
+          readonly notes: string;
+        }>;
+      };
+      const initialMove = history.movements.find((m) => m.kind === "initial");
+      const voidMove = history.movements.find((m) => m.kind === "build_void");
+      expect(initialMove?.notes).toBe("");
+      expect(voidMove?.notes).toBe("Armado deshecho: Collar Copy Test");
+    } finally {
+      const cleanup = [
+        ...buildIds.map((bid) =>
+          d1
+            .prepare("DELETE FROM build_material_snapshots WHERE build_id = ?")
+            .bind(bid)
+        ),
+        ...buildIds.map((bid) =>
+          d1.prepare("DELETE FROM builds WHERE id = ?").bind(bid)
+        ),
+        ...designIds.map((did) =>
+          d1.prepare("DELETE FROM recipe_lines WHERE design_id = ?").bind(did)
+        ),
+        ...designIds.map((did) =>
+          d1.prepare("DELETE FROM designs WHERE id = ?").bind(did)
+        ),
+        ...matIds.map((mid) =>
+          d1
+            .prepare("DELETE FROM stock_movements WHERE material_id = ?")
+            .bind(mid)
+        ),
+        ...matIds.map((mid) =>
+          d1.prepare("DELETE FROM materials WHERE id = ?").bind(mid)
+        ),
+      ];
+      if (cleanup.length > 0) await d1.batch(cleanup);
+      await handler.dispose();
+    }
+  });
 });

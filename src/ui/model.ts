@@ -307,6 +307,15 @@ export const AppModel = Schema.Struct({
   localTransferForm: LocalTransferFormStateSchema,
   commissionForm: CommissionFormStateSchema,
   expenseForm: ExpenseFormStateSchema,
+  confirmingCancelCommissionId: Schema.NullOr(Schema.String),
+  confirmingVoidSaleId: Schema.NullOr(Schema.String),
+  confirmingVoidExpenseId: Schema.NullOr(Schema.String),
+  confirmingDeleteDesignPhoto: Schema.NullOr(
+    Schema.Struct({
+      designId: Schema.String,
+      photoId: Schema.String,
+    })
+  ),
 });
 export type AppModel = typeof AppModel.Type;
 export type ViewModel = AppModel & {
@@ -486,6 +495,11 @@ export const AppMessage = UiSchema.TaggedEnum({
     photos: Schema.Array(DraftDesignPhotoSchema),
     failedCount: Schema.Finite,
   },
+  RequestedConfirmDeleteDesignPhoto: {
+    designId: Schema.String,
+    photoId: Schema.String,
+  },
+  DismissedConfirmDeleteDesignPhoto: {},
   RequestedDeleteDesignPhoto: {
     designId: Schema.String,
     photoId: Schema.String,
@@ -554,6 +568,8 @@ export const AppMessage = UiSchema.TaggedEnum({
     value: Schema.String,
   },
   SubmittedSale: {},
+  RequestedConfirmVoidSale: { saleId: Schema.String },
+  DismissedConfirmVoidSale: {},
   RequestedVoidSale: { saleId: Schema.String },
 
   OpenedLocalTransferModal: {
@@ -602,6 +618,8 @@ export const AppMessage = UiSchema.TaggedEnum({
   SubmittedCommission: {},
   RequestedBuildCommission: { commissionId: Schema.String },
   RequestedDeliverCommission: { commissionId: Schema.String },
+  RequestedConfirmCancelCommission: { commissionId: Schema.String },
+  DismissedConfirmCancelCommission: {},
   RequestedCancelCommission: { commissionId: Schema.String },
 
   OpenedExpenseModal: {},
@@ -611,6 +629,8 @@ export const AppMessage = UiSchema.TaggedEnum({
     value: Schema.String,
   },
   SubmittedExpense: {},
+  RequestedConfirmVoidExpense: { expenseId: Schema.String },
+  DismissedConfirmVoidExpense: {},
   RequestedVoidExpense: { expenseId: Schema.String },
 
   OpenedFinishedStockAdjustModal: {

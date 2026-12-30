@@ -2,6 +2,8 @@ import { Button, Input } from "@effect/ui-kit";
 import type { Html } from "@effect/ui/html";
 
 import { formatMoneyMicros, formatQtyWithUnit } from "../domain/types.ts";
+import { AppRoute } from "../routes.ts";
+import { ds } from "./designSystem.ts";
 import { AppMessage, type ViewModel } from "./model.ts";
 
 export const renderShoppingList = (h: Html.H<AppMessage>, model: ViewModel) => {
@@ -32,9 +34,19 @@ export const renderShoppingList = (h: Html.H<AppMessage>, model: ViewModel) => {
             )
         ),
         forecasts.length === 0
-          ? h.p
-              .class("text-xs text-muted-foreground")
-              .children("Primero creá un modelo y sus materiales.")
+          ? h.div
+              .class("space-y-3")
+              .children(
+                h.p
+                  .class("text-xs text-muted-foreground")
+                  .children(
+                    "Primero creá un modelo y cargá sus materiales para armar la lista de compras."
+                  ),
+                h.a
+                  .attr("href", AppRoute.Designs.href())
+                  .class(`${ds.btn.primaryPill} min-h-10 px-4 text-xs`)
+                  .children("Ir a Modelos")
+              )
           : h.div.class("grid grid-cols-1 gap-2 sm:grid-cols-2").children(
               ...forecasts.map((f) =>
                 h.div
@@ -65,14 +77,16 @@ export const renderShoppingList = (h: Html.H<AppMessage>, model: ViewModel) => {
                   )
               )
             ),
-        Button(h, {
-          props: { disabled: model.busy },
-          onPress: AppMessage.RequestedComputeBatchPlan(),
-        })
-          .class(
-            "min-h-11 rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground hover:opacity-95"
-          )
-          .children("Ver qué comprar"),
+        forecasts.length === 0
+          ? null
+          : Button(h, {
+              props: { disabled: model.busy },
+              onPress: AppMessage.RequestedComputeBatchPlan(),
+            })
+              .class(
+                "min-h-11 rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground hover:opacity-95"
+              )
+              .children("Ver qué comprar"),
 
         model.batchPlanResult
           ? h.div

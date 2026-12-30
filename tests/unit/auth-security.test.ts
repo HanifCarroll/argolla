@@ -179,6 +179,9 @@ describe("Google OAuth allowlist, rolling 1-year sessions, fail-closed auth, and
         new Request(`${PROD_ORIGIN}/api/materials`)
       );
       expect(unauthApi.status).toBe(401);
+      expect(await unauthApi.json()).toEqual({
+        error: "Iniciá sesión para continuar.",
+      });
 
       const unauthPhoto = await handler.handler(
         new Request(`${PROD_ORIGIN}/api/design-photos/dph-unauth-check`)
@@ -226,9 +229,20 @@ describe("Google OAuth allowlist, rolling 1-year sessions, fail-closed auth, and
         )
       );
       expect(deniedRes.status).toBe(403);
-      expect(await deniedRes.text()).toContain(
+      const deniedHtml = await deniedRes.text();
+      expect(deniedHtml).toContain("No pudimos darte acceso");
+      expect(deniedHtml).toContain(
         "no está autorizada para entrar a este taller"
       );
+      expect(deniedHtml).toContain("Probá con otra cuenta");
+
+      const cancelledRes = await handler.handler(
+        new Request(`${PROD_ORIGIN}/auth/google/callback?error=access_denied`)
+      );
+      expect(cancelledRes.status).toBe(403);
+      const cancelledHtml = await cancelledRes.text();
+      expect(cancelledHtml).toContain("Cancelaste el ingreso con Google.");
+      expect(cancelledHtml).not.toContain("access_denied");
     } finally {
       await handler.dispose();
     }
