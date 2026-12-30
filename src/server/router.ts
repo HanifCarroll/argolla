@@ -830,11 +830,12 @@ const SecurityAndAuthMiddlewareLive = HttpRouter.middleware(
         ({ refreshCookieHeader } = authResult);
       } else if (url.pathname === "/login") {
         const auth = yield* Auth;
-        const authResult = yield* auth
-          .authenticateRequest(webRequest)
-          .pipe(
-            Effect.orElseSucceed(() => ({ _tag: "Unauthenticated" as const }))
-          );
+        const authResult = yield* auth.authenticateRequest(webRequest).pipe(
+          Effect.orElseSucceed(() => ({ _tag: "Unauthenticated" as const })),
+          Effect.catchDefect(() =>
+            Effect.succeed({ _tag: "Unauthenticated" as const })
+          )
+        );
         if (authResult._tag === "Authenticated") {
           authenticatedUser = Option.some(authResult.user);
           ({ refreshCookieHeader } = authResult);

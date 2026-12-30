@@ -242,6 +242,7 @@ const renderRecipeLinesEditor = (
               options.onUpdateLineQty(line.materialId, value),
           })
             .attr("aria-label", mat ? `Cantidad de ${mat.name}` : "Cantidad")
+            .attr("aria-required", "true")
             .attr("type", "number")
             .attr("step", "any")
             .class(
@@ -487,7 +488,11 @@ const renderRecipeLinesEditor = (
             h.label.class("block space-y-1").children(
               h.span
                 .class("block text-[11px] font-medium text-muted-foreground")
-                .children("Cantidad"),
+                .children(
+                  options.addMaterialId.trim().length > 0
+                    ? renderRequiredLabel(h, "Cantidad")
+                    : "Cantidad"
+                ),
               h.div.class("flex items-center gap-1.5").children(
                 Input(h, {
                   props: {
@@ -497,6 +502,10 @@ const renderRecipeLinesEditor = (
                   onUpdate: ({ value }) => options.onUpdateAddQty(value),
                 })
                   .attr("aria-label", "Cantidad de insumo")
+                  .attr(
+                    "aria-required",
+                    options.addMaterialId.trim().length > 0 ? "true" : "false"
+                  )
                   .attr("type", "number")
                   .attr("step", "any")
                   .attr("min", "0")

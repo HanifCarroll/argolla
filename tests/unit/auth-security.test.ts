@@ -294,6 +294,36 @@ describe("Google OAuth allowlist, rolling 1-year sessions, fail-closed auth, and
       );
       expect(sessionToken).toBeTruthy();
 
+      const malformedAnonLoginRes = await handler.handler(
+        new Request(`${PROD_ORIGIN}/login`, {
+          headers: { cookie: "progress=50%" },
+        })
+      );
+      expect(malformedAnonLoginRes.status).toBe(200);
+      expect(await malformedAnonLoginRes.text()).toContain(
+        "Continuar con Google"
+      );
+
+      const malformedSignedInLoginRes = await handler.handler(
+        new Request(`${PROD_ORIGIN}/login`, {
+          headers: {
+            cookie: `progress=50%; ${SESSION_COOKIE_NAME}=${encodeURIComponent(sessionToken ?? "")}`,
+          },
+        })
+      );
+      expect(malformedSignedInLoginRes.status).toBe(200);
+      const malformedSignedInHtml = await malformedSignedInLoginRes.text();
+      expect(malformedSignedInHtml).toContain("Ingresaste como");
+      expect(malformedSignedInHtml).toContain("Cerrar sesión");
+
+      const malformedHomeRes = await handler.handler(
+        new Request(`${PROD_ORIGIN}/`, {
+          headers: { cookie: "progress=50%" },
+        })
+      );
+      expect(malformedHomeRes.status).toBe(302);
+      expect(malformedHomeRes.headers.get("location")).toBe("/login");
+
       const anonLoginRes = await handler.handler(
         new Request(`${PROD_ORIGIN}/login`)
       );

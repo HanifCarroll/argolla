@@ -1090,7 +1090,11 @@ export const App = Html.component({
     RequestedLogBuild: ($, { designId, quantityBuilt }) =>
       $.model.busy
         ? $.model
-        : $.evolve({ busy: true, statusBanner: Option.none() }).run(
+        : $.evolve({
+            busy: true,
+            statusBanner: Option.none(),
+            ...CLEARED_CONFIRMATIONS,
+          }).run(
             LogBuildCommand.make({
               designId,
               quantityBuilt,
@@ -1101,7 +1105,11 @@ export const App = Html.component({
     RequestedVoidBuild: ($, { buildId }) =>
       $.model.busy
         ? $.model
-        : $.evolve({ busy: true, statusBanner: Option.none() }).run(
+        : $.evolve({
+            busy: true,
+            statusBanner: Option.none(),
+            ...CLEARED_CONFIRMATIONS,
+          }).run(
             VoidBuildCommand.make({ buildId }).pipe(
               Command.map((res) => mapMutation(res))
             )
@@ -1111,7 +1119,10 @@ export const App = Html.component({
     RequestedOlderBuilds: ($, { builtAt, id }) =>
       $.model.busy
         ? $.model
-        : $.evolve({ busy: true }).run(
+        : $.evolve({
+            busy: true,
+            ...CLEARED_CONFIRMATIONS,
+          }).run(
             OlderBuildsCommand.make({ builtAt, id }).pipe(
               Command.map((rows) =>
                 AppMessage.ReceivedOlderBuilds({ cursorId: id, rows })
@@ -1188,7 +1199,10 @@ export const App = Html.component({
           ),
         });
       }
-      return $.evolve({ busy: true }).run(
+      return $.evolve({
+        busy: true,
+        ...CLEARED_CONFIRMATIONS,
+      }).run(
         ComputeBatchPlanCommand.make({ targets }).pipe(
           Command.map(mapBatchPlan)
         )
@@ -1552,6 +1566,7 @@ export const App = Html.component({
     ConfirmedDeleteMaterial: ($, { materialId }) =>
       $.evolve({
         busy: true,
+        ...CLEARED_CONFIRMATIONS,
         materialDeleteForm: {
           ...$.model.materialDeleteForm,
           materialId,
@@ -1610,6 +1625,7 @@ export const App = Html.component({
       return $.evolve({
         busy: true,
         statusBanner: Option.none(),
+        ...CLEARED_CONFIRMATIONS,
       }).run(
         ReplaceAndDeleteMaterialCommand.make({
           materialId: source.id,
@@ -1666,7 +1682,11 @@ export const App = Html.component({
         });
       }
 
-      return $.evolve({ busy: true, statusBanner: Option.none() }).run(
+      return $.evolve({
+        busy: true,
+        statusBanner: Option.none(),
+        ...CLEARED_CONFIRMATIONS,
+      }).run(
         CreateMaterialCommand.make({
           name: f.name.trim(),
           category: f.category,
@@ -1864,7 +1884,11 @@ export const App = Html.component({
         photoMode = "remove";
       }
 
-      return $.evolve({ busy: true, statusBanner: Option.none() }).run(
+      return $.evolve({
+        busy: true,
+        statusBanner: Option.none(),
+        ...CLEARED_CONFIRMATIONS,
+      }).run(
         UpdateMaterialCommand.make({
           materialId: f.materialId,
           name: f.name.trim(),
@@ -1925,7 +1949,11 @@ export const App = Html.component({
           ),
         });
       }
-      return $.evolve({ busy: true, statusBanner: Option.none() }).run(
+      return $.evolve({
+        busy: true,
+        statusBanner: Option.none(),
+        ...CLEARED_CONFIRMATIONS,
+      }).run(
         RecordPurchaseCommand.make({
           materialId: f.materialId,
           quantityMillis: qtyOpt.value,
@@ -1976,7 +2004,11 @@ export const App = Html.component({
       }
       const signedDelta =
         f.direction === "remove" ? -amountOpt.value : amountOpt.value;
-      return $.evolve({ busy: true, statusBanner: Option.none() }).run(
+      return $.evolve({
+        busy: true,
+        statusBanner: Option.none(),
+        ...CLEARED_CONFIRMATIONS,
+      }).run(
         RecordAdjustmentCommand.make({
           materialId: f.materialId,
           deltaQtyMillis: toQtyMillis(signedDelta),
@@ -1995,6 +2027,7 @@ export const App = Html.component({
       }
       return $.evolve({
         busy: true,
+        ...CLEARED_CONFIRMATIONS,
         expandedMaterialActionsId: Option.some(materialId),
       }).run(
         LoadMaterialHistoryCommand.make({ materialId }).pipe(
@@ -2365,7 +2398,11 @@ export const App = Html.component({
       }
       const accepted = files.slice(0, remaining);
       if (accepted.length === 0) return $.model;
-      return $.evolve({ busy: true, statusBanner: Option.none() }).run(
+      return $.evolve({
+        busy: true,
+        statusBanner: Option.none(),
+        ...CLEARED_CONFIRMATIONS,
+      }).run(
         PreparePhotoFilesCommand.make({ files: accepted }).pipe(
           Command.map((res) =>
             AppMessage.CompletedPrepareExistingDesignPhotos({
@@ -2385,6 +2422,7 @@ export const App = Html.component({
       if (photos.length === 0) {
         return $.evolve({
           busy: false,
+          ...CLEARED_CONFIRMATIONS,
           statusBanner: failBanner(
             failedCount > 0
               ? "No pudimos leer esas fotos. Probá con JPG o PNG."
@@ -2392,7 +2430,10 @@ export const App = Html.component({
           ),
         });
       }
-      return $.evolve({ busy: true }).run(
+      return $.evolve({
+        busy: true,
+        ...CLEARED_CONFIRMATIONS,
+      }).run(
         AddDesignPhotosCommand.make({
           designId,
           photos: photos.map((p) => ({
@@ -2491,7 +2532,11 @@ export const App = Html.component({
         });
       }
 
-      return $.evolve({ busy: true, statusBanner: Option.none() }).run(
+      return $.evolve({
+        busy: true,
+        statusBanner: Option.none(),
+        ...CLEARED_CONFIRMATIONS,
+      }).run(
         CreateDesignCommand.make({
           name: f.name.trim(),
           sku: f.sku.trim(),
@@ -2512,6 +2557,7 @@ export const App = Html.component({
       if (!ok || !design) {
         return $.evolve({
           busy: false,
+          ...CLEARED_CONFIRMATIONS,
           statusBanner: failBanner(message),
         });
       }
@@ -2641,7 +2687,11 @@ export const App = Html.component({
         retailPriceMicros = retailOpt.value;
       }
 
-      return $.evolve({ busy: true, statusBanner: Option.none() }).run(
+      return $.evolve({
+        busy: true,
+        statusBanner: Option.none(),
+        ...CLEARED_CONFIRMATIONS,
+      }).run(
         UpdateDesignCommand.make({
           designId: f.designId,
           name: f.name.trim(),
@@ -2799,7 +2849,11 @@ export const App = Html.component({
           statusBanner: failBanner(recipeResult.message),
         });
       }
-      return $.evolve({ busy: true, statusBanner: Option.none() }).run(
+      return $.evolve({
+        busy: true,
+        statusBanner: Option.none(),
+        ...CLEARED_CONFIRMATIONS,
+      }).run(
         SaveRecipeCommand.make({
           designId: ed.designId,
           lines: [...recipeResult.lines],
@@ -2816,10 +2870,14 @@ export const App = Html.component({
         confirmingDeleteDesignPhoto: null,
       }),
 
-    UpdatedStockSearch: ($, { value }) => $.evolve({ stockSearch: value }),
+    UpdatedStockSearch: ($, { value }) =>
+      $.evolve({ stockSearch: value, ...CLEARED_CONFIRMATIONS }),
 
     ToggledStockShowZero: ($) =>
-      $.evolve({ stockShowZero: !$.model.stockShowZero }),
+      $.evolve({
+        stockShowZero: !$.model.stockShowZero,
+        ...CLEARED_CONFIRMATIONS,
+      }),
 
     SelectedSalesChannelFilter: ($, { channel }) => {
       const nextSeq = $.model.salesRequestSeq + 1;
@@ -3602,7 +3660,11 @@ export const App = Html.component({
             statusBanner: failBanner("Elegí un modelo del catálogo."),
           });
         }
-        return $.evolve({ busy: true, statusBanner: Option.none() }).run(
+        return $.evolve({
+          busy: true,
+          statusBanner: Option.none(),
+          ...CLEARED_CONFIRMATIONS,
+        }).run(
           CreateCommissionCommand.make({
             clientName,
             kind: "catalog",
@@ -3657,7 +3719,11 @@ export const App = Html.component({
         manualCostMicros = manualOpt.value;
       }
 
-      return $.evolve({ busy: true, statusBanner: Option.none() }).run(
+      return $.evolve({
+        busy: true,
+        statusBanner: Option.none(),
+        ...CLEARED_CONFIRMATIONS,
+      }).run(
         CreateCommissionCommand.make({
           clientName,
           kind: "custom",

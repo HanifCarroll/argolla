@@ -459,6 +459,11 @@ const renderCustomCommissionMaterialPicker = (
                           value,
                         }),
                     })
+                      .attr(
+                        "aria-label",
+                        mat ? `Cantidad de ${mat.name}` : "Cantidad del insumo"
+                      )
+                      .attr("aria-required", "true")
                       .attr("type", "number")
                       .attr("step", "any")
                       .attr("min", "0")
@@ -506,7 +511,11 @@ const renderCustomCommissionMaterialPicker = (
           h.label.class("block space-y-1").children(
             h.span
               .class("block text-[11px] font-medium text-muted-foreground")
-              .children("Cantidad"),
+              .children(
+                form.addMaterialId.trim().length > 0
+                  ? renderRequiredLabel(h, "Cantidad")
+                  : "Cantidad"
+              ),
             h.div.class("flex items-center gap-1").children(
               Input(h, {
                 props: { value: form.addQty, disabled: busy },
@@ -517,6 +526,10 @@ const renderCustomCommissionMaterialPicker = (
                   }),
               })
                 .attr("aria-label", "Cantidad de insumo")
+                .attr(
+                  "aria-required",
+                  form.addMaterialId.trim().length > 0 ? "true" : "false"
+                )
                 .attr("type", "number")
                 .attr("step", "any")
                 .attr("min", "0")

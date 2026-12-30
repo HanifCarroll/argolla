@@ -22,18 +22,28 @@ const BANNED_UPPERCASE_SENTINELS = /\b(?:TODO|TBD|FIXME)\b/u;
 const BANNED_PLACEHOLDER_SENTINELS = /lorem ipsum|\[placeholder\]/iu;
 
 const BANNED_TUTEO_LEAKS =
-  /(?<!\p{L})(?:tú|contigo|puedes|tienes|quieres|necesitas|intenta|añade|inicia sesión|terminés)(?!\p{L})/iu;
+  /(?<!\p{L})(?:tú|contigo|puedes|tienes|quieres|necesitas|añade|inicia sesión|ingresa|elige|escribe|guarda|intenta|terminés)(?!\p{L})/iu;
 
 const ENGLISH_LEAK_PATTERNS: ReadonlyArray<RegExp> = [
   /\bis required\b/iu,
   /\bnot found\b/iu,
-  /\bmust be greater than zero\b/iu,
+  /\bmust be\b/iu,
   /\bcannot be negative\b/iu,
+  /\balready voided\b/iu,
   /\bcross-(?:site|origin) mutation rejected\b/iu,
   /\bmissing material\b/iu,
   /\bopening stock\b/iu,
   /\bvoid build of\b/iu,
   /\bfailed to fetch\b/iu,
+  /\bsession expired\b/iu,
+  /\brequest failed\b/iu,
+  /\bsign in required\b/iu,
+  /\bgoogle sign-in\b/iu,
+  /\binvalid (?:oauth|input)\b/iu,
+  /\bmalformed oauth\b/iu,
+  /\bsomething went wrong\b/iu,
+  /\bplease try again\b/iu,
+  /^unknown$/iu,
 ];
 
 const TERMINOLOGY_DRIFT_PATTERNS: ReadonlyArray<RegExp> = [
@@ -41,6 +51,7 @@ const TERMINOLOGY_DRIFT_PATTERNS: ReadonlyArray<RegExp> = [
   /stock listo/iu,
   /stock disponible/iu,
   /\ben stock(?!\s+bajo)\b/iu,
+  /\breceta\b/iu,
 ];
 
 const BANNED_LEGACY_STRINGS = [
@@ -305,6 +316,13 @@ describe("es-AR copy catalog and AST fence", () => {
       ["src/domain/types.ts", "Missing material"],
       ["src/server/security.ts", "Cross-origin mutation rejected"],
       ["src/copy/esAr.ts#forbidden", "Material not found"],
+      ["src/domain/forecast.ts", "Unknown"],
+      ["src/services/Db.ts", " must be 120 characters or fewer"],
+      ["src/ui/MaterialsView.ts", "Elige un insumo"],
+      ["src/ui/LoginView.ts", "Ingresa con Google"],
+      ["src/ui/DesignsView.ts", "Editar receta"],
+      ["src/ui/StockView.ts", "Elige una pieza o guarda los cambios."],
+      ["src/ui/StockView.ts", "Something went wrong. Please try again."],
     ];
 
     for (const [relPath, sample] of badSamples) {

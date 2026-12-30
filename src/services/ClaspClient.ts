@@ -2,6 +2,7 @@ import { Command, Query } from "@effect/ui";
 import { Context, Effect, Layer, Schema } from "effect";
 
 import {
+  COPY_AUTH,
   COPY_ERRORS,
   formatHttpStatusError,
   formatNotFoundError,
@@ -579,6 +580,22 @@ type ApiErrorBody = {
   readonly error?: string;
 } | null;
 
+const RECOGNIZED_DOMAIN_ERROR_TAGS = new Set<string>([
+  "ValidationError",
+  "InsufficientStockError",
+  "InsufficientFinishedStockError",
+  "SaleAlreadyVoidedError",
+  "CommissionStateError",
+]);
+
+const RECOGNIZED_MIDDLEWARE_ERRORS = new Set<string>([
+  COPY_ERRORS.csrfRejected,
+  COPY_ERRORS.signInRequired,
+  COPY_ERRORS.photoNotFound,
+  COPY_ERRORS.photoLoadFailed,
+  COPY_AUTH.misconfigured,
+]);
+
 const resolveHttpErrorMessage = (
   status: number,
   body: ApiErrorBody
@@ -600,10 +617,16 @@ const resolveHttpErrorMessage = (
   if (status >= 500) {
     return COPY_ERRORS.serverError;
   }
-  return normalizeUserErrorMessage(
-    body?.message ?? body?.error ?? "",
-    formatHttpStatusError(status)
-  );
+  if (body?._tag && RECOGNIZED_DOMAIN_ERROR_TAGS.has(body._tag)) {
+    return normalizeUserErrorMessage(
+      body.message ?? "",
+      formatHttpStatusError(status)
+    );
+  }
+  if (body?.error && RECOGNIZED_MIDDLEWARE_ERRORS.has(body.error)) {
+    return body.error;
+  }
+  return formatHttpStatusError(status);
 };
 
 const fetchJson = async <A>(url: string, init?: RequestInit): Promise<A> => {

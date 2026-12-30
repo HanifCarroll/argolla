@@ -128,9 +128,7 @@ export class GoogleOAuthClient extends Context.Service<
               }
             );
             if (!profileRes.ok) {
-              throw new Error(
-                `Google userinfo request failed (${profileRes.status})`
-              );
+              throw new Error(`Google userinfo HTTP ${profileRes.status}`);
             }
             const profile = (await profileRes.json()) as {
               readonly email?: string;
@@ -213,7 +211,11 @@ const parseCookies = (request: Request): ReadonlyMap<string, string> => {
     const key = part.slice(0, eq).trim();
     const val = part.slice(eq + 1).trim();
     if (key.length > 0) {
-      map.set(key, decodeURIComponent(val));
+      try {
+        map.set(key, decodeURIComponent(val));
+      } catch {
+        // Ignore unrelated cookies with malformed percent-encoding.
+      }
     }
   }
   return map;

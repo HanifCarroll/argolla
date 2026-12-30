@@ -123,6 +123,9 @@ export const formatHttpStatusError = (status: number): string => {
   if (status === 404) {
     return "No encontramos ese registro. Actualizá la pantalla e intentá de nuevo.";
   }
+  if (status === 429) {
+    return "Hiciste muchos intentos seguidos. Esperá unos segundos e intentá de nuevo.";
+  }
   if (status >= 500) return COPY_ERRORS.serverError;
   return COPY_ERRORS.genericActionFailed;
 };

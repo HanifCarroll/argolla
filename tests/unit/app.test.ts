@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
 import { Router } from "@effect/ui";
-import { BrowserRouter, HtmlHydrate } from "@effect/ui/html";
+import { BrowserRouter, Html, HtmlHydrate } from "@effect/ui/html";
 import { HtmlLocator, HtmlPlay, ssr } from "@effect/ui/html/testing";
 import { Locator, Story, TestHost } from "@effect/ui/testing";
-import { Effect, Layer, Option } from "effect";
+import { Effect, Layer, Option, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vitest";
 
@@ -20,6 +20,7 @@ import {
   LoadExpensesCommand,
   LoadSalesCommand,
   AdjustFinishedStockCommand,
+  CreateDesignCommand,
   CreateExpenseCommand,
   DeleteDesignPhotoCommand,
   DeliverCommissionCommand,
@@ -35,10 +36,12 @@ import {
   groupDesignsByCategory,
   groupMaterials,
 } from "../../src/ui/catalog.ts";
+import type { ViewModel } from "../../src/ui/model.ts";
 import {
   computeMaterialUnitCostMicros,
   filterRecipeMaterials,
 } from "../../src/ui/model.ts";
+import { renderStockView } from "../../src/ui/StockView.ts";
 
 const pearl = {
   id: "mat-pearl",
@@ -4394,6 +4397,49 @@ describe("Warehouse UI and PWA runtime", () => {
               async () => await Promise.reject(new Error("signal timed out")),
               COPY_ERRORS.connectionFailed,
             ] as const,
+            [
+              async () =>
+                await Promise.resolve(
+                  Response.json(
+                    { message: "Too many requests. Try again later." },
+                    { status: 429 }
+                  )
+                ),
+              "Hiciste muchos intentos seguidos. Esperá unos segundos e intentá de nuevo.",
+            ] as const,
+            [
+              async () =>
+                await Promise.resolve(
+                  Response.json(
+                    { message: "Unrecognized English proxy error" },
+                    { status: 400 }
+                  )
+                ),
+              COPY_ERRORS.genericActionFailed,
+            ] as const,
+            [
+              async () =>
+                await Promise.resolve(
+                  Response.json(
+                    {
+                      _tag: "ValidationError",
+                      message: "Completá «Nombre del insumo» antes de guardar.",
+                    },
+                    { status: 400 }
+                  )
+                ),
+              "Completá «Nombre del insumo» antes de guardar.",
+            ] as const,
+            [
+              async () =>
+                await Promise.resolve(
+                  Response.json(
+                    { error: COPY_ERRORS.csrfRejected },
+                    { status: 403 }
+                  )
+                ),
+              COPY_ERRORS.csrfRejected,
+            ] as const,
           ],
           ([fn, expected]) =>
             Effect.gen(function* () {
@@ -4760,6 +4806,309 @@ describe("Warehouse UI and PWA runtime", () => {
             TestHost.layer(),
             TestClock.layer(),
             designCmds
+          )
+        )
+      )
+    );
+  });
+
+  it("clears confirmations on duplicate/photo-prep failures and resets, hides voided-sale bar, and enforces required recipe and named commission material inputs", async () => {
+    const sampleMat: WorkspaceSnapshot["materials"][number] = {
+      id: "mat-r2-1",
+      name: "Perla 6 mm",
+      category: "pearl",
+      supplierName: "Once",
+      supplierCode: "P6",
+      unit: "pcs",
+      stockQtyMillis: toQtyMillis(50),
+      lowStockThresholdMillis: toQtyMillis(5),
+      currentUnitCostMicros: toCostMicros(100),
+      currency: "ARS",
+      notes: "",
+      photoUrl: null,
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-01T00:00:00.000Z",
+      archivedAt: null,
+    };
+    const sampleDesign: WorkspaceSnapshot["designs"][number] = {
+      design: {
+        id: "des-r2-1",
+        name: "Collar Sol",
+        sku: "CS-1",
+        category: "necklace",
+        wholesalePriceMicros: toCostMicros(10_000),
+        retailPriceMicros: toCostMicros(20_000),
+        finishedStockQty: 1,
+        localStockQty: 0,
+        notes: "",
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-01T00:00:00.000Z",
+        archivedAt: null,
+      },
+      recipe: [],
+      photos: [
+        {
+          id: "pho-r2-1",
+          designId: "des-r2-1",
+          mimeType: "image/jpeg",
+          sortOrder: 0,
+          url: "/api/design-photos/pho-r2-1",
+          createdAt: "2026-12-01T00:00:00.000Z",
+        },
+      ],
+      unitCostMicros: toCostMicros(1000),
+      canBuild: 0,
+    };
+    const voidedSale: WorkspaceSnapshot["sales"][number] = {
+      id: "sal-r2-void",
+      designId: "des-r2-1",
+      designName: "Collar Sol",
+      quantitySold: 1,
+      channel: "direct",
+      stockSource: "studio",
+      commissionId: null,
+      clientName: "",
+      isCustom: false,
+      unitPriceMicros: toCostMicros(20_000),
+      totalRevenueMicros: toCostMicros(20_000),
+      unitCostMicros: toCostMicros(1000),
+      totalCostMicros: toCostMicros(1000),
+      notes: "",
+      soldAt: "2026-12-20T12:00:00.000Z",
+      status: "voided",
+      voidedAt: "2026-12-20T14:00:00.000Z",
+    };
+    const snapshot: WorkspaceSnapshot = {
+      ...EMPTY_WORKSPACE,
+      serverNowIso: "2026-12-21T12:00:00.000Z",
+      materials: [sampleMat],
+      designs: [sampleDesign],
+      sales: [voidedSale],
+    };
+
+    // B2 + G3 + N6: Story assertions for photo-prep failure, duplicate failure, route/tab/search/detail resets, and voided-sale guard
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const story = (yield* Story.make(App, {
+            route: AppRoute.Designs(),
+          })).loaded("workspace", snapshot);
+
+          // Photo-prep failure clears confirmingDeleteDesignPhoto
+          story.send(
+            AppMessage.RequestedConfirmDeleteDesignPhoto({
+              designId: "des-r2-1",
+              photoId: "pho-r2-1",
+            })
+          );
+          expect(story.model.confirmingDeleteDesignPhoto).toEqual({
+            designId: "des-r2-1",
+            photoId: "pho-r2-1",
+          });
+          story.send(
+            AppMessage.CompletedPrepareExistingDesignPhotos({
+              designId: "des-r2-1",
+              photos: [],
+              failedCount: 1,
+            })
+          );
+          expect(story.model.confirmingDeleteDesignPhoto).toBeNull();
+
+          // Duplicate save failure clears confirmingDeleteDesignPhoto
+          story.send(
+            AppMessage.RequestedConfirmDeleteDesignPhoto({
+              designId: "des-r2-1",
+              photoId: "pho-r2-1",
+            })
+          );
+          story.send(
+            AppMessage.CompletedCreateDesign({
+              ok: false,
+              design: null,
+              message: COPY_ERRORS.serverError,
+            })
+          );
+          expect(story.model.confirmingDeleteDesignPhoto).toBeNull();
+
+          // Detail close resets photo confirmation
+          story.send(
+            AppMessage.RequestedConfirmDeleteDesignPhoto({
+              designId: "des-r2-1",
+              photoId: "pho-r2-1",
+            })
+          );
+          story.send(AppMessage.ClosedDesignDetail());
+          expect(story.model.confirmingDeleteDesignPhoto).toBeNull();
+
+          // Route, tab, and search resets clear commission confirmation
+          story.send(
+            AppMessage.RequestedConfirmCancelCommission({
+              commissionId: "com-1",
+            })
+          );
+          story.send(AppMessage.UpdatedStockSearch({ value: "collar" }));
+          expect(story.model.confirmingCancelCommissionId).toBeNull();
+
+          story.send(
+            AppMessage.RequestedConfirmCancelCommission({
+              commissionId: "com-1",
+            })
+          );
+          story.send(AppMessage.SelectedStockTabMode({ mode: "sold" }));
+          expect(story.model.confirmingCancelCommissionId).toBeNull();
+
+          story.send(
+            AppMessage.RequestedConfirmCancelCommission({
+              commissionId: "com-1",
+            })
+          );
+          story.send(AppMessage.ChangedRoute({ route: AppRoute.Home() }));
+          expect(story.model.confirmingCancelCommissionId).toBeNull();
+
+          // Voided sale never renders confirmation bar even if state holds its ID
+          story.send(AppMessage.ChangedRoute({ route: AppRoute.Stock() }));
+          story.send(AppMessage.SelectedStockTabMode({ mode: "sold" }));
+          story.send(
+            AppMessage.RequestedConfirmVoidSale({ saleId: voidedSale.id })
+          );
+          const staleVoidViewModel: ViewModel = {
+            ...story.model,
+            workspace: snapshot,
+            staleRefreshError: null,
+            staleRefreshWaiting: false,
+            confirmingVoidSaleId: voidedSale.id,
+            stockTabMode: "sold",
+          };
+          const VoidGuardProbe = Html.component({
+            name: "VoidGuardProbe",
+            props: Schema.Struct({}),
+            model: Schema.Struct({}),
+            message: AppMessage,
+          }).make({
+            init: () => ({}),
+            update: ($) => $.model,
+            view: (h) => renderStockView(h, staleVoidViewModel),
+          });
+          const voidRendered = yield* ssr(VoidGuardProbe, {});
+          expect(voidRendered.html).not.toContain("Sí, anular venta");
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Router.memory({ routes: AppRoute, url: "/designs" }),
+              TestHost.layer(),
+              TestClock.layer(),
+              ClaspCommandsLayer.pipe(
+                Layer.provide(ClaspClient.testLayer(snapshot))
+              )
+            )
+          )
+        )
+      )
+    );
+
+    // B2 UI repro: open photo confirm -> Duplicar -> failed Guardar copia clears Sí, eliminar foto
+    const dupFailCmds = Layer.merge(
+      ClaspCommandsLayer.pipe(Layer.provide(ClaspClient.testLayer(snapshot))),
+      CreateDesignCommand.toLayer(() =>
+        Effect.succeed({
+          ok: false as const,
+          design: null,
+          message: COPY_ERRORS.serverError,
+        })
+      )
+    );
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play.click(HtmlLocator.role("button", { name: /Collar Sol/u }));
+        yield* play.click(
+          HtmlLocator.role("button", {
+            name: "Eliminar foto 1 de Collar Sol",
+          })
+        );
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Sí, eliminar foto" }))
+          .toExist();
+        yield* play.click(HtmlLocator.role("button", { name: "Duplicar" }));
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Guardar copia" })
+        );
+        yield* play.expect(Locator.text(COPY_ERRORS.serverError)).toExist();
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Sí, eliminar foto" }))
+          .toBeAbsent();
+
+        // B4: recipe editor marks pending & added quantities as aria-required="true"
+        yield* play.click(
+          HtmlLocator.role("combobox", { name: "Insumo para agregar" })
+        );
+        yield* play.click(HtmlLocator.role("option", { name: /Perla 6 mm/u }));
+        yield* play
+          .expect(
+            HtmlLocator.role("spinbutton", { name: "Cantidad de insumo" })
+          )
+          .toHaveAttribute("aria-required", "true");
+        yield* play.type(
+          HtmlLocator.role("spinbutton", { name: "Cantidad de insumo" }),
+          "3"
+        );
+        yield* play.click(HtmlLocator.role("button", { name: "+ Agregar" }));
+        yield* play
+          .expect(
+            HtmlLocator.role("spinbutton", { name: "Cantidad de Perla 6 mm" })
+          )
+          .toHaveAttribute("aria-required", "true");
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/designs" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            dupFailCmds
+          )
+        )
+      )
+    );
+
+    // B4: custom commission modal names & marks added material quantity input
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play.click(HtmlLocator.role("tab", { name: "Encargos (0)" }));
+        yield* play.click(HtmlLocator.role("button", { name: "+ Encargo" }));
+        yield* play.click(HtmlLocator.role("button", { name: "A medida" }));
+        yield* play.click(HtmlLocator.role("textbox", { name: "Insumo" }));
+        yield* play.type(
+          HtmlLocator.role("textbox", { name: "Insumo" }),
+          "Perla"
+        );
+        yield* play.click(HtmlLocator.role("button", { name: /Perla 6 mm/u }));
+        yield* play
+          .expect(
+            HtmlLocator.role("spinbutton", { name: "Cantidad de insumo" })
+          )
+          .toHaveAttribute("aria-required", "true");
+        yield* play.type(
+          HtmlLocator.role("spinbutton", { name: "Cantidad de insumo" }),
+          "2"
+        );
+        yield* play.click(HtmlLocator.role("button", { name: "+ Sumar" }));
+        yield* play
+          .expect(
+            HtmlLocator.role("spinbutton", { name: "Cantidad de Perla 6 mm" })
+          )
+          .toHaveAttribute("aria-required", "true");
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/stock" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            ClaspCommandsLayer.pipe(
+              Layer.provide(ClaspClient.testLayer(snapshot))
+            )
           )
         )
       )
