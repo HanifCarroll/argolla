@@ -50,7 +50,7 @@ const ENGLISH_LEAK_PATTERNS: ReadonlyArray<RegExp> = [
   /\bsqlite_/iu,
   /\bd1_/iu,
   /\berror!/iu,
-  /\bla acción falló\b/iu,
+  /(?<!\p{L})la acción falló(?!\p{L})/iu,
 ];
 
 const TERMINOLOGY_DRIFT_PATTERNS: ReadonlyArray<RegExp> = [
@@ -334,7 +334,9 @@ describe("es-AR copy catalog and AST fence", () => {
       ["src/ui/LoginView.ts", "D1 binding unavailable"],
       ["src/ui/LoginView.ts", "SQLITE_CONSTRAINT: expenses.id"],
       ["src/ui/DesignsView.ts", "Editar recetas"],
-      ["src/ui/StockView.ts", "Error! La acción falló"],
+      ["src/ui/StockView.ts", "Error!"],
+      ["src/ui/StockView.ts", "La acción falló"],
+      ["src/ui/StockView.ts", "La acción falló."],
     ];
 
     for (const [relPath, sample] of badSamples) {
