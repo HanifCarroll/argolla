@@ -20,6 +20,16 @@ import { normalizePhotoDataUrl } from "../../src/ui/model.ts";
 
 const ORIGIN = "https://warehouse.hanifcarroll.com";
 
+const decodeBase64Bytes = (b64: string): Uint8Array<ArrayBuffer> => {
+  const bin = atob(b64);
+  const buffer = new ArrayBuffer(bin.length);
+  const bytes = new Uint8Array(buffer);
+  for (let i = 0; i < bin.length; i += 1) {
+    bytes[i] = bin.codePointAt(i) ?? 0;
+  }
+  return bytes;
+};
+
 const runMigrations = async (db: D1Database): Promise<void> => {
   const dir = path.resolve(process.cwd(), "migrations");
   const files = readdirSync(dir)
@@ -3580,10 +3590,16 @@ describe("Clasp D1 persistence and end-to-end HTTP workflows via Miniflare", () 
     });
     await handler.ready();
     try {
-      const pngFile = new File([new Uint8Array([1, 2, 3])], "perla.png", {
+      const pngBytes = decodeBase64Bytes(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+      );
+      const webpBytes = decodeBase64Bytes(
+        "UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA="
+      );
+      const pngFile = new File([pngBytes], "perla.png", {
         type: "image/png",
       });
-      const webpFile = new File([new Uint8Array([4, 5, 6])], "cierre.webp", {
+      const webpFile = new File([webpBytes], "cierre.webp", {
         type: "image/webp",
       });
       const preparedPng = await Effect.runPromise(
@@ -3633,7 +3649,7 @@ describe("Clasp D1 persistence and end-to-end HTTP workflows via Miniflare", () 
       expect(createdPhotoRes.status).toBe(200);
       expect(createdPhotoRes.headers.get("content-type")).toBe("image/png");
       expect([...new Uint8Array(await createdPhotoRes.arrayBuffer())]).toEqual([
-        1, 2, 3,
+        ...pngBytes,
       ]);
 
       const patchRes = await handler.handler(
@@ -3664,7 +3680,7 @@ describe("Clasp D1 persistence and end-to-end HTTP workflows via Miniflare", () 
       expect(patchedPhotoRes.status).toBe(200);
       expect(patchedPhotoRes.headers.get("content-type")).toBe("image/webp");
       expect([...new Uint8Array(await patchedPhotoRes.arrayBuffer())]).toEqual([
-        4, 5, 6,
+        ...webpBytes,
       ]);
 
       const doublePrefixedRes = await handler.handler(

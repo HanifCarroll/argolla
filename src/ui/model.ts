@@ -63,6 +63,7 @@ export const MaterialFormStateSchema = Schema.Struct({
   copyPhotoFromMaterialId: Schema.NullOr(Schema.String),
   copyPhotoPreviewUrl: Schema.NullOr(Schema.String),
   preparingPhoto: Schema.Boolean,
+  activePhotoRequestId: Schema.NullOr(Schema.Finite),
 });
 export type MaterialFormState = typeof MaterialFormStateSchema.Type;
 
@@ -81,6 +82,7 @@ export const MaterialEditFormStateSchema = Schema.Struct({
   removeExistingPhoto: Schema.Boolean,
   newPhoto: Schema.NullOr(DraftDesignPhotoSchema),
   preparingPhoto: Schema.Boolean,
+  activePhotoRequestId: Schema.NullOr(Schema.Finite),
 });
 export type MaterialEditFormState = typeof MaterialEditFormStateSchema.Type;
 
@@ -276,6 +278,7 @@ export const AppModel = Schema.Struct({
   expandedMaterialActionsId: Schema.Option(Schema.String),
   materialForm: MaterialFormStateSchema,
   materialEditForm: MaterialEditFormStateSchema,
+  materialPhotoRequestSeq: Schema.Finite,
   materialDeleteForm: MaterialDeleteFormStateSchema,
   purchaseForm: PurchaseFormStateSchema,
   adjustmentForm: AdjustmentFormStateSchema,
@@ -375,6 +378,7 @@ export const AppMessage = UiSchema.TaggedEnum({
   RejectedMaterialPhoto: { reason: Schema.String },
   CompletedPrepareNewMaterialPhoto: {
     ok: Schema.Boolean,
+    requestId: Schema.Finite,
     fileName: Schema.String,
     mimeType: Schema.String,
     dataUrl: Schema.String,
@@ -415,6 +419,7 @@ export const AppMessage = UiSchema.TaggedEnum({
   },
   CompletedPrepareEditMaterialPhoto: {
     ok: Schema.Boolean,
+    requestId: Schema.Finite,
     materialId: Schema.String,
     fileName: Schema.String,
     mimeType: Schema.String,
@@ -683,6 +688,7 @@ export const EMPTY_MATERIAL_FORM: MaterialFormState = {
   copyPhotoFromMaterialId: null,
   copyPhotoPreviewUrl: null,
   preparingPhoto: false,
+  activePhotoRequestId: null,
 };
 
 export const EMPTY_MATERIAL_DELETE_FORM: MaterialDeleteFormState = {
@@ -708,6 +714,7 @@ export const EMPTY_MATERIAL_EDIT_FORM: MaterialEditFormState = {
   removeExistingPhoto: false,
   newPhoto: null,
   preparingPhoto: false,
+  activePhotoRequestId: null,
 };
 
 export const EMPTY_PURCHASE_FORM: PurchaseFormState = {
