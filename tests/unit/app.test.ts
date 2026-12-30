@@ -3599,4 +3599,205 @@ describe("Warehouse UI and PWA runtime", () => {
       )
     );
   });
+
+  it("preserves unrelated new Design drafts while invalidating drafts referencing a deleted Material", async () => {
+    const unusedCharm = {
+      ...pearl,
+      id: "mat-unused",
+      name: "Dije estrella",
+      category: "charm" as const,
+      supplierCode: "DJ-01",
+    };
+    const makeDraftCommands = () =>
+      ClaspCommandsLayer.pipe(
+        Layer.provide(
+          ClaspClient.testLayer({
+            suppliers: ["Once Perlas"],
+            materials: [pearl, unusedCharm],
+            designs: [],
+          })
+        )
+      );
+
+    // 1. Unrelated draft stays intact and saves cleanly
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        const router = yield* Router.Router;
+        yield* play.click(HtmlLocator.role("button", { name: "+ Nuevo" }));
+        yield* play.type(
+          HtmlLocator.role("textbox", { name: "Nombre del modelo" }),
+          "Collar Brisa"
+        );
+        const picker = HtmlLocator.role("combobox", {
+          name: "Insumo para agregar",
+        });
+        yield* play.type(picker, "perla");
+        yield* play.click(
+          HtmlLocator.role("option", { name: /Perla de río 6 mm/u })
+        );
+        yield* play.type(
+          HtmlLocator.role("spinbutton", { name: "Cantidad de insumo" }),
+          "10"
+        );
+        yield* play.click(HtmlLocator.role("button", { name: "+ Agregar" }));
+        yield* play.expect(Locator.text("Costo: $1.500")).toExist();
+
+        yield* router.push(AppRoute.Materials());
+        yield* play.click(
+          HtmlLocator.role("button", { name: /Dije estrella/u })
+        );
+        yield* play.click(HtmlLocator.role("button", { name: "Eliminar" }));
+        yield* play.click(HtmlLocator.role("button", { name: "Sí, eliminar" }));
+        yield* play
+          .expect(Locator.text("Insumo «Dije estrella» eliminado."))
+          .toExist();
+
+        yield* router.push(AppRoute.Designs());
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Guardar modelo" }))
+          .toExist();
+        yield* play
+          .expect(HtmlLocator.role("textbox", { name: "Nombre del modelo" }))
+          .toHaveValue("Collar Brisa");
+        yield* play
+          .expect(
+            HtmlLocator.role("spinbutton", {
+              name: "Cantidad de Perla de río 6 mm",
+            })
+          )
+          .toHaveValue("10");
+        yield* play.expect(Locator.text("Costo: $1.500")).toExist();
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Guardar modelo" })
+        );
+        yield* play
+          .expect(Locator.text("Modelo «Collar Brisa» guardado."))
+          .toExist();
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/designs" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            makeDraftCommands()
+          )
+        )
+      )
+    );
+
+    // 2. Draft containing deleted Material in recipeLines is cleared
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        const router = yield* Router.Router;
+        yield* play.click(HtmlLocator.role("button", { name: "+ Nuevo" }));
+        yield* play.type(
+          HtmlLocator.role("textbox", { name: "Nombre del modelo" }),
+          "Collar Dije"
+        );
+        const picker = HtmlLocator.role("combobox", {
+          name: "Insumo para agregar",
+        });
+        yield* play.type(picker, "estrella");
+        yield* play.click(
+          HtmlLocator.role("option", { name: /Dije estrella/u })
+        );
+        yield* play.type(
+          HtmlLocator.role("spinbutton", { name: "Cantidad de insumo" }),
+          "2"
+        );
+        yield* play.click(HtmlLocator.role("button", { name: "+ Agregar" }));
+
+        yield* router.push(AppRoute.Materials());
+        yield* play.click(
+          HtmlLocator.role("button", { name: /Dije estrella/u })
+        );
+        yield* play.click(HtmlLocator.role("button", { name: "Eliminar" }));
+        yield* play.click(HtmlLocator.role("button", { name: "Sí, eliminar" }));
+
+        yield* router.push(AppRoute.Designs());
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Guardar modelo" }))
+          .toBeAbsent();
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/designs" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            makeDraftCommands()
+          )
+        )
+      )
+    );
+
+    // 3. Pending picker selection of deleted Material clears only the picker
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        const router = yield* Router.Router;
+        yield* play.click(HtmlLocator.role("button", { name: "+ Nuevo" }));
+        yield* play.type(
+          HtmlLocator.role("textbox", { name: "Nombre del modelo" }),
+          "Collar Pendiente"
+        );
+        const picker = HtmlLocator.role("combobox", {
+          name: "Insumo para agregar",
+        });
+        yield* play.type(picker, "perla");
+        yield* play.click(
+          HtmlLocator.role("option", { name: /Perla de río 6 mm/u })
+        );
+        yield* play.type(
+          HtmlLocator.role("spinbutton", { name: "Cantidad de insumo" }),
+          "4"
+        );
+        yield* play.click(HtmlLocator.role("button", { name: "+ Agregar" }));
+
+        yield* play.type(picker, "estrella");
+        yield* play.click(
+          HtmlLocator.role("option", { name: /Dije estrella/u })
+        );
+        yield* play.expect(picker).toHaveValue("Dije estrella (u.)");
+
+        yield* router.push(AppRoute.Materials());
+        yield* play.click(
+          HtmlLocator.role("button", { name: /Dije estrella/u })
+        );
+        yield* play.click(HtmlLocator.role("button", { name: "Eliminar" }));
+        yield* play.click(HtmlLocator.role("button", { name: "Sí, eliminar" }));
+
+        yield* router.push(AppRoute.Designs());
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Guardar modelo" }))
+          .toExist();
+        yield* play
+          .expect(HtmlLocator.role("textbox", { name: "Nombre del modelo" }))
+          .toHaveValue("Collar Pendiente");
+        yield* play
+          .expect(
+            HtmlLocator.role("spinbutton", {
+              name: "Cantidad de Perla de río 6 mm",
+            })
+          )
+          .toHaveValue("4");
+        yield* play
+          .expect(HtmlLocator.role("combobox", { name: "Insumo para agregar" }))
+          .toHaveValue("");
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/designs" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            makeDraftCommands()
+          )
+        )
+      )
+    );
+  });
 });

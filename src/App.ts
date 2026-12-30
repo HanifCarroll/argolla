@@ -1532,6 +1532,10 @@ export const App = Html.component({
     ConfirmedDeleteMaterial: ($, { materialId }) =>
       $.evolve({
         busy: true,
+        materialDeleteForm: {
+          ...$.model.materialDeleteForm,
+          materialId,
+        },
         statusBanner: Option.none(),
       }).run(
         DeleteMaterialCommand.make({ materialId }).pipe(
@@ -3791,6 +3795,24 @@ export const App = Html.component({
         });
       }
       if (scope === "deleteMaterial") {
+        const deletedMaterialId = $.model.materialDeleteForm.materialId;
+        const prevDesignForm = $.model.designForm;
+        let nextDesignForm = prevDesignForm;
+        if (deletedMaterialId !== null) {
+          const hasDeletedLine = prevDesignForm.recipeLines.some(
+            (line) => line.materialId === deletedMaterialId
+          );
+          if (hasDeletedLine) {
+            nextDesignForm = EMPTY_DESIGN_FORM;
+          } else if (prevDesignForm.addMaterialId === deletedMaterialId) {
+            nextDesignForm = {
+              ...prevDesignForm,
+              addMaterialId: "",
+              addMaterialQuery: "",
+              addMaterialOpen: false,
+            };
+          }
+        }
         return $.evolve({
           busy: false,
           olderBuilds: [],
@@ -3801,7 +3823,7 @@ export const App = Html.component({
           materialDeleteForm: EMPTY_MATERIAL_DELETE_FORM,
           purchaseForm: EMPTY_PURCHASE_FORM,
           adjustmentForm: EMPTY_ADJUSTMENT_FORM,
-          designForm: EMPTY_DESIGN_FORM,
+          designForm: nextDesignForm,
           designEditForm: EMPTY_DESIGN_EDIT_FORM,
           recipeEditor: EMPTY_RECIPE_EDITOR,
           sellForm: EMPTY_SELL_FORM,
