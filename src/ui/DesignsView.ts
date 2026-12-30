@@ -6,7 +6,11 @@ import { toDesignSalesMap } from "../domain/sales.ts";
 import {
   CUSTOM_DESIGN_CATEGORY_VALUE,
   DESIGN_CATEGORIES,
+  MAX_CODE_LEN,
   MAX_DESIGN_PHOTOS,
+  MAX_DESIGN_TYPE_LEN,
+  MAX_NAME_LEN,
+  MAX_NOTES_LEN,
   computeLineCostMicros,
   formatDesignCategoryLabel,
   formatMoneyMicros,
@@ -43,7 +47,7 @@ import {
   type ViewModel,
   type RecipeDraftLine,
 } from "./model.ts";
-import { renderSelectOptions } from "./shared.ts";
+import { renderRequiredLabel, renderSelectOptions } from "./shared.ts";
 
 const MAIN_DESIGN_CATEGORIES = DESIGN_CATEGORIES.filter((c) => c !== "other");
 
@@ -123,7 +127,7 @@ const renderDesignFormPhotosSection = (
             h.p
               .class("text-xs text-muted-foreground")
               .children(
-                `Podés elegir varias fotos juntas o ir agregando de a una (hasta ${MAX_DESIGN_PHOTOS}).`
+                `Podés elegir varias fotos juntas o de a una (hasta ${MAX_DESIGN_PHOTOS}, en JPG, PNG o WebP).`
               )
           ),
     }),
@@ -238,6 +242,7 @@ const renderRecipeLinesEditor = (
               options.onUpdateLineQty(line.materialId, value),
           })
             .attr("aria-label", mat ? `Cantidad de ${mat.name}` : "Cantidad")
+            .attr("aria-required", "true")
             .attr("type", "number")
             .attr("step", "any")
             .class(
@@ -276,6 +281,8 @@ const renderRecipeLinesEditor = (
             value: m.id,
             label: formatMaterialOptionLabel(m),
           }));
+          const selectedAddMat =
+            options.materialsById.get(options.addMaterialId) ?? null;
           const filteredItems = filterRecipeMaterials(
             options.allMaterials,
             options.addMaterialQuery
@@ -283,209 +290,236 @@ const renderRecipeLinesEditor = (
             value: m.id,
             label: formatMaterialOptionLabel(m),
           }));
-          return h.div.class("flex flex-wrap items-center gap-2").children(
-            Combobox(h, {
-              key: options.comboboxKey,
-              props: {
-                open: options.addMaterialOpen,
-                value:
-                  options.addMaterialId === "" ? null : options.addMaterialId,
-                inputValue: options.addMaterialQuery,
-                items: allItems,
-                filteredItems,
-                autoHighlight: true,
-                openOnInputClick: true,
-                disabled: options.busy,
-                side: "bottom",
-                align: "start",
-                sideOffset: 6,
-                collisionAvoidance: {
-                  side: "flip",
-                  align: "shift",
+          return h.div.class("flex flex-wrap items-end gap-2").children(
+            h.div.class("min-w-44 flex-1 space-y-1").children(
+              h.span
+                .class("block text-[11px] font-medium text-muted-foreground")
+                .children("Insumo"),
+              Combobox(h, {
+                key: options.comboboxKey,
+                props: {
+                  open: options.addMaterialOpen,
+                  value:
+                    options.addMaterialId === "" ? null : options.addMaterialId,
+                  inputValue: options.addMaterialQuery,
+                  items: allItems,
+                  filteredItems,
+                  autoHighlight: true,
+                  openOnInputClick: true,
+                  disabled: options.busy,
+                  side: "bottom",
+                  align: "start",
+                  sideOffset: 6,
+                  collisionAvoidance: {
+                    side: "flip",
+                    align: "shift",
+                  },
+                  collisionPadding: 12,
+                  placeholder: "Buscá un insumo...",
+                  dismissLabel: "Cerrar lista de insumos",
                 },
-                collisionPadding: 12,
-                placeholder: "Buscá un insumo...",
-                dismissLabel: "Cerrar lista de insumos",
-              },
-              onEmit: {
-                RequestedOpen: () => options.onTogglePicker(true),
-                RequestedClose: () => options.onTogglePicker(false),
-                Picked: ({ value }) =>
-                  options.onPickMaterial(
-                    typeof value === "string" && value.length > 0
-                      ? Option.some(value)
-                      : Option.none()
-                  ),
-                RequestedInputValue: ({ inputValue, reason }) =>
-                  options.onUpdateQuery(
-                    inputValue,
-                    reason === "input-change" ||
-                      reason === "input-clear" ||
-                      reason === "clear-press"
-                  ),
-                Highlighted: Function.constUndefined,
-                Settled: Function.constUndefined,
-              },
-              view: (combobox) =>
-                h.div.class("min-w-44 flex-1").children(
-                  combobox
-                    .inputGroup(
-                      h.div.class(
-                        "flex min-h-10 w-full items-center gap-1.5 rounded-xl border border-border bg-surface pl-2.5 pr-1 text-foreground transition-colors focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20 data-[popup-open]:border-primary"
-                      )
-                    )
-                    .children(
-                      makeSearchIcon(
-                        h,
-                        "h-4 w-4 shrink-0 text-muted-foreground"
-                      ),
-                      combobox.input(
-                        h.input
-                          .attr("aria-label", "Insumo para agregar")
-                          .class(
-                            "min-h-10 min-w-0 flex-1 bg-transparent py-1.5 text-base text-foreground placeholder:text-muted-foreground focus:outline-none"
-                          )
-                      ),
-                      options.addMaterialQuery.length > 0 ||
-                        options.addMaterialId.length > 0
-                        ? combobox
-                            .clear({
-                              element: h.button
-                                .attr("aria-label", "Limpiar insumo")
-                                .class(
-                                  "flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
-                                ),
-                              keepMounted: true,
-                            })
-                            ?.children("×")
-                        : null,
-                      combobox
-                        .trigger(
-                          h.button
-                            .attr("aria-label", "Abrir lista de insumos")
-                            .class(
-                              "flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
-                            )
-                        )
-                        .children(
-                          combobox
-                            .icon(
-                              h.span.class(
-                                "inline-flex transition-transform data-[popup-open]:rotate-180"
-                              )
-                            )
-                            .children(makeChevronDownIcon(h, "h-4 w-4"))
-                        )
+                onEmit: {
+                  RequestedOpen: () => options.onTogglePicker(true),
+                  RequestedClose: () => options.onTogglePicker(false),
+                  Picked: ({ value }) =>
+                    options.onPickMaterial(
+                      typeof value === "string" && value.length > 0
+                        ? Option.some(value)
+                        : Option.none()
                     ),
-                  combobox
-                    .positioner(
-                      h.div.class(
-                        "z-50 m-0 w-[min(calc(100vw-3rem),max(var(--anchor-width),22rem))] overflow-visible border-0 bg-transparent p-0"
+                  RequestedInputValue: ({ inputValue, reason }) =>
+                    options.onUpdateQuery(
+                      inputValue,
+                      reason === "input-change" ||
+                        reason === "input-clear" ||
+                        reason === "clear-press"
+                    ),
+                  Highlighted: Function.constUndefined,
+                  Settled: Function.constUndefined,
+                },
+                view: (combobox) =>
+                  h.div.class("min-w-44 flex-1").children(
+                    combobox
+                      .inputGroup(
+                        h.div.class(
+                          "flex min-h-10 w-full items-center gap-1.5 rounded-xl border border-border bg-surface pl-2.5 pr-1 text-foreground transition-colors focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20 data-[popup-open]:border-primary"
+                        )
                       )
-                    )
-                    .children(
-                      combobox
-                        .popup(
-                          h.div.class(
-                            "overflow-hidden rounded-xl border border-border bg-surface text-foreground shadow-lg"
-                          )
-                        )
-                        .children(
-                          combobox
-                            .empty(
-                              h.div.class(
-                                "px-3 py-3 text-xs text-muted-foreground empty:hidden"
-                              )
+                      .children(
+                        makeSearchIcon(
+                          h,
+                          "h-4 w-4 shrink-0 text-muted-foreground"
+                        ),
+                        combobox.input(
+                          h.input
+                            .attr("aria-label", "Insumo para agregar")
+                            .class(
+                              "min-h-10 min-w-0 flex-1 bg-transparent py-1.5 text-base text-foreground placeholder:text-muted-foreground focus:outline-none"
                             )
-                            .children("No encontramos insumos con ese texto."),
-                          combobox
-                            .list(
-                              h.div.class(
-                                "max-h-[min(15rem,calc(var(--available-height,15rem)-0.5rem))] divide-y divide-border/60 overflow-y-auto overscroll-contain"
-                              )
-                            )
-                            .children(
-                              ...combobox.items.map(({ value }) => {
-                                const mat = options.materialsById.get(value);
-                                if (!mat) return null;
-                                const supplier = mat.supplierName.trim();
-                                const code = mat.supplierCode.trim();
-                                const metaLine = [
-                                  formatUnitShort(mat.unit),
-                                  supplier,
-                                  code.length > 0 ? `#${code}` : "",
-                                  `Stock: ${formatQtyNumber(mat.stockQtyMillis)}`,
-                                ]
-                                  .filter((part) => part.length > 0)
-                                  .join(" · ");
-                                const alreadyInRecipe = recipeLineIds.has(
-                                  mat.id
-                                );
-                                return combobox
-                                  .item({
-                                    element: h.div.class(
-                                      "flex cursor-pointer items-center justify-between gap-2 px-3 py-2.5 text-left transition-colors data-[highlighted]:bg-accent/70 data-[selected]:bg-accent/50"
-                                    ),
-                                    value,
-                                  })
-                                  .children(
-                                    h.div
-                                      .class("min-w-0 flex-1")
-                                      .children(
-                                        h.p
-                                          .class(
-                                            "truncate text-sm font-medium text-foreground"
-                                          )
-                                          .children(mat.name),
-                                        h.p
-                                          .class(
-                                            "truncate text-[11px] text-muted-foreground tabular-nums"
-                                          )
-                                          .children(metaLine)
-                                      ),
-                                    h.div
-                                      .class(
-                                        "flex shrink-0 items-center gap-1.5"
-                                      )
-                                      .children(
-                                        alreadyInRecipe
-                                          ? h.span
-                                              .class(
-                                                "rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
-                                              )
-                                              .children("Agregado")
-                                          : null,
-                                        combobox
-                                          .itemIndicator({
-                                            element: h.span.class(
-                                              "text-xs font-semibold text-primary"
-                                            ),
-                                            value,
-                                          })
-                                          ?.children("✓")
-                                      )
-                                  );
+                        ),
+                        options.addMaterialQuery.length > 0 ||
+                          options.addMaterialId.length > 0
+                          ? combobox
+                              .clear({
+                                element: h.button
+                                  .attr("aria-label", "Limpiar insumo")
+                                  .class(
+                                    "flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
+                                  ),
+                                keepMounted: true,
                               })
-                            )
+                              ?.children("×")
+                          : null,
+                        combobox
+                          .trigger(
+                            h.button
+                              .attr("aria-label", "Abrir lista de insumos")
+                              .class(
+                                "flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
+                              )
+                          )
+                          .children(
+                            combobox
+                              .icon(
+                                h.span.class(
+                                  "inline-flex transition-transform data-[popup-open]:rotate-180"
+                                )
+                              )
+                              .children(makeChevronDownIcon(h, "h-4 w-4"))
+                          )
+                      ),
+                    combobox
+                      .positioner(
+                        h.div.class(
+                          "z-50 m-0 w-[min(calc(100vw-3rem),max(var(--anchor-width),22rem))] overflow-visible border-0 bg-transparent p-0"
                         )
-                    )
+                      )
+                      .children(
+                        combobox
+                          .popup(
+                            h.div.class(
+                              "overflow-hidden rounded-xl border border-border bg-surface text-foreground shadow-lg"
+                            )
+                          )
+                          .children(
+                            combobox
+                              .empty(
+                                h.div.class(
+                                  "px-3 py-3 text-xs text-muted-foreground empty:hidden"
+                                )
+                              )
+                              .children(
+                                "No encontramos insumos con ese texto."
+                              ),
+                            combobox
+                              .list(
+                                h.div.class(
+                                  "max-h-[min(15rem,calc(var(--available-height,15rem)-0.5rem))] divide-y divide-border/60 overflow-y-auto overscroll-contain"
+                                )
+                              )
+                              .children(
+                                ...combobox.items.map(({ value }) => {
+                                  const mat = options.materialsById.get(value);
+                                  if (!mat) return null;
+                                  const supplier = mat.supplierName.trim();
+                                  const code = mat.supplierCode.trim();
+                                  const metaLine = [
+                                    formatUnitShort(mat.unit),
+                                    supplier,
+                                    code.length > 0 ? `#${code}` : "",
+                                    `Stock: ${formatQtyNumber(mat.stockQtyMillis)}`,
+                                  ]
+                                    .filter((part) => part.length > 0)
+                                    .join(" · ");
+                                  const alreadyInRecipe = recipeLineIds.has(
+                                    mat.id
+                                  );
+                                  return combobox
+                                    .item({
+                                      element: h.div.class(
+                                        "flex cursor-pointer items-center justify-between gap-2 px-3 py-2.5 text-left transition-colors data-[highlighted]:bg-accent/70 data-[selected]:bg-accent/50"
+                                      ),
+                                      value,
+                                    })
+                                    .children(
+                                      h.div
+                                        .class("min-w-0 flex-1")
+                                        .children(
+                                          h.p
+                                            .class(
+                                              "truncate text-sm font-medium text-foreground"
+                                            )
+                                            .children(mat.name),
+                                          h.p
+                                            .class(
+                                              "truncate text-[11px] text-muted-foreground tabular-nums"
+                                            )
+                                            .children(metaLine)
+                                        ),
+                                      h.div
+                                        .class(
+                                          "flex shrink-0 items-center gap-1.5"
+                                        )
+                                        .children(
+                                          alreadyInRecipe
+                                            ? h.span
+                                                .class(
+                                                  "rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                                                )
+                                                .children("Agregado")
+                                            : null,
+                                          combobox
+                                            .itemIndicator({
+                                              element: h.span.class(
+                                                "text-xs font-semibold text-primary"
+                                              ),
+                                              value,
+                                            })
+                                            ?.children("✓")
+                                        )
+                                    );
+                                })
+                              )
+                          )
+                      )
+                  ),
+              })
+            ),
+            h.label.class("block space-y-1").children(
+              h.span
+                .class("block text-[11px] font-medium text-muted-foreground")
+                .children(
+                  options.addMaterialId.trim().length > 0
+                    ? renderRequiredLabel(h, "Cantidad")
+                    : "Cantidad"
                 ),
-            }),
-            Input(h, {
-              props: {
-                value: options.addQty,
-                disabled: options.busy,
-              },
-              onUpdate: ({ value }) => options.onUpdateAddQty(value),
-            })
-              .attr("aria-label", "Cantidad de insumo")
-              .attr("type", "number")
-              .attr("step", "any")
-              .attr("min", "0")
-              .attr("placeholder", "Cant.")
-              .class(
-                "min-h-10 w-24 rounded-xl border border-border bg-surface px-2 text-center text-base tabular-nums"
-              ),
+              h.div.class("flex items-center gap-1.5").children(
+                Input(h, {
+                  props: {
+                    value: options.addQty,
+                    disabled: options.busy,
+                  },
+                  onUpdate: ({ value }) => options.onUpdateAddQty(value),
+                })
+                  .attr("aria-label", "Cantidad de insumo")
+                  .attr(
+                    "aria-required",
+                    options.addMaterialId.trim().length > 0 ? "true" : "false"
+                  )
+                  .attr("type", "number")
+                  .attr("step", "any")
+                  .attr("min", "0")
+                  .attr("placeholder", "Ej: 1")
+                  .class(
+                    "min-h-10 w-24 rounded-xl border border-border bg-surface px-2 text-center text-base tabular-nums"
+                  ),
+                selectedAddMat
+                  ? h.span
+                      .class("text-[11px] font-medium text-muted-foreground")
+                      .children(formatUnitShort(selectedAddMat.unit))
+                  : null
+              )
+            ),
             Button(h, {
               props: { disabled: options.busy },
               onPress: options.onAddLine(),
@@ -628,12 +662,15 @@ const renderNewDesignForm = (
       h.label
         .class("block space-y-1 text-xs font-medium sm:col-span-2")
         .children(
-          h.span.children("Nombre del modelo"),
+          renderRequiredLabel(h, "Nombre del modelo"),
           Input(h, {
             props: { value: f.name, disabled: model.busy },
             onUpdate: ({ value }) =>
               AppMessage.UpdatedNewDesignField({ field: "name", value }),
           })
+            .attr("aria-label", "Nombre del modelo")
+            .attr("aria-required", "true")
+            .attr("maxlength", String(MAX_NAME_LEN))
             .attr("placeholder", "Ej: Collar Perla Clásico")
             .class(
               `min-h-11 w-full rounded-xl border border-border ${fieldBg} px-3.5 text-base`
@@ -641,9 +678,10 @@ const renderNewDesignForm = (
         ),
       h.div.class("space-y-1.5 text-xs font-medium").children(
         h.label.class("block space-y-1").children(
-          h.span.children("Tipo"),
+          renderRequiredLabel(h, "Tipo"),
           h.select
             .attr("aria-label", "Tipo")
+            .attr("aria-required", "true")
             .prop("value", f.category)
             .on("change", ({ value }) =>
               AppMessage.UpdatedNewDesignField({ field: "category", value })
@@ -655,6 +693,9 @@ const renderNewDesignForm = (
         ),
         f.category === CUSTOM_DESIGN_CATEGORY_VALUE
           ? h.div.class("space-y-1 pt-0.5").children(
+              h.span
+                .class("block text-xs font-medium text-foreground")
+                .children(renderRequiredLabel(h, "Nombre del nuevo tipo")),
               h.div.class("flex items-center gap-2").children(
                 Input(h, {
                   props: {
@@ -668,6 +709,8 @@ const renderNewDesignForm = (
                     }),
                 })
                   .attr("aria-label", "Nombre del nuevo tipo")
+                  .attr("aria-required", "true")
+                  .attr("maxlength", String(MAX_DESIGN_TYPE_LEN))
                   .attr("placeholder", "Ej: Choker, Llavero, Strap")
                   .class(
                     "min-h-11 min-w-0 flex-1 rounded-xl border border-border bg-background px-3.5 text-base"
@@ -697,6 +740,7 @@ const renderNewDesignForm = (
           onUpdate: ({ value }) =>
             AppMessage.UpdatedNewDesignField({ field: "sku", value }),
         })
+          .attr("maxlength", String(MAX_CODE_LEN))
           .attr("placeholder", "Ej: COL-PRL-01")
           .class(
             `min-h-11 w-full rounded-xl border border-border ${fieldBg} px-3.5 text-base`
@@ -753,6 +797,7 @@ const renderNewDesignForm = (
       h.span.children("Notas (opcional)"),
       h.textarea
         .attr("rows", "3")
+        .attr("maxlength", String(MAX_NOTES_LEN))
         .attr(
           "placeholder",
           "Ej: Medidas, terminaciones, variantes o formas de uso..."
@@ -792,6 +837,50 @@ const renderNewDesignForm = (
         .children(isInlineDuplicate ? "Guardar copia" : "Guardar modelo")
     )
   );
+};
+
+const renderDeletePhotoConfirmBar = (
+  h: Html.H<AppMessage>,
+  designId: string,
+  photos: DesignWithRecipe["photos"],
+  confirming: ViewModel["confirmingDeleteDesignPhoto"],
+  busy: boolean
+) => {
+  if (!confirming || confirming.designId !== designId) return null;
+  const targetIndex = photos.findIndex((p) => p.id === confirming.photoId);
+  if (targetIndex === -1) return null;
+  const promptText =
+    photos.length > 1
+      ? `¿Seguro que querés eliminar la foto ${targetIndex + 1} de ${photos.length}?`
+      : "¿Seguro que querés eliminar la foto 1?";
+  return h.div
+    .class(
+      "flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/40 bg-danger/10 px-3.5 py-2.5 text-xs"
+    )
+    .children(
+      h.p.class("font-medium text-danger").children(promptText),
+      h.div.class("flex items-center gap-2").children(
+        Button(h, {
+          props: { disabled: busy },
+          onPress: AppMessage.DismissedConfirmDeleteDesignPhoto(),
+        })
+          .class(
+            "min-h-9 rounded-lg border border-border bg-surface px-3 font-semibold text-foreground hover:bg-muted"
+          )
+          .children("Mantener foto"),
+        Button(h, {
+          props: { disabled: busy },
+          onPress: AppMessage.RequestedDeleteDesignPhoto({
+            designId: confirming.designId,
+            photoId: confirming.photoId,
+          }),
+        })
+          .class(
+            "min-h-9 rounded-lg bg-danger px-3.5 font-semibold text-white hover:opacity-95"
+          )
+          .children("Sí, eliminar foto")
+      )
+    );
 };
 
 const renderDesignCard = (
@@ -886,7 +975,7 @@ const renderDesignCard = (
                       ? ds.badge.success
                       : ds.badge.neutral
                   )
-                  .children(`${entry.design.finishedStockQty} en stock`),
+                  .children(`${entry.design.finishedStockQty} en taller`),
                 h.span
                   .class("font-medium text-muted-foreground")
                   .children(
@@ -922,11 +1011,19 @@ const renderDesignCard = (
 
       entry.photos.length > 0
         ? h.div.class("flex gap-2.5 overflow-x-auto pb-1").children(
-            ...entry.photos.map((photo, index) =>
-              h.div
+            ...entry.photos.map((photo, index) => {
+              const isConfirmingPhoto =
+                model.confirmingDeleteDesignPhoto?.designId ===
+                  entry.design.id &&
+                model.confirmingDeleteDesignPhoto.photoId === photo.id;
+              return h.div
                 .key(photo.id)
                 .class(
-                  "relative h-20 w-20 shrink-0 overflow-hidden rounded-xl border border-border bg-muted"
+                  `relative h-20 w-20 shrink-0 overflow-hidden rounded-xl border bg-muted ${
+                    isConfirmingPhoto
+                      ? "border-danger ring-2 ring-danger/40"
+                      : "border-border"
+                  }`
                 )
                 .children(
                   h.img
@@ -935,7 +1032,7 @@ const renderDesignCard = (
                     .class("h-full w-full object-cover"),
                   Button(h, {
                     props: { disabled: model.busy },
-                    onPress: AppMessage.RequestedDeleteDesignPhoto({
+                    onPress: AppMessage.RequestedConfirmDeleteDesignPhoto({
                       designId: entry.design.id,
                       photoId: photo.id,
                     }),
@@ -944,14 +1041,27 @@ const renderDesignCard = (
                       "aria-label",
                       `Eliminar foto ${index + 1} de ${entry.design.name}`
                     )
+                    .attr("aria-pressed", isConfirmingPhoto ? "true" : "false")
                     .class(
-                      "absolute top-1 right-1 flex h-6 w-6 items-center justify-center rounded-full bg-background/90 text-xs font-bold text-foreground shadow-sm hover:bg-background"
+                      `absolute top-1 right-1 flex h-6 w-6 items-center justify-center rounded-full text-xs font-bold shadow-sm ${
+                        isConfirmingPhoto
+                          ? "bg-danger text-white"
+                          : "bg-background/90 text-foreground hover:bg-background"
+                      }`
                     )
                     .children("×")
-                )
-            )
+                );
+            })
           )
         : null,
+
+      renderDeletePhotoConfirmBar(
+        h,
+        entry.design.id,
+        entry.photos,
+        model.confirmingDeleteDesignPhoto,
+        model.busy
+      ),
 
       entry.design.notes.trim().length > 0
         ? h.div
@@ -971,7 +1081,7 @@ const renderDesignCard = (
       entry.recipe.length === 0
         ? h.p
             .class("text-xs text-muted-foreground")
-            .children("Todavía no cargaste los insumos.")
+            .children("Todavía no cargaste los materiales de este modelo.")
         : h.ul
             .class("space-y-1.5 rounded-xl bg-muted/50 px-3.5 py-2.5 text-xs")
             .children(
@@ -1100,7 +1210,7 @@ const renderDesignCard = (
                 h.label
                   .class("block space-y-1 font-medium sm:col-span-2")
                   .children(
-                    h.span.children("Nombre del modelo"),
+                    renderRequiredLabel(h, "Nombre del modelo"),
                     Input(h, {
                       props: {
                         value: model.designEditForm.name,
@@ -1111,15 +1221,20 @@ const renderDesignCard = (
                           field: "name",
                           value,
                         }),
-                    }).class(
-                      "min-h-10 w-full rounded-xl border border-border bg-surface px-3 text-base"
-                    )
+                    })
+                      .attr("aria-label", "Nombre del modelo")
+                      .attr("aria-required", "true")
+                      .attr("maxlength", String(MAX_NAME_LEN))
+                      .class(
+                        "min-h-10 w-full rounded-xl border border-border bg-surface px-3 text-base"
+                      )
                   ),
                 h.div.class("space-y-1.5 font-medium").children(
                   h.label.class("block space-y-1").children(
-                    h.span.children("Tipo"),
+                    renderRequiredLabel(h, "Tipo"),
                     h.select
                       .attr("aria-label", "Tipo")
+                      .attr("aria-required", "true")
                       .prop("value", model.designEditForm.category)
                       .on("change", ({ value }) =>
                         AppMessage.UpdatedEditDesignField({
@@ -1139,22 +1254,31 @@ const renderDesignCard = (
                       )
                   ),
                   model.designEditForm.category === CUSTOM_DESIGN_CATEGORY_VALUE
-                    ? Input(h, {
-                        props: {
-                          value: model.designEditForm.customCategory,
-                          disabled: model.busy,
-                        },
-                        onUpdate: ({ value }) =>
-                          AppMessage.UpdatedEditDesignField({
-                            field: "customCategory",
-                            value,
-                          }),
-                      })
-                        .attr("aria-label", "Nombre del nuevo tipo")
-                        .attr("placeholder", "Ej: Choker, Llavero, Strap")
-                        .class(
-                          "min-h-10 w-full rounded-xl border border-border bg-surface px-3 text-base"
-                        )
+                    ? h.div.class("space-y-1").children(
+                        h.span
+                          .class("block text-xs font-medium text-foreground")
+                          .children(
+                            renderRequiredLabel(h, "Nombre del nuevo tipo")
+                          ),
+                        Input(h, {
+                          props: {
+                            value: model.designEditForm.customCategory,
+                            disabled: model.busy,
+                          },
+                          onUpdate: ({ value }) =>
+                            AppMessage.UpdatedEditDesignField({
+                              field: "customCategory",
+                              value,
+                            }),
+                        })
+                          .attr("aria-label", "Nombre del nuevo tipo")
+                          .attr("aria-required", "true")
+                          .attr("maxlength", String(MAX_DESIGN_TYPE_LEN))
+                          .attr("placeholder", "Ej: Choker, Llavero, Strap")
+                          .class(
+                            "min-h-10 w-full rounded-xl border border-border bg-surface px-3 text-base"
+                          )
+                      )
                     : null
                 ),
                 h.label.class("block space-y-1 font-medium").children(
@@ -1169,9 +1293,11 @@ const renderDesignCard = (
                         field: "sku",
                         value,
                       }),
-                  }).class(
-                    "min-h-10 w-full rounded-xl border border-border bg-surface px-3 text-base"
-                  )
+                  })
+                    .attr("maxlength", String(MAX_CODE_LEN))
+                    .class(
+                      "min-h-10 w-full rounded-xl border border-border bg-surface px-3 text-base"
+                    )
                 )
               ),
               h.div.class("space-y-2").children(
@@ -1240,6 +1366,7 @@ const renderDesignCard = (
                 h.span.children("Notas (opcional)"),
                 h.textarea
                   .attr("rows", "3")
+                  .attr("maxlength", String(MAX_NOTES_LEN))
                   .attr(
                     "placeholder",
                     "Ej: Medidas, terminaciones, variantes o formas de uso..."
@@ -1313,10 +1440,10 @@ const renderDesignBuildBadge = (
   entry: DesignWithRecipe
 ) => {
   if (entry.recipe.length === 0) {
-    return h.span.class("truncate").children("Sin materiales");
+    return h.span.class("truncate").children("Sin lista");
   }
   if (entry.canBuild === 0)
-    return h.span.class(ds.badge.low).children("Sin insumos");
+    return h.span.class(ds.badge.low).children("Faltan insumos");
   if (entry.canBuild <= 1) {
     return h.span.class(ds.badge.low).children(`Armás ${entry.canBuild}`);
   }
@@ -1381,7 +1508,7 @@ const renderDesignShelfCard = (
             .children(
               h.span
                 .class(ds.badge.success)
-                .children(`${entry.design.finishedStockQty} en stock`)
+                .children(`${entry.design.finishedStockQty} en taller`)
             )
         : null
     );
@@ -1447,13 +1574,19 @@ const renderShelvesBody = (
     );
   }
   if (shelves.length === 0) {
-    return h.div
-      .class(ds.card.empty)
-      .children(
-        h.p
-          .class("text-sm text-muted-foreground")
-          .children("No encontramos modelos con esa búsqueda.")
-      );
+    return h.div.class(ds.card.empty).children(
+      h.p
+        .class("text-sm text-muted-foreground")
+        .children(
+          "No encontramos modelos con esa búsqueda. Probá buscar por nombre, tipo, código o insumo."
+        ),
+      Button(h, {
+        props: { disabled: false },
+        onPress: AppMessage.UpdatedDesignSearch({ value: "" }),
+      })
+        .class(ds.btn.secondary)
+        .children("Limpiar búsqueda")
+    );
   }
   return h.div
     .class("space-y-5")
@@ -1585,13 +1718,35 @@ export function renderDesignsView(h: Html.H<AppMessage>, model: ViewModel) {
           }),
 
           items.length === 0
-            ? h.div
-                .class(ds.card.empty)
-                .children(
-                  h.p
-                    .class("text-sm text-muted-foreground")
-                    .children("No encontramos modelos en esta categoría.")
+            ? h.div.class(ds.card.empty).children(
+                h.p
+                  .class("text-sm text-muted-foreground")
+                  .children(
+                    model.designSearch.trim().length > 0
+                      ? `No encontramos modelos con esa búsqueda en ${categoryLabel}.`
+                      : `Todavía no tenés modelos en ${categoryLabel}.`
+                  ),
+                h.div.class("flex flex-wrap justify-center gap-2").children(
+                  model.designSearch.trim().length > 0
+                    ? Button(h, {
+                        props: { disabled: false },
+                        onPress: AppMessage.UpdatedDesignSearch({ value: "" }),
+                      })
+                        .class(ds.btn.secondary)
+                        .children("Limpiar búsqueda")
+                    : null,
+                  Button(h, {
+                    props: { disabled: false },
+                    onPress: AppMessage.ClosedDesignCategory(),
+                  })
+                    .class(ds.btn.soft)
+                    .children(
+                      model.designSearch.trim().length > 0
+                        ? "Buscar en todos los modelos"
+                        : "Ver todos los modelos"
+                    )
                 )
+              )
             : h.div.class("grid grid-cols-2 gap-3 sm:grid-cols-3").children(
                 ...items.map((entry) =>
                   renderDesignShelfCard(h, entry, {

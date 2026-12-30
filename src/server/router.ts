@@ -12,6 +12,7 @@ import {
 import { HttpApiBuilder } from "effect/http-api";
 
 import { App } from "../App.ts";
+import { COPY_AUTH, COPY_ERRORS } from "../copy/esAr.ts";
 import type { SessionUser } from "../domain/types.ts";
 import { AppRoute } from "../routes.ts";
 import { AppConfig } from "../services/AppConfig.ts";
@@ -532,7 +533,7 @@ const InfraAndAuthRoutesLive = HttpRouter.use((router) =>
         const photoId = decodeURIComponent(rawId).trim();
         if (photoId.length === 0 || photoId.includes("/")) {
           return HttpServerResponse.fromWeb(
-            Response.json({ error: "Photo not found" }, { status: 404 })
+            Response.json({ error: COPY_ERRORS.photoNotFound }, { status: 404 })
           );
         }
         const db = yield* Db;
@@ -558,19 +559,28 @@ const InfraAndAuthRoutesLive = HttpRouter.use((router) =>
             NotFoundError: () =>
               Effect.succeed(
                 HttpServerResponse.fromWeb(
-                  Response.json({ error: "Photo not found" }, { status: 404 })
+                  Response.json(
+                    { error: COPY_ERRORS.photoNotFound },
+                    { status: 404 }
+                  )
                 )
               ),
-            DbUnavailableError: (err) =>
+            DbUnavailableError: () =>
               Effect.succeed(
                 HttpServerResponse.fromWeb(
-                  Response.json({ error: err.message }, { status: 503 })
+                  Response.json(
+                    { error: COPY_ERRORS.photoLoadFailed },
+                    { status: 503 }
+                  )
                 )
               ),
-            DbQueryError: (err) =>
+            DbQueryError: () =>
               Effect.succeed(
                 HttpServerResponse.fromWeb(
-                  Response.json({ error: err.message }, { status: 500 })
+                  Response.json(
+                    { error: COPY_ERRORS.photoLoadFailed },
+                    { status: 500 }
+                  )
                 )
               ),
           })
@@ -591,7 +601,7 @@ const InfraAndAuthRoutesLive = HttpRouter.use((router) =>
         const photoId = decodeURIComponent(rawId).trim();
         if (photoId.length === 0 || photoId.includes("/")) {
           return HttpServerResponse.fromWeb(
-            Response.json({ error: "Photo not found" }, { status: 404 })
+            Response.json({ error: COPY_ERRORS.photoNotFound }, { status: 404 })
           );
         }
         const db = yield* Db;
@@ -617,19 +627,28 @@ const InfraAndAuthRoutesLive = HttpRouter.use((router) =>
             NotFoundError: () =>
               Effect.succeed(
                 HttpServerResponse.fromWeb(
-                  Response.json({ error: "Photo not found" }, { status: 404 })
+                  Response.json(
+                    { error: COPY_ERRORS.photoNotFound },
+                    { status: 404 }
+                  )
                 )
               ),
-            DbUnavailableError: (err) =>
+            DbUnavailableError: () =>
               Effect.succeed(
                 HttpServerResponse.fromWeb(
-                  Response.json({ error: err.message }, { status: 503 })
+                  Response.json(
+                    { error: COPY_ERRORS.photoLoadFailed },
+                    { status: 503 }
+                  )
                 )
               ),
-            DbQueryError: (err) =>
+            DbQueryError: () =>
               Effect.succeed(
                 HttpServerResponse.fromWeb(
-                  Response.json({ error: err.message }, { status: 503 })
+                  Response.json(
+                    { error: COPY_ERRORS.photoLoadFailed },
+                    { status: 503 }
+                  )
                 )
               ),
           })
@@ -652,7 +671,11 @@ const InfraAndAuthRoutesLive = HttpRouter.use((router) =>
           ),
           Effect.catchTag("AuthMisconfiguredError", (err) =>
             Effect.succeed(
-              authErrorHtmlResponse(403, "Ingreso no configurado", err.message)
+              authErrorHtmlResponse(
+                403,
+                COPY_AUTH.misconfiguredTitle,
+                err.message
+              )
             )
           )
         );
@@ -677,33 +700,33 @@ const InfraAndAuthRoutesLive = HttpRouter.use((router) =>
               Effect.succeed(
                 authErrorHtmlResponse(
                   403,
-                  "Ingreso no configurado",
+                  COPY_AUTH.misconfiguredTitle,
                   err.message
                 )
               ),
             AuthDeniedError: (err) =>
               Effect.succeed(
-                authErrorHtmlResponse(403, "Acceso denegado", err.message)
+                authErrorHtmlResponse(403, COPY_AUTH.deniedTitle, err.message)
               ),
             AuthExchangeError: (err) =>
               Effect.succeed(
-                authErrorHtmlResponse(
-                  502,
-                  "No pudimos iniciar sesión con Google",
-                  err.message
-                )
+                authErrorHtmlResponse(502, COPY_AUTH.exchangeTitle, err.message)
               ),
-            DbUnavailableError: (err) =>
+            DbUnavailableError: () =>
               Effect.succeed(
                 authErrorHtmlResponse(
                   503,
-                  "Servicio no disponible",
-                  err.message
+                  COPY_AUTH.unavailableTitle,
+                  COPY_AUTH.unavailableBody
                 )
               ),
-            DbQueryError: (err) =>
+            DbQueryError: () =>
               Effect.succeed(
-                authErrorHtmlResponse(500, "Error de sesión", err.message)
+                authErrorHtmlResponse(
+                  500,
+                  COPY_AUTH.sessionErrorTitle,
+                  COPY_AUTH.sessionErrorBody
+                )
               ),
           })
         );
@@ -781,7 +804,7 @@ const SecurityAndAuthMiddlewareLive = HttpRouter.middleware(
           return HttpServerResponse.setHeaders(
             authErrorHtmlResponse(
               403,
-              "Necesitás iniciar sesión",
+              COPY_AUTH.signInRequiredTitle,
               authResult.message
             ),
             SECURITY_HEADERS
@@ -792,7 +815,7 @@ const SecurityAndAuthMiddlewareLive = HttpRouter.middleware(
           if (url.pathname.startsWith("/api/")) {
             return HttpServerResponse.fromWeb(
               Response.json(
-                { error: "Sign in required" },
+                { error: COPY_ERRORS.signInRequired },
                 { status: 401, headers: { "cache-control": "no-store" } }
               )
             );
@@ -805,6 +828,18 @@ const SecurityAndAuthMiddlewareLive = HttpRouter.middleware(
 
         authenticatedUser = Option.some(authResult.user);
         ({ refreshCookieHeader } = authResult);
+      } else if (url.pathname === "/login") {
+        const auth = yield* Auth;
+        const authResult = yield* auth.authenticateRequest(webRequest).pipe(
+          Effect.orElseSucceed(() => ({ _tag: "Unauthenticated" as const })),
+          Effect.catchDefect(() =>
+            Effect.succeed({ _tag: "Unauthenticated" as const })
+          )
+        );
+        if (authResult._tag === "Authenticated") {
+          authenticatedUser = Option.some(authResult.user);
+          ({ refreshCookieHeader } = authResult);
+        }
       }
 
       let response = yield* httpEffect.pipe(

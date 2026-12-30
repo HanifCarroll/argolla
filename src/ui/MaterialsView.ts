@@ -5,6 +5,9 @@ import { Function, Option } from "effect";
 import {
   CUSTOM_SUPPLIER_VALUE,
   MATERIAL_CATEGORIES,
+  MAX_CODE_LEN,
+  MAX_NAME_LEN,
+  MAX_NOTES_LEN,
   formatMoneyMicros,
   formatQtyNumber,
   formatQtyWithUnit,
@@ -40,7 +43,7 @@ import {
   type ViewModel,
   type MaterialGroupMode,
 } from "./model.ts";
-import { renderSelectOptions } from "./shared.ts";
+import { renderRequiredLabel, renderSelectOptions } from "./shared.ts";
 import { renderShoppingList } from "./ShoppingList.ts";
 
 const CATEGORY_LABELS: Record<MaterialCategory, string> = {
@@ -67,9 +70,9 @@ const MOVEMENT_LABELS: Record<StockMovementKind, string> = {
   purchase: "Compra",
   adjustment: "Ajuste manual",
   build: "Usado en pieza",
-  build_void: "Devuelto (Deshecho)",
+  build_void: "Devuelto (armado deshecho)",
   commission_build: "Usado en encargo",
-  commission_cancel: "Devuelto (Encargo cancelado)",
+  commission_cancel: "Devuelto (encargo cancelado)",
 };
 
 const buildSupplierOptions = (
@@ -110,9 +113,10 @@ const renderSupplierSelectField = (
   );
   return h.div.class("space-y-1.5 text-xs font-medium").children(
     h.label.class("block space-y-1").children(
-      h.span.children("¿Dónde lo comprás?"),
+      renderRequiredLabel(h, "¿Dónde lo comprás?"),
       h.select
         .attr("aria-label", "¿Dónde lo comprás?")
+        .attr("aria-required", "true")
         .prop("value", options.value)
         .on("change", ({ value }) => options.onSelectChange(value))
         .class(
@@ -122,6 +126,9 @@ const renderSupplierSelectField = (
     ),
     options.value === CUSTOM_SUPPLIER_VALUE
       ? h.div.class("space-y-1 pt-0.5").children(
+          h.span
+            .class("block text-xs font-medium text-foreground")
+            .children(renderRequiredLabel(h, "Nombre del nuevo local")),
           h.div.class("flex items-center gap-2").children(
             Input(h, {
               props: {
@@ -131,6 +138,8 @@ const renderSupplierSelectField = (
               onUpdate: ({ value }) => options.onCustomInput(value),
             })
               .attr("aria-label", "Nombre del nuevo local")
+              .attr("aria-required", "true")
+              .attr("maxlength", String(MAX_NAME_LEN))
               .attr("placeholder", "Ej: Local de Once")
               .class(
                 `${options.controlHeight} min-w-0 flex-1 rounded-xl border border-border ${options.fieldBg} px-3.5 text-base`
@@ -225,7 +234,10 @@ const renderMaterialPhotoField = (
                 })()
               )
           ),
-      })
+      }),
+      h.span
+        .class("text-[11px] text-muted-foreground")
+        .children("Formato JPG, PNG o WebP.")
     )
   );
 
@@ -265,7 +277,7 @@ const renderMaterialCostSection = (
                   : "text-muted-foreground"
               }`
             )
-            .children("Total que pagué ($)"),
+            .children("Total que pagaste ($)"),
           Button(h, {
             props: { disabled: model.busy },
             onPress: AppMessage.SetMaterialCostMode({ mode: "unit" }),
@@ -317,6 +329,15 @@ const renderMaterialCostSection = (
           .children(
             `= ${formatMoneyMicros(previewUnitCost.value)} por ${unitLabel}`
           )
+      : null,
+    f.costInputMode === "total" &&
+      f.packTotalCost.trim().length > 0 &&
+      Option.isNone(previewQty)
+      ? h.p
+          .class("text-[11px] text-muted-foreground")
+          .children(
+            `Completá «¿Cuánto tenés ahora?» para calcular el costo por ${unitLabel}.`
+          )
       : null
   );
 };
@@ -353,12 +374,15 @@ const renderMaterialCreateForm = (
     ),
     h.div.class("grid gap-3.5 sm:grid-cols-2").children(
       h.label.class("block space-y-1 text-xs font-medium").children(
-        h.span.children("¿Qué es?"),
+        renderRequiredLabel(h, "¿Qué es?"),
         Input(h, {
           props: { value: f.name, disabled: model.busy },
           onUpdate: ({ value }) =>
             AppMessage.UpdatedNewMaterialField({ field: "name", value }),
         })
+          .attr("aria-label", "¿Qué es?")
+          .attr("aria-required", "true")
+          .attr("maxlength", String(MAX_NAME_LEN))
           .attr("placeholder", "Ej: Perla de río 6 mm")
           .class(
             `min-h-11 w-full rounded-xl border border-border ${fieldBg} px-3.5 text-base`
@@ -413,15 +437,17 @@ const renderMaterialCreateForm = (
               value,
             }),
         })
+          .attr("maxlength", String(MAX_CODE_LEN))
           .attr("placeholder", "Ej: PRL-06-BL")
           .class(
             `min-h-11 w-full rounded-xl border border-border ${fieldBg} px-3.5 text-base`
           )
       ),
       h.label.class("block space-y-1 text-xs font-medium").children(
-        h.span.children("¿Cómo se mide?"),
+        renderRequiredLabel(h, "¿Cómo se mide?"),
         h.select
           .attr("aria-label", "¿Cómo se mide?")
+          .attr("aria-required", "true")
           .prop("value", f.unit)
           .on("change", ({ value }) =>
             AppMessage.UpdatedNewMaterialField({ field: "unit", value })
@@ -450,7 +476,9 @@ const renderMaterialCreateForm = (
       h.label
         .class("block space-y-1 text-xs font-medium sm:col-span-2")
         .children(
-          h.span.children(`Marcar stock bajo cuando queden (${unitLabel})`),
+          h.span.children(
+            `Marcar stock bajo cuando queden (${unitLabel}, opcional)`
+          ),
           Input(h, {
             props: { value: f.lowStockThreshold, disabled: model.busy },
             onUpdate: ({ value }) =>
@@ -462,9 +490,14 @@ const renderMaterialCreateForm = (
             .attr("type", "number")
             .attr("step", "any")
             .attr("min", "0")
-            .attr("placeholder", "Ej: 10 (opcional)")
+            .attr("placeholder", "Ej: 10")
             .class(
               `min-h-11 w-full rounded-xl border border-border ${fieldBg} px-3.5 text-base tabular-nums`
+            ),
+          h.span
+            .class("block text-[11px] font-normal text-muted-foreground")
+            .children(
+              "Te avisamos en Hacer y en Stock bajo cuando llegues a esta cantidad."
             )
         )
     ),
@@ -485,6 +518,7 @@ const renderMaterialCreateForm = (
       h.span.children("Notas (opcional)"),
       h.textarea
         .attr("rows", "3")
+        .attr("maxlength", String(MAX_NOTES_LEN))
         .attr(
           "placeholder",
           "Ej: Color, tamaño, cantidad por tira o detalle del local..."
@@ -548,14 +582,18 @@ const renderMaterialEditPanel = (
       h.p.class("text-sm font-semibold").children("Editar insumo"),
       h.div.class("grid gap-3 sm:grid-cols-2").children(
         h.label.class("block space-y-1 font-medium").children(
-          h.span.children("¿Qué es?"),
+          renderRequiredLabel(h, "¿Qué es?"),
           Input(h, {
             props: { value: f.name, disabled: model.busy },
             onUpdate: ({ value }) =>
               AppMessage.UpdatedEditMaterialField({ field: "name", value }),
-          }).class(
-            "min-h-10 w-full rounded-xl border border-border bg-surface px-3 text-base"
-          )
+          })
+            .attr("aria-label", "¿Qué es?")
+            .attr("aria-required", "true")
+            .attr("maxlength", String(MAX_NAME_LEN))
+            .class(
+              "min-h-10 w-full rounded-xl border border-border bg-surface px-3 text-base"
+            )
         ),
         h.label.class("block space-y-1 font-medium").children(
           h.span.children("Tipo"),
@@ -607,14 +645,17 @@ const renderMaterialEditPanel = (
                 field: "supplierCode",
                 value,
               }),
-          }).class(
-            "min-h-10 w-full rounded-xl border border-border bg-surface px-3 text-base"
-          )
+          })
+            .attr("maxlength", String(MAX_CODE_LEN))
+            .class(
+              "min-h-10 w-full rounded-xl border border-border bg-surface px-3 text-base"
+            )
         ),
         h.label.class("block space-y-1 font-medium").children(
-          h.span.children("¿Cómo se mide?"),
+          renderRequiredLabel(h, "¿Cómo se mide?"),
           h.select
             .attr("aria-label", "¿Cómo se mide?")
+            .attr("aria-required", "true")
             .prop("value", f.unit)
             .on("change", ({ value }) =>
               AppMessage.UpdatedEditMaterialField({ field: "unit", value })
@@ -639,7 +680,9 @@ const renderMaterialEditPanel = (
             )
         ),
         h.label.class("block space-y-1 font-medium sm:col-span-2").children(
-          h.span.children(`Marcar stock bajo cuando queden (${editUnitLabel})`),
+          h.span.children(
+            `Marcar stock bajo cuando queden (${editUnitLabel}, opcional)`
+          ),
           Input(h, {
             props: { value: f.lowStockThreshold, disabled: model.busy },
             onUpdate: ({ value }) =>
@@ -651,8 +694,14 @@ const renderMaterialEditPanel = (
             .attr("type", "number")
             .attr("step", "any")
             .attr("min", "0")
+            .attr("placeholder", "Ej: 10")
             .class(
               "min-h-10 w-full rounded-xl border border-border bg-surface px-3 text-base tabular-nums"
+            ),
+          h.span
+            .class("block text-[11px] font-normal text-muted-foreground")
+            .children(
+              "Te avisamos en Hacer y en Stock bajo cuando llegues a esta cantidad."
             )
         )
       ),
@@ -669,6 +718,7 @@ const renderMaterialEditPanel = (
         h.span.children("Notas (opcional)"),
         h.textarea
           .attr("rows", "3")
+          .attr("maxlength", String(MAX_NOTES_LEN))
           .attr(
             "placeholder",
             "Ej: Color, tamaño, cantidad por tira o detalle del local..."
@@ -726,12 +776,14 @@ const renderPurchasePanel = (
       h.p.class("text-sm font-semibold").children("Compré más de este insumo"),
       h.div.class("grid gap-2.5 sm:grid-cols-3").children(
         h.label.class("block space-y-1").children(
-          h.span.children(`¿Cuántos (${unitLabel})?`),
+          renderRequiredLabel(h, `¿Cuántos (${unitLabel})?`),
           Input(h, {
             props: { value: model.purchaseForm.quantity, disabled: model.busy },
             onUpdate: ({ value }) =>
               AppMessage.UpdatedPurchaseField({ field: "quantity", value }),
           })
+            .attr("aria-label", `¿Cuántos (${unitLabel})?`)
+            .attr("aria-required", "true")
             .attr("type", "number")
             .attr("step", "any")
             .attr("min", "0")
@@ -740,7 +792,7 @@ const renderPurchasePanel = (
             )
         ),
         h.label.class("block space-y-1").children(
-          h.span.children("Total que pagaste ($)"),
+          renderRequiredLabel(h, "Total que pagaste ($)"),
           Input(h, {
             props: {
               value: model.purchaseForm.totalCost,
@@ -749,6 +801,8 @@ const renderPurchasePanel = (
             onUpdate: ({ value }) =>
               AppMessage.UpdatedPurchaseField({ field: "totalCost", value }),
           })
+            .attr("aria-label", "Total que pagaste ($)")
+            .attr("aria-required", "true")
             .attr("type", "number")
             .attr("step", "any")
             .attr("min", "0")
@@ -763,6 +817,7 @@ const renderPurchasePanel = (
             onUpdate: ({ value }) =>
               AppMessage.UpdatedPurchaseField({ field: "notes", value }),
           })
+            .attr("maxlength", String(MAX_NOTES_LEN))
             .attr("placeholder", "Ej: Boleta o detalle del local")
             .class(
               "min-h-10 w-full rounded-xl border border-border bg-surface px-3 text-base"
@@ -826,12 +881,14 @@ const renderAdjustmentPanel = (
       ),
       h.div.class("grid gap-2.5 sm:grid-cols-2").children(
         h.label.class("block space-y-1").children(
-          h.span.children(`Cantidad (${unitLabel})`),
+          renderRequiredLabel(h, `Cantidad (${unitLabel})`),
           Input(h, {
             props: { value: model.adjustmentForm.amount, disabled: model.busy },
             onUpdate: ({ value }) =>
               AppMessage.UpdatedAdjustmentField({ field: "amount", value }),
           })
+            .attr("aria-label", `Cantidad (${unitLabel})`)
+            .attr("aria-required", "true")
             .attr("type", "number")
             .attr("step", "any")
             .attr("min", "0")
@@ -847,6 +904,7 @@ const renderAdjustmentPanel = (
             onUpdate: ({ value }) =>
               AppMessage.UpdatedAdjustmentField({ field: "notes", value }),
           })
+            .attr("maxlength", String(MAX_NOTES_LEN))
             .attr("placeholder", "Ej: Se cayó al piso o conteo")
             .class(
               "min-h-10 w-full rounded-xl border border-border bg-surface px-3 text-base"
@@ -975,7 +1033,7 @@ const renderDeleteMaterialPanel = (
             .class(
               "min-h-9 rounded-lg border border-border bg-surface px-3 font-semibold text-foreground hover:bg-muted"
             )
-            .children("Cancelar"),
+            .children("Mantener insumo"),
           Button(h, {
             props: { disabled: model.busy },
             onPress: AppMessage.ConfirmedDeleteMaterial({
@@ -1017,7 +1075,7 @@ const renderDeleteMaterialPanel = (
             .class(
               "min-h-9 rounded-lg border border-border bg-surface px-3 font-semibold text-foreground hover:bg-muted"
             )
-            .children("Cancelar")
+            .children("Entendido")
         )
       );
   }
@@ -1063,180 +1121,189 @@ const renderDeleteMaterialPanel = (
         .children(
           `«${m.name}» se usa en ${usedByLabel}. Elegí el insumo que lo va a reemplazar en ${usedByPronoun} para poder eliminarlo.`
         ),
-      Combobox(h, {
-        key: `delete-replace-combobox-${m.id}`,
-        props: {
-          open: deleteForm.replacementPickerOpen,
-          value:
-            deleteForm.replacementMaterialId === ""
-              ? null
-              : deleteForm.replacementMaterialId,
-          inputValue: deleteForm.replacementMaterialQuery,
-          items: allItems,
-          filteredItems,
-          autoHighlight: true,
-          openOnInputClick: true,
-          disabled: model.busy,
-          side: "bottom",
-          align: "start",
-          sideOffset: 6,
-          collisionAvoidance: {
-            side: "flip",
-            align: "shift",
+      h.div.class("space-y-1").children(
+        h.span
+          .class("block text-xs font-medium text-foreground")
+          .children(renderRequiredLabel(h, "Insumo de reemplazo")),
+        Combobox(h, {
+          key: `delete-replace-combobox-${m.id}`,
+          props: {
+            open: deleteForm.replacementPickerOpen,
+            value:
+              deleteForm.replacementMaterialId === ""
+                ? null
+                : deleteForm.replacementMaterialId,
+            inputValue: deleteForm.replacementMaterialQuery,
+            items: allItems,
+            filteredItems,
+            autoHighlight: true,
+            openOnInputClick: true,
+            disabled: model.busy,
+            side: "bottom",
+            align: "start",
+            sideOffset: 6,
+            collisionAvoidance: {
+              side: "flip",
+              align: "shift",
+            },
+            collisionPadding: 12,
+            placeholder: "Buscá el insumo nuevo...",
+            dismissLabel: "Cerrar lista de insumos de reemplazo",
           },
-          collisionPadding: 12,
-          placeholder: "Buscá el insumo nuevo...",
-          dismissLabel: "Cerrar lista de insumos de reemplazo",
-        },
-        onEmit: {
-          RequestedOpen: () =>
-            AppMessage.ToggledDeleteReplacementPicker({ open: true }),
-          RequestedClose: () =>
-            AppMessage.ToggledDeleteReplacementPicker({ open: false }),
-          Picked: ({ value }) =>
-            AppMessage.PickedDeleteReplacementMaterial({
-              materialId:
-                typeof value === "string" && value.length > 0
-                  ? Option.some(value)
-                  : Option.none(),
-            }),
-          RequestedInputValue: ({ inputValue, reason }) =>
-            AppMessage.UpdatedDeleteReplacementQuery({
-              query: inputValue,
-              clearSelection:
-                reason === "input-change" ||
-                reason === "input-clear" ||
-                reason === "clear-press",
-            }),
-          Highlighted: Function.constUndefined,
-          Settled: Function.constUndefined,
-        },
-        view: (combobox) =>
-          h.div.class("w-full").children(
-            combobox
-              .inputGroup(
-                h.div.class(
-                  "flex min-h-10 w-full items-center gap-1.5 rounded-xl border border-border bg-surface pl-2.5 pr-1 text-foreground transition-colors focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20 data-[popup-open]:border-primary"
+          onEmit: {
+            RequestedOpen: () =>
+              AppMessage.ToggledDeleteReplacementPicker({ open: true }),
+            RequestedClose: () =>
+              AppMessage.ToggledDeleteReplacementPicker({ open: false }),
+            Picked: ({ value }) =>
+              AppMessage.PickedDeleteReplacementMaterial({
+                materialId:
+                  typeof value === "string" && value.length > 0
+                    ? Option.some(value)
+                    : Option.none(),
+              }),
+            RequestedInputValue: ({ inputValue, reason }) =>
+              AppMessage.UpdatedDeleteReplacementQuery({
+                query: inputValue,
+                clearSelection:
+                  reason === "input-change" ||
+                  reason === "input-clear" ||
+                  reason === "clear-press",
+              }),
+            Highlighted: Function.constUndefined,
+            Settled: Function.constUndefined,
+          },
+          view: (combobox) =>
+            h.div.class("w-full").children(
+              combobox
+                .inputGroup(
+                  h.div.class(
+                    "flex min-h-10 w-full items-center gap-1.5 rounded-xl border border-border bg-surface pl-2.5 pr-1 text-foreground transition-colors focus-within:border-primary focus-within:ring-2 focus-within:ring-primary/20 data-[popup-open]:border-primary"
+                  )
                 )
-              )
-              .children(
-                makeSearchIcon(h, "h-4 w-4 shrink-0 text-muted-foreground"),
-                combobox.input(
-                  h.input
-                    .attr("aria-label", "Insumo de reemplazo")
-                    .class(
-                      "min-h-10 min-w-0 flex-1 bg-transparent py-1.5 text-base text-foreground placeholder:text-muted-foreground focus:outline-none"
+                .children(
+                  makeSearchIcon(h, "h-4 w-4 shrink-0 text-muted-foreground"),
+                  combobox.input(
+                    h.input
+                      .attr("aria-label", "Insumo de reemplazo")
+                      .attr("aria-required", "true")
+                      .class(
+                        "min-h-10 min-w-0 flex-1 bg-transparent py-1.5 text-base text-foreground placeholder:text-muted-foreground focus:outline-none"
+                      )
+                  ),
+                  deleteForm.replacementMaterialQuery.length > 0 ||
+                    deleteForm.replacementMaterialId.length > 0
+                    ? combobox
+                        .clear({
+                          element: h.button
+                            .attr("aria-label", "Limpiar insumo de reemplazo")
+                            .class(
+                              "flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
+                            ),
+                          keepMounted: true,
+                        })
+                        ?.children("×")
+                    : null,
+                  combobox
+                    .trigger(
+                      h.button
+                        .attr(
+                          "aria-label",
+                          "Abrir lista de insumos de reemplazo"
+                        )
+                        .class(
+                          "flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
+                        )
+                    )
+                    .children(
+                      combobox
+                        .icon(
+                          h.span.class(
+                            "inline-flex transition-transform data-[popup-open]:rotate-180"
+                          )
+                        )
+                        .children(makeChevronDownIcon(h, "h-4 w-4"))
                     )
                 ),
-                deleteForm.replacementMaterialQuery.length > 0 ||
-                  deleteForm.replacementMaterialId.length > 0
-                  ? combobox
-                      .clear({
-                        element: h.button
-                          .attr("aria-label", "Limpiar insumo de reemplazo")
-                          .class(
-                            "flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-sm text-muted-foreground hover:bg-muted hover:text-foreground"
-                          ),
-                        keepMounted: true,
-                      })
-                      ?.children("×")
-                  : null,
-                combobox
-                  .trigger(
-                    h.button
-                      .attr("aria-label", "Abrir lista de insumos de reemplazo")
-                      .class(
-                        "flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground hover:bg-muted hover:text-foreground"
-                      )
+              combobox
+                .positioner(
+                  h.div.class(
+                    "z-50 m-0 w-[min(calc(100vw-3rem),max(var(--anchor-width),22rem))] overflow-visible border-0 bg-transparent p-0"
                   )
-                  .children(
-                    combobox
-                      .icon(
-                        h.span.class(
-                          "inline-flex transition-transform data-[popup-open]:rotate-180"
-                        )
-                      )
-                      .children(makeChevronDownIcon(h, "h-4 w-4"))
-                  )
-              ),
-            combobox
-              .positioner(
-                h.div.class(
-                  "z-50 m-0 w-[min(calc(100vw-3rem),max(var(--anchor-width),22rem))] overflow-visible border-0 bg-transparent p-0"
                 )
-              )
-              .children(
-                combobox
-                  .popup(
-                    h.div.class(
-                      "overflow-hidden rounded-xl border border-border bg-surface text-foreground shadow-lg"
+                .children(
+                  combobox
+                    .popup(
+                      h.div.class(
+                        "overflow-hidden rounded-xl border border-border bg-surface text-foreground shadow-lg"
+                      )
                     )
-                  )
-                  .children(
-                    combobox
-                      .empty(
-                        h.div.class(
-                          "px-3 py-3 text-xs text-muted-foreground empty:hidden"
+                    .children(
+                      combobox
+                        .empty(
+                          h.div.class(
+                            "px-3 py-3 text-xs text-muted-foreground empty:hidden"
+                          )
                         )
-                      )
-                      .children("No encontramos insumos con ese texto."),
-                    combobox
-                      .list(
-                        h.div.class(
-                          "max-h-[min(15rem,calc(var(--available-height,15rem)-0.5rem))] divide-y divide-border/60 overflow-y-auto overscroll-contain"
+                        .children("No encontramos insumos con ese texto."),
+                      combobox
+                        .list(
+                          h.div.class(
+                            "max-h-[min(15rem,calc(var(--available-height,15rem)-0.5rem))] divide-y divide-border/60 overflow-y-auto overscroll-contain"
+                          )
                         )
-                      )
-                      .children(
-                        ...combobox.items.map(({ value }) => {
-                          const mat = candidatesById.get(value);
-                          if (!mat) return null;
-                          const supplier = mat.supplierName.trim();
-                          const code = mat.supplierCode.trim();
-                          const metaLine = [
-                            formatUnitShort(mat.unit),
-                            supplier,
-                            code.length > 0 ? `#${code}` : "",
-                            `Stock: ${formatQtyNumber(mat.stockQtyMillis)}`,
-                          ]
-                            .filter((part) => part.length > 0)
-                            .join(" · ");
-                          return combobox
-                            .item({
-                              element: h.div.class(
-                                "flex cursor-pointer items-center justify-between gap-2 px-3 py-2.5 text-left transition-colors data-[highlighted]:bg-accent/70 data-[selected]:bg-accent/50"
-                              ),
-                              value,
-                            })
-                            .children(
-                              h.div
-                                .class("min-w-0 flex-1")
-                                .children(
-                                  h.p
-                                    .class(
-                                      "truncate text-sm font-medium text-foreground"
-                                    )
-                                    .children(mat.name),
-                                  h.p
-                                    .class(
-                                      "truncate text-[11px] text-muted-foreground tabular-nums"
-                                    )
-                                    .children(metaLine)
+                        .children(
+                          ...combobox.items.map(({ value }) => {
+                            const mat = candidatesById.get(value);
+                            if (!mat) return null;
+                            const supplier = mat.supplierName.trim();
+                            const code = mat.supplierCode.trim();
+                            const metaLine = [
+                              formatUnitShort(mat.unit),
+                              supplier,
+                              code.length > 0 ? `#${code}` : "",
+                              `Stock: ${formatQtyNumber(mat.stockQtyMillis)}`,
+                            ]
+                              .filter((part) => part.length > 0)
+                              .join(" · ");
+                            return combobox
+                              .item({
+                                element: h.div.class(
+                                  "flex cursor-pointer items-center justify-between gap-2 px-3 py-2.5 text-left transition-colors data-[highlighted]:bg-accent/70 data-[selected]:bg-accent/50"
                                 ),
-                              combobox
-                                .itemIndicator({
-                                  element: h.span.class(
-                                    "shrink-0 text-xs font-semibold text-primary"
+                                value,
+                              })
+                              .children(
+                                h.div
+                                  .class("min-w-0 flex-1")
+                                  .children(
+                                    h.p
+                                      .class(
+                                        "truncate text-sm font-medium text-foreground"
+                                      )
+                                      .children(mat.name),
+                                    h.p
+                                      .class(
+                                        "truncate text-[11px] text-muted-foreground tabular-nums"
+                                      )
+                                      .children(metaLine)
                                   ),
-                                  value,
-                                })
-                                ?.children("✓")
-                            );
-                        })
-                      )
-                  )
-              )
-          ),
-      }),
+                                combobox
+                                  .itemIndicator({
+                                    element: h.span.class(
+                                      "shrink-0 text-xs font-semibold text-primary"
+                                    ),
+                                    value,
+                                  })
+                                  ?.children("✓")
+                              );
+                          })
+                        )
+                    )
+                )
+            ),
+        })
+      ),
       selectedReplacement && sameUnit
         ? h.div
             .class("space-y-1 text-foreground")
@@ -1260,7 +1327,10 @@ const renderDeleteMaterialPanel = (
             h.p
               .class("font-medium")
               .children(
-                `Como cambia la unidad (${formatUnitShort(m.unit)} → ${formatUnitShort(selectedReplacement.unit)}), indicá cuánto de «${selectedReplacement.name}» lleva cada modelo:`
+                renderRequiredLabel(
+                  h,
+                  `Como cambia la unidad (${formatUnitShort(m.unit)} → ${formatUnitShort(selectedReplacement.unit)}), indicá cuánto de «${selectedReplacement.name}» lleva cada modelo`
+                )
               ),
             ...usedBy.map((entry) => {
               const oldLine = entry.recipe.find(
@@ -1308,10 +1378,11 @@ const renderDeleteMaterialPanel = (
                         "aria-label",
                         `Cantidad de ${selectedReplacement.name} para ${entry.design.name}`
                       )
+                      .attr("aria-required", "true")
                       .attr("type", "number")
                       .attr("step", "any")
                       .attr("min", "0")
-                      .attr("placeholder", "Cant.")
+                      .attr("placeholder", "Ej: 1")
                       .class(
                         "min-h-10 w-24 rounded-lg border border-border bg-background px-2 text-center text-base tabular-nums"
                       ),
@@ -1331,7 +1402,7 @@ const renderDeleteMaterialPanel = (
           .class(
             "min-h-9 rounded-lg border border-border bg-surface px-3 font-semibold text-foreground hover:bg-muted"
           )
-          .children("Cancelar"),
+          .children("Mantener insumo"),
         Button(h, {
           props: { disabled: model.busy },
           onPress: AppMessage.ConfirmedReplaceAndDeleteMaterial(),
@@ -1378,7 +1449,7 @@ const renderMaterialActionsDrawer = (
             }),
       })
         .class(ds.btn.primaryPill)
-        .children(isPurchasing ? "Cancelar" : "+ Compré más"),
+        .children(isPurchasing ? "Cerrar" : "+ Compré más"),
 
       Button(h, {
         props: { disabled: model.busy },
@@ -1387,7 +1458,7 @@ const renderMaterialActionsDrawer = (
           : AppMessage.OpenedAdjustmentForm({ materialId: m.id }),
       })
         .class(ds.btn.secondary)
-        .children(isAdjusting ? "Cancelar" : "Corregir stock"),
+        .children(isAdjusting ? "Cerrar" : "Corregir stock"),
 
       Button(h, {
         props: { disabled: model.busy },
@@ -1396,14 +1467,14 @@ const renderMaterialActionsDrawer = (
           : AppMessage.OpenedMaterialEditor({ materialId: m.id }),
       })
         .class(ds.btn.secondary)
-        .children(isEditing ? "Cerrar edición" : "Editar"),
+        .children(isEditing ? "Cerrar" : "Editar"),
 
       Button(h, {
         props: { disabled: model.busy },
         onPress: AppMessage.DuplicatedMaterial({ materialId: m.id }),
       })
         .class(ds.btn.secondary)
-        .children(isDuplicating ? "Cancelar copia" : "Duplicar"),
+        .children(isDuplicating ? "Cerrar" : "Duplicar"),
 
       Button(h, {
         props: { disabled: model.busy },
@@ -1632,14 +1703,18 @@ export function renderMaterialsView(h: Html.H<AppMessage>, model: ViewModel) {
     { mode: "supplier", label: "Por local" },
   ];
 
+  const hasSearch = model.materialSearch.trim().length > 0;
   const emptyMessage = (() => {
     if (model.workspace.materials.length === 0) {
       return "Todavía no cargaste insumos. Agregá tu primera cadena, perla o broche para empezar.";
     }
-    if (model.lowOnly && model.materialSearch.trim().length === 0) {
+    if (model.lowOnly && !hasSearch) {
       return "No tenés insumos con stock bajo en este momento.";
     }
-    return "No encontramos insumos con esa búsqueda.";
+    if (model.lowOnly && hasSearch) {
+      return "No encontramos insumos con stock bajo para esa búsqueda.";
+    }
+    return "No encontramos insumos con esa búsqueda. Probá buscar por nombre, local o código.";
   })();
 
   return h.div.class("space-y-4").children(
@@ -1653,7 +1728,7 @@ export function renderMaterialsView(h: Html.H<AppMessage>, model: ViewModel) {
           onPress: AppMessage.ToggledBatchPlanner(),
         })
           .class(`${ds.btn.link} min-h-11`)
-          .children("Compras"),
+          .children("Lista de compras"),
         Button(h, {
           props: { disabled: model.busy },
           onPress: AppMessage.ToggledNewMaterialForm(),
@@ -1716,6 +1791,26 @@ export function renderMaterialsView(h: Html.H<AppMessage>, model: ViewModel) {
               })
                 .class(ds.btn.primaryBlock)
                 .children("+ Cargar primer insumo")
+            : null,
+          model.workspace.materials.length > 0 && (hasSearch || model.lowOnly)
+            ? h.div.class("flex flex-wrap justify-center gap-2").children(
+                hasSearch
+                  ? Button(h, {
+                      props: { disabled: false },
+                      onPress: AppMessage.UpdatedMaterialSearch({ value: "" }),
+                    })
+                      .class(ds.btn.secondary)
+                      .children("Limpiar búsqueda")
+                  : null,
+                model.lowOnly
+                  ? Button(h, {
+                      props: { disabled: false },
+                      onPress: AppMessage.SetLowOnly({ low: false }),
+                    })
+                      .class(ds.btn.soft)
+                      .children("Ver todos los insumos")
+                  : null
+              )
             : null
         )
       : h.div

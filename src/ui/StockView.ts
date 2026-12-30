@@ -17,6 +17,8 @@ import {
   type CumulativeProfitPoint,
 } from "../domain/sales.ts";
 import {
+  MAX_NAME_LEN,
+  MAX_NOTES_LEN,
   SHOP_EXPENSE_CATEGORY_LABELS,
   formatDesignCategoryLabel,
   formatMoneyMicros,
@@ -35,6 +37,7 @@ import {
   type ViewModel,
 } from "./model.ts";
 import { hasStaleRefresh, renderModalErrorBanner } from "./SalesModals.ts";
+import { renderRequiredLabel } from "./shared.ts";
 
 export {
   renderCommissionModal,
@@ -294,7 +297,7 @@ const renderChannelProfitSplit = (
         .children(
           h.p
             .class("text-[11px] font-semibold text-muted-foreground")
-            .children("Venta al local"),
+            .children("Venta a local"),
           h.p
             .class(
               `mt-0.5 text-base font-bold tracking-tight tabular-nums ${
@@ -419,7 +422,14 @@ const renderHeroNetProfitCard = (
               .class(
                 `font-semibold ${cashPositive ? "text-success" : "text-muted-foreground"}`
               )
-              .children(`Caja: ${formatSignedMoney(summary.cashBalanceMicros)}`)
+              .children(
+                `Caja: ${formatSignedMoney(summary.cashBalanceMicros)}`
+              ),
+            h.span
+              .class("w-full text-[11px] text-muted-foreground")
+              .children(
+                "Caja = facturado menos compras de insumos y gastos del período."
+              )
           )
       : null
   );
@@ -567,7 +577,8 @@ const renderDesignStockCard = (
 
   const metaParts: Array<string> = [catLabel, `Podés armar ${entry.canBuild}`];
   if (localQty > 0) metaParts.push(`${localQty} en local`);
-  if (soldQty > 0) metaParts.push(`${soldQty} vend.`);
+  if (soldQty > 0)
+    metaParts.push(`${soldQty} ${soldQty === 1 ? "vendida" : "vendidas"}`);
 
   return h.article
     .key(entry.design.id)
@@ -651,7 +662,8 @@ const renderDesignStockCard = (
 const renderCommissionCard = (
   h: Html.H<AppMessage>,
   comm: CommissionRecord,
-  busy: boolean
+  busy: boolean,
+  isConfirmingCancel: boolean
 ) => {
   const isReady = comm.status === "ready";
   const costMicros = comm.builtCostMicros ?? comm.estimatedCostMicros;
@@ -737,14 +749,14 @@ const renderCommissionCard = (
           h.div.class("flex items-center gap-2").children(
             Button(h, {
               props: { disabled: busy },
-              onPress: AppMessage.RequestedCancelCommission({
+              onPress: AppMessage.RequestedConfirmCancelCommission({
                 commissionId: comm.id,
               }),
             })
               .class(
                 "min-h-9 rounded-xl px-2.5 text-xs font-semibold text-muted-foreground hover:bg-muted hover:text-danger disabled:opacity-40"
               )
-              .children("Cancelar"),
+              .children("Cancelar encargo"),
             isReady
               ? Button(h, {
                   props: { disabled: busy },
@@ -765,14 +777,50 @@ const renderCommissionCard = (
                   .class(`${ds.btn.soft} min-h-9 px-3.5 text-xs`)
                   .children(hasRawMaterials ? "Armar" : "Marcar lista")
           )
-        )
+        ),
+      isConfirmingCancel
+        ? h.div
+            .class(
+              "flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/40 bg-danger/10 px-3.5 py-2.5 text-xs"
+            )
+            .children(
+              h.p
+                .class("font-medium text-danger")
+                .children(
+                  comm.materialsDeducted
+                    ? "¿Cancelás este encargo? Los insumos descontados vuelven al stock."
+                    : "¿Cancelás este encargo?"
+                ),
+              h.div.class("flex items-center gap-2").children(
+                Button(h, {
+                  props: { disabled: busy },
+                  onPress: AppMessage.DismissedConfirmCancelCommission(),
+                })
+                  .class(
+                    "min-h-9 rounded-lg border border-border bg-surface px-3 font-semibold text-foreground hover:bg-muted"
+                  )
+                  .children("Mantener encargo"),
+                Button(h, {
+                  props: { disabled: busy },
+                  onPress: AppMessage.RequestedCancelCommission({
+                    commissionId: comm.id,
+                  }),
+                })
+                  .class(
+                    "min-h-9 rounded-lg bg-danger px-3.5 font-semibold text-white hover:opacity-95"
+                  )
+                  .children("Sí, cancelar encargo")
+              )
+            )
+        : null
     );
 };
 
 const renderCommissionsSection = (
   h: Html.H<AppMessage>,
   commissions: ReadonlyArray<CommissionRecord>,
-  busy: boolean
+  busy: boolean,
+  confirmingCancelCommissionId: string | null
 ) => {
   const totalRevenueMicros = commissions.reduce(
     (acc, c) => acc + c.totalPriceMicros,
@@ -859,16 +907,36 @@ const renderCommissionsSection = (
       : h.div
           .class("space-y-2.5")
           .children(
-            ...commissions.map((comm) => renderCommissionCard(h, comm, busy))
+            ...commissions.map((comm) =>
+              renderCommissionCard(
+                h,
+                comm,
+                busy,
+                confirmingCancelCommissionId === comm.id
+              )
+            )
           )
   );
+};
+
+const voidSalePrompt = (sale: SaleRecord): string => {
+  if (sale.stockSource === "commission") {
+    return "¿Anulás esta venta? El encargo vuelve a Encargos (lista para entregar).";
+  }
+  const unitWord = sale.quantitySold === 1 ? "pieza" : "piezas";
+  const verb = sale.quantitySold === 1 ? "Vuelve" : "Vuelven";
+  if (sale.stockSource === "local") {
+    return `¿Anulás esta venta? ${verb} ${sale.quantitySold} ${unitWord} al local.`;
+  }
+  return `¿Anulás esta venta? ${verb} ${sale.quantitySold} ${unitWord} al taller.`;
 };
 
 const renderSaleRow = (
   h: Html.H<AppMessage>,
   sale: SaleRecord,
   coverPhotoUrl: string | null,
-  busy: boolean
+  busy: boolean,
+  isConfirmingVoid: boolean
 ) => {
   const isVoided = sale.status === "voided";
   const profitMicros = sale.totalRevenueMicros - sale.totalCostMicros;
@@ -888,91 +956,126 @@ const renderSaleRow = (
   return h.li
     .key(sale.id)
     .class(
-      `${ds.card.base} flex items-start justify-between gap-3 px-3.5 py-3 text-sm ${
+      `${ds.card.base} space-y-2.5 px-3.5 py-3 text-sm ${
         isVoided ? "opacity-60" : ""
       }`
     )
     .children(
-      h.div
-        .class("flex min-w-0 items-start gap-2.5")
-        .children(
-          coverPhotoUrl
-            ? h.img
-                .attr("src", coverPhotoUrl)
-                .attr("alt", sale.designName)
-                .class(
-                  "mt-0.5 h-10 w-10 shrink-0 rounded-lg border border-border object-cover"
-                )
-            : null,
-          h.div
-            .class("min-w-0 space-y-1")
+      h.div.class("flex items-start justify-between gap-3").children(
+        h.div
+          .class("flex min-w-0 items-start gap-2.5")
+          .children(
+            coverPhotoUrl
+              ? h.img
+                  .attr("src", coverPhotoUrl)
+                  .attr("alt", sale.designName)
+                  .class(
+                    "mt-0.5 h-10 w-10 shrink-0 rounded-lg border border-border object-cover"
+                  )
+              : null,
+            h.div
+              .class("min-w-0 space-y-1")
+              .children(
+                h.p
+                  .class(
+                    `truncate font-semibold ${isVoided ? "line-through text-muted-foreground" : "text-foreground"}`
+                  )
+                  .children(`${sale.designName} × ${sale.quantitySold}`),
+                h.div
+                  .class("flex flex-wrap items-center gap-1.5")
+                  .children(
+                    h.span.class(channelClass).children(channelLabel),
+                    sourceBadge
+                      ? h.span
+                          .class(
+                            "rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground"
+                          )
+                          .children(sourceBadge)
+                      : null,
+                    isVoided
+                      ? h.span
+                          .class(
+                            "rounded-full bg-muted px-2 py-0.5 text-[11px] font-semibold text-muted-foreground"
+                          )
+                          .children("Anulada")
+                      : null,
+                    sale.clientName
+                      ? h.span
+                          .class(
+                            "truncate text-xs font-medium text-foreground/80"
+                          )
+                          .children(sale.clientName)
+                      : null,
+                    sale.notes
+                      ? h.span
+                          .class("truncate text-xs text-muted-foreground")
+                          .children(sale.notes)
+                      : null
+                  )
+              )
+          ),
+        h.div
+          .class("flex shrink-0 flex-col items-end gap-1 text-right")
+          .children(
+            h.span
+              .class(
+                `text-sm font-semibold tabular-nums ${isVoided ? "line-through text-muted-foreground" : "text-foreground"}`
+              )
+              .children(formatMoneyMicros(sale.totalRevenueMicros)),
+            isVoided
+              ? null
+              : h.span
+                  .class(
+                    `text-xs font-semibold tabular-nums ${
+                      profitMicros >= 0 ? "text-success" : "text-danger"
+                    }`
+                  )
+                  .children(
+                    `${profitMicros >= 0 ? "+" : ""}${formatMoneyMicros(profitMicros)}`
+                  ),
+            isVoided
+              ? null
+              : Button(h, {
+                  props: { disabled: busy },
+                  onPress: AppMessage.RequestedConfirmVoidSale({
+                    saleId: sale.id,
+                  }),
+                })
+                  .class(
+                    "min-h-7 rounded-lg px-2 py-0.5 text-[11px] font-semibold text-muted-foreground transition hover:bg-muted hover:text-foreground disabled:opacity-40"
+                  )
+                  .children("Anular")
+          )
+      ),
+      !isVoided && isConfirmingVoid
+        ? h.div
+            .class(
+              "flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/40 bg-danger/10 px-3.5 py-2.5 text-xs"
+            )
             .children(
               h.p
-                .class(
-                  `truncate font-semibold ${isVoided ? "line-through text-muted-foreground" : "text-foreground"}`
-                )
-                .children(`${sale.designName} × ${sale.quantitySold}`),
-              h.div
-                .class("flex flex-wrap items-center gap-1.5")
-                .children(
-                  h.span.class(channelClass).children(channelLabel),
-                  sourceBadge
-                    ? h.span
-                        .class(
-                          "rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground"
-                        )
-                        .children(sourceBadge)
-                    : null,
-                  isVoided
-                    ? h.span
-                        .class(
-                          "rounded-full bg-muted px-2 py-0.5 text-[11px] font-semibold text-muted-foreground"
-                        )
-                        .children("Anulada")
-                    : null,
-                  sale.clientName
-                    ? h.span
-                        .class(
-                          "truncate text-xs font-medium text-foreground/80"
-                        )
-                        .children(sale.clientName)
-                    : null,
-                  sale.notes
-                    ? h.span
-                        .class("truncate text-xs text-muted-foreground")
-                        .children(sale.notes)
-                    : null
-                )
+                .class("font-medium text-danger")
+                .children(voidSalePrompt(sale)),
+              h.div.class("flex items-center gap-2").children(
+                Button(h, {
+                  props: { disabled: busy },
+                  onPress: AppMessage.DismissedConfirmVoidSale(),
+                })
+                  .class(
+                    "min-h-9 rounded-lg border border-border bg-surface px-3 font-semibold text-foreground hover:bg-muted"
+                  )
+                  .children("Mantener venta"),
+                Button(h, {
+                  props: { disabled: busy },
+                  onPress: AppMessage.RequestedVoidSale({ saleId: sale.id }),
+                })
+                  .class(
+                    "min-h-9 rounded-lg bg-danger px-3.5 font-semibold text-white hover:opacity-95"
+                  )
+                  .children("Sí, anular venta")
+              )
             )
-        ),
-      h.div.class("flex shrink-0 flex-col items-end gap-1 text-right").children(
-        h.span
-          .class(
-            `text-sm font-semibold tabular-nums ${isVoided ? "line-through text-muted-foreground" : "text-foreground"}`
-          )
-          .children(formatMoneyMicros(sale.totalRevenueMicros)),
-        isVoided
-          ? null
-          : h.span
-              .class(
-                `text-xs font-semibold tabular-nums ${
-                  profitMicros >= 0 ? "text-success" : "text-danger"
-                }`
-              )
-              .children(
-                `${profitMicros >= 0 ? "+" : ""}${formatMoneyMicros(profitMicros)}`
-              ),
-        isVoided
-          ? null
-          : Button(h, {
-              props: { disabled: busy },
-              onPress: AppMessage.RequestedVoidSale({ saleId: sale.id }),
-            })
-              .class(
-                "min-h-7 rounded-lg px-2 py-0.5 text-[11px] font-semibold text-muted-foreground transition hover:bg-muted hover:text-foreground disabled:opacity-40"
-              )
-              .children("Anular")
-      )
+        : null
     );
 };
 
@@ -1012,15 +1115,34 @@ const renderStockEmptyOrList = (
             ? "No encontramos modelos con esa búsqueda."
             : "Todavía no tenés piezas listas en taller."
         ),
-      h.p
-        .class("text-xs text-muted-foreground")
-        .children(
-          hasSearch
-            ? "Probá con otro nombre o activá «Ver también sin stock»."
-            : "Cuando armás desde Hacer se suman solas acá, o tocá «+ Ajustar stock» para cargar las que ya tenés hechas."
-        ),
+      h.p.class("text-xs text-muted-foreground").children(
+        (() => {
+          if (!hasSearch) {
+            return "Cuando armás desde Hacer se suman solas acá, o tocá «+ Ajustar stock» para cargar las que ya tenés hechas.";
+          }
+          if (model.stockShowZero) {
+            return "Probá con otro nombre o limpiá la búsqueda.";
+          }
+          return "Probá con otro nombre o activá «Ver sin stock».";
+        })()
+      ),
       hasSearch
-        ? null
+        ? h.div.class("flex flex-wrap justify-center gap-2 pt-1").children(
+            Button(h, {
+              props: { disabled: false },
+              onPress: AppMessage.UpdatedStockSearch({ value: "" }),
+            })
+              .class(`${ds.btn.secondary} min-h-10 px-4 text-xs`)
+              .children("Limpiar búsqueda"),
+            model.stockShowZero
+              ? null
+              : Button(h, {
+                  props: { disabled: false },
+                  onPress: AppMessage.ToggledStockShowZero(),
+                })
+                  .class(`${ds.btn.soft} min-h-10 px-4 text-xs`)
+                  .children("Ver sin stock")
+          )
         : h.div.class("flex flex-wrap justify-center gap-2 pt-1").children(
             Button(h, {
               props: { disabled: model.busy },
@@ -1105,39 +1227,70 @@ const renderExpensesListContent = (
       ...visible.map((exp) =>
         h.li
           .key(exp.id)
-          .class(
-            "flex items-center justify-between gap-3 py-2 text-xs first:pt-0 last:pb-0"
-          )
+          .class("space-y-2 py-2 text-xs first:pt-0 last:pb-0")
           .children(
-            h.div
-              .class("min-w-0")
-              .children(
-                h.p
-                  .class("truncate font-semibold text-foreground")
-                  .children(exp.title),
-                h.p
-                  .class("truncate text-muted-foreground")
-                  .children(
-                    exp.notes
-                      ? `${SHOP_EXPENSE_CATEGORY_LABELS[exp.category]} · ${exp.notes}`
-                      : SHOP_EXPENSE_CATEGORY_LABELS[exp.category]
+            h.div.class("flex items-center justify-between gap-3").children(
+              h.div
+                .class("min-w-0")
+                .children(
+                  h.p
+                    .class("truncate font-semibold text-foreground")
+                    .children(exp.title),
+                  h.p
+                    .class("truncate text-muted-foreground")
+                    .children(
+                      exp.notes
+                        ? `${SHOP_EXPENSE_CATEGORY_LABELS[exp.category]} · ${exp.notes}`
+                        : SHOP_EXPENSE_CATEGORY_LABELS[exp.category]
+                    )
+                ),
+              h.div.class("flex shrink-0 items-center gap-2").children(
+                h.span
+                  .class("font-semibold text-foreground tabular-nums")
+                  .children(`−${formatMoneyMicros(exp.amountMicros)}`),
+                Button(h, {
+                  props: { disabled: model.busy },
+                  onPress: AppMessage.RequestedConfirmVoidExpense({
+                    expenseId: exp.id,
+                  }),
+                })
+                  .class(
+                    "rounded-lg px-2 py-0.5 text-[11px] font-semibold text-muted-foreground hover:bg-muted hover:text-danger"
                   )
-              ),
-            h.div.class("flex shrink-0 items-center gap-2").children(
-              h.span
-                .class("font-semibold text-foreground tabular-nums")
-                .children(`−${formatMoneyMicros(exp.amountMicros)}`),
-              Button(h, {
-                props: { disabled: model.busy },
-                onPress: AppMessage.RequestedVoidExpense({
-                  expenseId: exp.id,
-                }),
-              })
-                .class(
-                  "rounded-lg px-2 py-0.5 text-[11px] font-semibold text-muted-foreground hover:bg-muted hover:text-danger"
-                )
-                .children("Quitar")
-            )
+                  .children("Eliminar")
+              )
+            ),
+            model.confirmingVoidExpenseId === exp.id
+              ? h.div
+                  .class(
+                    "flex flex-wrap items-center justify-between gap-2 rounded-xl border border-danger/40 bg-danger/10 px-3 py-2 text-xs"
+                  )
+                  .children(
+                    h.p
+                      .class("font-medium text-danger")
+                      .children(`¿Eliminás el gasto «${exp.title}»?`),
+                    h.div.class("flex items-center gap-2").children(
+                      Button(h, {
+                        props: { disabled: model.busy },
+                        onPress: AppMessage.DismissedConfirmVoidExpense(),
+                      })
+                        .class(
+                          "min-h-8 rounded-lg border border-border bg-surface px-2.5 font-semibold text-foreground hover:bg-muted"
+                        )
+                        .children("Mantener gasto"),
+                      Button(h, {
+                        props: { disabled: model.busy },
+                        onPress: AppMessage.RequestedVoidExpense({
+                          expenseId: exp.id,
+                        }),
+                      })
+                        .class(
+                          "min-h-8 rounded-lg bg-danger px-3 font-semibold text-white hover:opacity-95"
+                        )
+                        .children("Sí, eliminar gasto")
+                    )
+                  )
+              : null
           )
       )
     ),
@@ -1292,11 +1445,13 @@ const renderSalesHistorySection = (
                     ? "Cargando ventas..."
                     : "Todavía no registraste ventas en este período."
                 ),
-              h.p
-                .class("text-xs text-muted-foreground")
-                .children(
-                  "Cuando vendas desde Stock, desde el local o entregues un encargo, va a sumar acá."
-                )
+              model.salesLoading
+                ? null
+                : h.p
+                    .class("text-xs text-muted-foreground")
+                    .children(
+                      "Cuando vendas desde Stock, desde el local o entregues un encargo, va a sumar acá."
+                    )
             )
         : null,
       groupedSales.length > 0
@@ -1319,7 +1474,8 @@ const renderSalesHistorySection = (
                           h,
                           sale,
                           coverByDesignId.get(sale.designId) ?? null,
-                          model.busy
+                          model.busy,
+                          model.confirmingVoidSaleId === sale.id
                         )
                       )
                     )
@@ -1631,7 +1787,12 @@ export function renderStockView(h: Html.H<AppMessage>, model: ViewModel) {
       model
     );
   } else if (model.stockTabMode === "commissions") {
-    activeTabPanel = renderCommissionsSection(h, commissions, model.busy);
+    activeTabPanel = renderCommissionsSection(
+      h,
+      commissions,
+      model.busy,
+      model.confirmingCancelCommissionId
+    );
   }
 
   return h.div.class("space-y-5").children(
@@ -1724,7 +1885,7 @@ const getSellQtyError = (
   if (isQtyOverStock) {
     return isLocal
       ? `Solo tenés ${availableQty} en el local.`
-      : `Solo tenés ${availableQty} en stock.`;
+      : `Solo tenés ${availableQty} en taller.`;
   }
   return null;
 };
@@ -1893,7 +2054,9 @@ const renderSellQtyStepper = (
 ) =>
   h.div.class("space-y-1.5").children(
     h.div.class("flex items-center justify-between gap-3").children(
-      h.span.class("text-sm font-medium text-foreground").children("Cantidad"),
+      h.span
+        .class("text-sm font-medium text-foreground")
+        .children(renderRequiredLabel(h, "Cantidad")),
       h.div
         .class(
           "flex items-center rounded-xl border border-border bg-background"
@@ -1921,6 +2084,7 @@ const renderSellQtyStepper = (
             .attr("max", String(maxQty))
             .attr("step", "1")
             .attr("aria-label", "Cantidad a vender")
+            .attr("aria-required", "true")
             .class(
               "min-h-10 w-14 bg-transparent text-center text-base font-semibold tabular-nums"
             ),
@@ -1943,6 +2107,30 @@ const renderSellQtyStepper = (
           .children(qtyErrorMessage)
       : null
   );
+
+const shouldShowMissingSellPriceHint = (params: {
+  readonly canConfirm: boolean;
+  readonly busy: boolean;
+  readonly stale: boolean;
+  readonly availableQty: number;
+  readonly isQtyInvalid: boolean;
+  readonly isQtyOverStock: boolean;
+  readonly hasUnitPrice: boolean;
+}): boolean =>
+  !params.canConfirm &&
+  !params.busy &&
+  !params.stale &&
+  params.availableQty > 0 &&
+  !params.isQtyInvalid &&
+  !params.isQtyOverStock &&
+  !params.hasUnitPrice;
+
+const renderSellMissingPriceHint = (h: Html.H<AppMessage>, show: boolean) =>
+  show
+    ? h.p
+        .class("text-xs text-muted-foreground")
+        .children("Ingresá el precio unitario para confirmar la venta.")
+    : null;
 
 export function renderSellModal(h: Html.H<AppMessage>, model: ViewModel) {
   const form = model.sellForm;
@@ -1974,6 +2162,9 @@ export function renderSellModal(h: Html.H<AppMessage>, model: ViewModel) {
   const totalRevenueMicros = unitPriceMicros * enteredQty;
   const totalCostMicros = entry.unitCostMicros * enteredQty;
   const profitMicros = totalRevenueMicros - totalCostMicros;
+  const sellUnitPriceLabel = isLocal
+    ? "Monto que cobrás c/u ($)"
+    : "Precio unitario ($)";
   const canConfirm =
     !model.busy &&
     !hasStaleRefresh(model) &&
@@ -2026,14 +2217,14 @@ export function renderSellModal(h: Html.H<AppMessage>, model: ViewModel) {
           h.label.class("block space-y-1 text-xs font-medium").children(
             h.span
               .class("text-muted-foreground")
-              .children(
-                isLocal ? "Monto que cobrás c/u ($)" : "Precio unitario ($)"
-              ),
+              .children(renderRequiredLabel(h, sellUnitPriceLabel)),
             Input(h, {
               props: { value: form.unitPrice, disabled: model.busy },
               onUpdate: ({ value }) =>
                 AppMessage.UpdatedSellField({ field: "unitPrice", value }),
             })
+              .attr("aria-label", sellUnitPriceLabel)
+              .attr("aria-required", "true")
               .attr("type", "number")
               .attr("step", "any")
               .attr("min", "0")
@@ -2053,6 +2244,7 @@ export function renderSellModal(h: Html.H<AppMessage>, model: ViewModel) {
                   onUpdate: ({ value }) =>
                     AppMessage.UpdatedSellField({ field: "clientName", value }),
                 })
+                  .attr("maxlength", String(MAX_NAME_LEN))
                   .attr("placeholder", "Ej: Martina G.")
                   .class(`${ds.input.base} min-h-10 w-full px-3 text-sm`)
               )
@@ -2065,6 +2257,7 @@ export function renderSellModal(h: Html.H<AppMessage>, model: ViewModel) {
               onUpdate: ({ value }) =>
                 AppMessage.UpdatedSellField({ field: "notes", value }),
             })
+              .attr("maxlength", String(MAX_NOTES_LEN))
               .attr("placeholder", "Ej: Feria Palermo, liquidación local...")
               .class(`${ds.input.base} min-h-10 w-full px-3 text-sm`)
           ),
@@ -2074,6 +2267,19 @@ export function renderSellModal(h: Html.H<AppMessage>, model: ViewModel) {
             totalRevenueMicros,
             totalCostMicros,
             profitMicros
+          ),
+
+          renderSellMissingPriceHint(
+            h,
+            shouldShowMissingSellPriceHint({
+              canConfirm,
+              busy: model.busy,
+              stale: hasStaleRefresh(model),
+              availableQty,
+              isQtyInvalid,
+              isQtyOverStock,
+              hasUnitPrice: Option.isSome(unitPriceOpt),
+            })
           ),
 
           renderModalErrorBanner(h, model),
@@ -2253,7 +2459,7 @@ export function renderFinishedStockAdjustModal(
             h.div.class("flex items-center justify-between gap-3").children(
               h.span
                 .class("text-sm font-medium text-foreground")
-                .children("Cantidad"),
+                .children(renderRequiredLabel(h, "Cantidad")),
               h.div
                 .class(
                   "flex items-center rounded-xl border border-border bg-background"
@@ -2282,6 +2488,7 @@ export function renderFinishedStockAdjustModal(
                     .attr("min", "1")
                     .attr("step", "1")
                     .attr("aria-label", "Cantidad del ajuste")
+                    .attr("aria-required", "true")
                     .class(
                       "min-h-10 w-14 bg-transparent text-center text-base font-semibold tabular-nums"
                     ),
@@ -2317,6 +2524,7 @@ export function renderFinishedStockAdjustModal(
                   value,
                 }),
             })
+              .attr("maxlength", String(MAX_NOTES_LEN))
               .attr("placeholder", "Ej: Stock inicial, regalo, conteo...")
               .class(`${ds.input.base} min-h-10 w-full px-3 text-sm`)
           ),

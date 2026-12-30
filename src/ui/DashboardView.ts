@@ -110,7 +110,7 @@ const renderGettingStartedCard = (
                 h.div.children(
                   h.p
                     .class("text-sm font-semibold")
-                    .children("Tocá «Hice 1» cada vez que terminés una pieza"),
+                    .children("Tocá «Hice 1» cada vez que termines una pieza"),
                   h.p
                     .class("text-xs text-muted-foreground")
                     .children(

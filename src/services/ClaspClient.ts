@@ -2,6 +2,15 @@ import { Command, Query } from "@effect/ui";
 import { Context, Effect, Layer, Schema } from "effect";
 
 import {
+  COPY_AUTH,
+  COPY_ERRORS,
+  formatHttpStatusError,
+  formatNotFoundError,
+  formatPositiveIntError,
+  formatMergedNotesOverflowError,
+  normalizeUserErrorMessage,
+} from "../copy/esAr.ts";
+import {
   ALLOWED_DESIGN_PHOTO_MIME_TYPES,
   BatchPlanResultSchema,
   BuildRecordSchema,
@@ -43,6 +52,7 @@ import {
   type MaterialUnit,
   type SaleChannel,
   type SaleRecord,
+  type SessionUser,
   type ShopExpense,
   type ShopExpenseCategory,
   type StockMovement,
@@ -401,6 +411,7 @@ export interface AdjustFinishedStockPayload {
 }
 
 export interface ClaspClientService {
+  readonly loadSessionUser: Effect.Effect<SessionUser | null, ClaspActionError>;
   readonly loadWorkspace: Effect.Effect<WorkspaceSnapshot, ClaspActionError>;
   readonly loadMaterialHistory: (materialId: string) => Effect.Effect<
     {
@@ -542,22 +553,97 @@ export interface ClaspClientService {
   readonly signOut: Effect.Effect<void, ClaspActionError>;
 }
 
+class UserFacingHttpError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "UserFacingHttpError";
+  }
+}
+
+const SAFE_DB_QUERY_MESSAGES = new Set<string>([
+  COPY_ERRORS.buildReadBackFailed,
+  COPY_ERRORS.adjustmentReadBackFailed,
+]);
+
+const toBrowserActionError = (
+  cause: unknown,
+  fallback: string = COPY_ERRORS.connectionFailed
+): ClaspActionError =>
+  new ClaspActionError({
+    message: cause instanceof UserFacingHttpError ? cause.message : fallback,
+  });
+
+type ApiErrorBody = {
+  readonly _tag?: string;
+  readonly entity?: string;
+  readonly message?: string;
+  readonly error?: string;
+} | null;
+
+const RECOGNIZED_DOMAIN_ERROR_TAGS = new Set<string>([
+  "ValidationError",
+  "InsufficientStockError",
+  "InsufficientFinishedStockError",
+  "SaleAlreadyVoidedError",
+  "CommissionStateError",
+]);
+
+const RECOGNIZED_MIDDLEWARE_ERRORS = new Set<string>([
+  COPY_ERRORS.csrfRejected,
+  COPY_ERRORS.signInRequired,
+  COPY_ERRORS.photoNotFound,
+  COPY_ERRORS.photoLoadFailed,
+  COPY_AUTH.misconfigured,
+]);
+
+const resolveHttpErrorMessage = (
+  status: number,
+  body: ApiErrorBody
+): string => {
+  if (body?._tag === "NotFoundError") {
+    return formatNotFoundError(body.entity ?? "");
+  }
+  if (body?._tag === "BuildAlreadyVoidedError") {
+    return COPY_ERRORS.buildAlreadyVoided;
+  }
+  if (body?._tag === "DbUnavailableError") {
+    return COPY_ERRORS.dbUnavailable;
+  }
+  if (body?._tag === "DbQueryError") {
+    return body.message && SAFE_DB_QUERY_MESSAGES.has(body.message)
+      ? body.message
+      : COPY_ERRORS.serverError;
+  }
+  if (status >= 500) {
+    return COPY_ERRORS.serverError;
+  }
+  if (body?._tag && RECOGNIZED_DOMAIN_ERROR_TAGS.has(body._tag)) {
+    return normalizeUserErrorMessage(
+      body.message ?? "",
+      formatHttpStatusError(status)
+    );
+  }
+  if (body?.error && RECOGNIZED_MIDDLEWARE_ERRORS.has(body.error)) {
+    return body.error;
+  }
+  return formatHttpStatusError(status);
+};
+
 const fetchJson = async <A>(url: string, init?: RequestInit): Promise<A> => {
   const res = await fetch(url, init);
   if (res.status === 401 && typeof window !== "undefined") {
     window.location.assign("/login");
-    throw new Error("Session expired. Redirecting to sign in.");
+    throw new UserFacingHttpError(COPY_ERRORS.sessionExpired);
   }
   if (!res.ok) {
-    const body = (await res.json().catch(() => null)) as {
-      readonly message?: string;
-      readonly error?: string;
-    } | null;
-    throw new Error(
-      body?.message ?? body?.error ?? `Request failed (${res.status})`
-    );
+    const body = (await res.json().catch(() => null)) as ApiErrorBody;
+    throw new UserFacingHttpError(resolveHttpErrorMessage(res.status, body));
   }
-  return (await res.json()) as A;
+  try {
+    return (await res.json()) as A;
+  } catch {
+    throw new UserFacingHttpError(COPY_ERRORS.serverError);
+  }
 };
 
 const bytesToBase64 = (bytes: Uint8Array): string => {
@@ -691,12 +777,21 @@ export class ClaspClient extends Context.Service<
   static readonly browserLayer: Layer.Layer<ClaspClient> = Layer.succeed(
     ClaspClient,
     {
+      loadSessionUser: Effect.tryPromise({
+        try: async () => {
+          const res = await fetch("/api/me", {
+            headers: { accept: "application/json" },
+          });
+          if (res.status === 401 || !res.ok) return null;
+          return (await res.json().catch(() => null)) as SessionUser | null;
+        },
+        catch: () =>
+          new ClaspActionError({ message: COPY_ERRORS.connectionFailed }),
+      }),
+
       loadWorkspace: Effect.tryPromise({
         try: async () => await fetchJson<WorkspaceSnapshot>("/api/workspace"),
-        catch: (cause) =>
-          new ClaspActionError({
-            message: cause instanceof Error ? cause.message : String(cause),
-          }),
+        catch: (cause) => toBrowserActionError(cause),
       }),
 
       loadMaterialHistory: (materialId) =>
@@ -706,10 +801,7 @@ export class ClaspClient extends Context.Service<
               readonly priceHistory: ReadonlyArray<MaterialPriceHistory>;
               readonly movements: ReadonlyArray<StockMovement>;
             }>(`/api/materials/${encodeURIComponent(materialId)}/history`),
-          catch: (cause) =>
-            new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
-            }),
+          catch: (cause) => toBrowserActionError(cause),
         }),
 
       createMaterial: (payload) =>
@@ -720,10 +812,7 @@ export class ClaspClient extends Context.Service<
               headers: { "content-type": "application/json" },
               body: JSON.stringify(payload),
             }),
-          catch: (cause) =>
-            new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
-            }),
+          catch: (cause) => toBrowserActionError(cause),
         }),
 
       updateMaterial: (payload) =>
@@ -749,10 +838,7 @@ export class ClaspClient extends Context.Service<
                 }),
               }
             ),
-          catch: (cause) =>
-            new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
-            }),
+          catch: (cause) => toBrowserActionError(cause),
         }),
 
       deleteMaterial: (materialId) =>
@@ -764,10 +850,7 @@ export class ClaspClient extends Context.Service<
             }>(`/api/materials/${encodeURIComponent(materialId)}`, {
               method: "DELETE",
             }),
-          catch: (cause) =>
-            new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
-            }),
+          catch: (cause) => toBrowserActionError(cause),
         }),
 
       replaceAndDeleteMaterial: (payload) =>
@@ -786,10 +869,7 @@ export class ClaspClient extends Context.Service<
                 }),
               }
             ),
-          catch: (cause) =>
-            new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
-            }),
+          catch: (cause) => toBrowserActionError(cause),
         }),
 
       addSupplier: (name) =>
@@ -803,10 +883,7 @@ export class ClaspClient extends Context.Service<
               headers: { "content-type": "application/json" },
               body: JSON.stringify({ name }),
             }),
-          catch: (cause) =>
-            new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
-            }),
+          catch: (cause) => toBrowserActionError(cause),
         }),
 
       recordPurchase: (payload) =>
@@ -826,10 +903,7 @@ export class ClaspClient extends Context.Service<
               }
             );
           },
-          catch: (cause) =>
-            new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
-            }),
+          catch: (cause) => toBrowserActionError(cause),
         }),
 
       recordAdjustment: (payload) =>
@@ -847,10 +921,7 @@ export class ClaspClient extends Context.Service<
               }
             );
           },
-          catch: (cause) =>
-            new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
-            }),
+          catch: (cause) => toBrowserActionError(cause),
         }),
 
       createDesign: (payload) =>
@@ -861,10 +932,7 @@ export class ClaspClient extends Context.Service<
               headers: { "content-type": "application/json" },
               body: JSON.stringify(payload),
             }),
-          catch: (cause) =>
-            new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
-            }),
+          catch: (cause) => toBrowserActionError(cause),
         }),
 
       updateDesign: (payload) =>
@@ -885,10 +953,7 @@ export class ClaspClient extends Context.Service<
                 }),
               }
             ),
-          catch: (cause) =>
-            new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
-            }),
+          catch: (cause) => toBrowserActionError(cause),
         }),
 
       addDesignPhotos: (payload) =>
@@ -902,10 +967,7 @@ export class ClaspClient extends Context.Service<
                 body: JSON.stringify({ photos: payload.photos }),
               }
             ),
-          catch: (cause) =>
-            new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
-            }),
+          catch: (cause) => toBrowserActionError(cause),
         }),
 
       deleteDesignPhoto: (payload) =>
@@ -917,10 +979,7 @@ export class ClaspClient extends Context.Service<
                 method: "DELETE",
               }
             ),
-          catch: (cause) =>
-            new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
-            }),
+          catch: (cause) => toBrowserActionError(cause),
         }),
 
       addDesignType: (name) =>
@@ -934,10 +993,7 @@ export class ClaspClient extends Context.Service<
               headers: { "content-type": "application/json" },
               body: JSON.stringify({ name }),
             }),
-          catch: (cause) =>
-            new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
-            }),
+          catch: (cause) => toBrowserActionError(cause),
         }),
 
       saveRecipe: (payload) =>
@@ -951,10 +1007,7 @@ export class ClaspClient extends Context.Service<
                 body: JSON.stringify({ lines: payload.lines }),
               }
             ),
-          catch: (cause) =>
-            new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
-            }),
+          catch: (cause) => toBrowserActionError(cause),
         }),
 
       computeBatchPlan: (targets) =>
@@ -965,10 +1018,7 @@ export class ClaspClient extends Context.Service<
               headers: { "content-type": "application/json" },
               body: JSON.stringify({ targets }),
             }),
-          catch: (cause) =>
-            new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
-            }),
+          catch: (cause) => toBrowserActionError(cause),
         }),
 
       olderBuilds: (builtAt, id) =>
@@ -981,7 +1031,7 @@ export class ClaspClient extends Context.Service<
           },
           catch: () =>
             new ClaspActionError({
-              message: "No pudimos cargar el historial.",
+              message: COPY_ERRORS.historyLoadFailed,
             }),
         }),
       logBuild: (payload) =>
@@ -992,10 +1042,7 @@ export class ClaspClient extends Context.Service<
               headers: { "content-type": "application/json" },
               body: JSON.stringify(payload),
             }),
-          catch: (cause) =>
-            new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
-            }),
+          catch: (cause) => toBrowserActionError(cause),
         }),
 
       voidBuild: (buildId) =>
@@ -1005,19 +1052,14 @@ export class ClaspClient extends Context.Service<
               `/api/builds/${encodeURIComponent(buildId)}/void`,
               { method: "POST" }
             ),
-          catch: (cause) =>
-            new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
-            }),
+          catch: (cause) => toBrowserActionError(cause),
         }),
 
       preparePhotoFile: (file) =>
         Effect.tryPromise({
           try: async () => await readAndResizeImageFile(file),
           catch: (cause) =>
-            new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
-            }),
+            toBrowserActionError(cause, COPY_ERRORS.photoFallback),
         }),
 
       preparePhotoFiles: (files) =>
@@ -1035,10 +1077,7 @@ export class ClaspClient extends Context.Service<
                 };
               },
               catch: (cause) =>
-                new ClaspActionError({
-                  message:
-                    cause instanceof Error ? cause.message : String(cause),
-                }),
+                toBrowserActionError(cause, COPY_ERRORS.photoFallback),
             }).pipe(Effect.option),
           { concurrency: 2 }
         ).pipe(
@@ -1071,10 +1110,7 @@ export class ClaspClient extends Context.Service<
               readonly hasMore: boolean;
             }>(`/api/sales?${params.toString()}`);
           },
-          catch: (cause) =>
-            new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
-            }),
+          catch: (cause) => toBrowserActionError(cause),
         }),
 
       listExpenses: (payload) =>
@@ -1091,10 +1127,7 @@ export class ClaspClient extends Context.Service<
               readonly hasMore: boolean;
             }>(`/api/expenses?${params.toString()}`);
           },
-          catch: (cause) =>
-            new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
-            }),
+          catch: (cause) => toBrowserActionError(cause),
         }),
 
       recordSale: (payload) =>
@@ -1105,10 +1138,7 @@ export class ClaspClient extends Context.Service<
               headers: { "content-type": "application/json" },
               body: JSON.stringify(payload),
             }),
-          catch: (cause) =>
-            new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
-            }),
+          catch: (cause) => toBrowserActionError(cause),
         }),
 
       voidSale: (saleId) =>
@@ -1118,10 +1148,7 @@ export class ClaspClient extends Context.Service<
               `/api/sales/${encodeURIComponent(saleId)}/void`,
               { method: "POST" }
             ),
-          catch: (cause) =>
-            new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
-            }),
+          catch: (cause) => toBrowserActionError(cause),
         }),
 
       adjustFinishedStock: (payload) =>
@@ -1140,10 +1167,7 @@ export class ClaspClient extends Context.Service<
             );
             return res.design;
           },
-          catch: (cause) =>
-            new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
-            }),
+          catch: (cause) => toBrowserActionError(cause),
         }),
 
       transferLocalStock: (payload) =>
@@ -1156,10 +1180,7 @@ export class ClaspClient extends Context.Service<
               headers: { "content-type": "application/json" },
               body: JSON.stringify(payload),
             }),
-          catch: (cause) =>
-            new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
-            }),
+          catch: (cause) => toBrowserActionError(cause),
         }),
 
       createCommission: (payload) =>
@@ -1170,10 +1191,7 @@ export class ClaspClient extends Context.Service<
               headers: { "content-type": "application/json" },
               body: JSON.stringify(payload),
             }),
-          catch: (cause) =>
-            new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
-            }),
+          catch: (cause) => toBrowserActionError(cause),
         }),
 
       buildCommission: (commissionId) =>
@@ -1183,10 +1201,7 @@ export class ClaspClient extends Context.Service<
               `/api/commissions/${encodeURIComponent(commissionId)}/build`,
               { method: "POST" }
             ),
-          catch: (cause) =>
-            new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
-            }),
+          catch: (cause) => toBrowserActionError(cause),
         }),
 
       deliverCommission: (payload) =>
@@ -1206,10 +1221,7 @@ export class ClaspClient extends Context.Service<
                 }),
               }
             ),
-          catch: (cause) =>
-            new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
-            }),
+          catch: (cause) => toBrowserActionError(cause),
         }),
 
       cancelCommission: (commissionId) =>
@@ -1219,10 +1231,7 @@ export class ClaspClient extends Context.Service<
               `/api/commissions/${encodeURIComponent(commissionId)}/cancel`,
               { method: "POST" }
             ),
-          catch: (cause) =>
-            new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
-            }),
+          catch: (cause) => toBrowserActionError(cause),
         }),
 
       createExpense: (payload) =>
@@ -1233,10 +1242,7 @@ export class ClaspClient extends Context.Service<
               headers: { "content-type": "application/json" },
               body: JSON.stringify(payload),
             }),
-          catch: (cause) =>
-            new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
-            }),
+          catch: (cause) => toBrowserActionError(cause),
         }),
 
       voidExpense: (expenseId) =>
@@ -1246,10 +1252,7 @@ export class ClaspClient extends Context.Service<
               `/api/expenses/${encodeURIComponent(expenseId)}/void`,
               { method: "POST" }
             ),
-          catch: (cause) =>
-            new ClaspActionError({
-              message: cause instanceof Error ? cause.message : String(cause),
-            }),
+          catch: (cause) => toBrowserActionError(cause),
         }),
 
       signOut: Effect.tryPromise({
@@ -1262,10 +1265,7 @@ export class ClaspClient extends Context.Service<
             window.location.assign("/login");
           }
         },
-        catch: (cause) =>
-          new ClaspActionError({
-            message: cause instanceof Error ? cause.message : String(cause),
-          }),
+        catch: (cause) => toBrowserActionError(cause),
       }),
     }
   );
@@ -1317,6 +1317,7 @@ export class ClaspClient extends Context.Service<
     };
 
     return Layer.succeed(ClaspClient, {
+      loadSessionUser: Effect.succeed(snapshot.user),
       loadWorkspace: Effect.sync(() => ({
         ...snapshot,
         materials: [...materials],
@@ -1386,7 +1387,7 @@ export class ClaspClient extends Context.Service<
           const source = materialsById.get(payload.materialId);
           if (!source) {
             return yield* new ClaspActionError({
-              message: "Material not found",
+              message: formatNotFoundError("Material"),
             });
           }
           const replacement = materialsById.get(payload.replacementMaterialId);
@@ -1432,7 +1433,7 @@ export class ClaspClient extends Context.Service<
             const effectiveQty = overrideQty ?? oldLine.qtyPerUnitMillis;
             if (!Number.isSafeInteger(effectiveQty) || effectiveQty <= 0) {
               return yield* new ClaspActionError({
-                message: "Quantity per unit must be greater than zero",
+                message: formatPositiveIntError("Cantidad por pieza"),
               });
             }
             const existingTarget = entry.recipe.find(
@@ -1444,7 +1445,11 @@ export class ClaspClient extends Context.Service<
             );
             if (existingTarget && mergedNotes.length > 500) {
               return yield* new ClaspActionError({
-                message: `Las notas combinadas en «${entry.design.name}» superan los 500 caracteres. Acortalas en el modelo antes de reemplazar el insumo.`,
+                message: formatMergedNotesOverflowError(
+                  500,
+                  entry.design.name,
+                  source.name
+                ),
               });
             }
             const nextRecipe = existingTarget
@@ -1945,6 +1950,26 @@ export class ClaspClient extends Context.Service<
   };
 }
 
+export class SessionUserQuery extends Query.Service<SessionUserQuery>()(
+  "warehouse/SessionUser",
+  {
+    args: {},
+    success: Schema.NullOr(SessionUserSchema),
+    error: Schema.String,
+    staleTime: "30 seconds",
+  }
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const client = yield* ClaspClient;
+      return () =>
+        client.loadSessionUser.pipe(
+          Effect.mapError((failure) => failure.message)
+        );
+    })
+  );
+}
+
 export class WorkspaceQuery extends Query.Service<WorkspaceQuery>()(
   "warehouse/Workspace",
   {
@@ -2390,7 +2415,7 @@ export class LogBuildCommand extends Command.Service<LogBuildCommand>()(
         Effect.match(client.logBuild(payload), {
           onSuccess: (build) => ({
             ok: true as const,
-            message: `¡Listo! Descontamos ${build.quantityBuilt} × ${build.designName}.`,
+            message: `¡Listo! Sumamos ${build.quantityBuilt} × ${build.designName} al taller y descontamos sus insumos.`,
           }),
           onFailure: (err) => ({ ok: false as const, message: err.message }),
         });
@@ -2701,12 +2726,12 @@ export class VoidSaleCommand extends Command.Service<VoidSaleCommand>()(
             ok: true as const,
             message: (() => {
               if (sale.stockSource === "commission") {
-                return `Venta anulada: el encargo «${sale.designName}» volvió a Lista.`;
+                return `Venta anulada: el encargo «${sale.designName}» volvió a Encargos (lista para entregar).`;
               }
               if (sale.stockSource === "local") {
                 return `Venta anulada: volvieron ${sale.quantitySold} × «${sale.designName}» al local.`;
               }
-              return `Venta anulada: volvieron ${sale.quantitySold} × «${sale.designName}» al stock.`;
+              return `Venta anulada: volvieron ${sale.quantitySold} × «${sale.designName}» al taller.`;
             })(),
           }),
           onFailure: (err) => ({ ok: false as const, message: err.message }),
@@ -2734,7 +2759,7 @@ export class AdjustFinishedStockCommand extends Command.Service<AdjustFinishedSt
         Effect.match(client.adjustFinishedStock(payload), {
           onSuccess: (d) => ({
             ok: true as const,
-            message: `Stock actualizado: «${d.design.name}» ahora tiene ${d.design.finishedStockQty} en stock.`,
+            message: `Stock actualizado: «${d.design.name}» ahora tiene ${d.design.finishedStockQty} en taller.`,
           }),
           onFailure: (err) => ({ ok: false as const, message: err.message }),
         });
@@ -2979,6 +3004,7 @@ export class VoidExpenseCommand extends Command.Service<VoidExpenseCommand>()(
 }
 
 export const ClaspCommandsLayer = Layer.mergeAll(
+  SessionUserQuery.layer,
   WorkspaceQuery.layer,
   RefreshWorkspaceCommand.layer,
   LoadMaterialHistoryCommand.layer,

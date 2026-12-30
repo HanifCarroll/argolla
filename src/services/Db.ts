@@ -15,6 +15,15 @@ import type { SqlClient } from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
 
 import {
+  COPY_ERRORS,
+  COPY_FALLBACKS,
+  formatMaxLengthError,
+  formatMergedNotesOverflowError,
+  formatNonNegativeIntError,
+  formatPositiveIntError,
+  formatRequiredFieldError,
+} from "../copy/esAr.ts";
+import {
   computeBatchPlan,
   computeDesignForecast,
   type BatchTarget,
@@ -29,7 +38,11 @@ import {
   DESIGN_CATEGORIES,
   DesignCategorySchema,
   FinishedStockAdjustmentKindSchema,
+  MAX_CODE_LEN,
   MAX_DESIGN_PHOTOS,
+  MAX_DESIGN_TYPE_LEN,
+  MAX_NAME_LEN,
+  MAX_NOTES_LEN,
   MaterialCategorySchema,
   CommissionKindSchema,
   CommissionStatusSchema,
@@ -643,9 +656,6 @@ export interface DbService {
   ) => Effect.Effect<ShopExpense, DbError | NotFoundError>;
 }
 
-const MAX_NAME_LEN = 120;
-const MAX_CODE_LEN = 80;
-const MAX_NOTES_LEN = 500;
 const DEFAULT_LIMIT = 200;
 
 interface MaterialRow {
@@ -928,7 +938,6 @@ interface DesignSalesTotalRow {
 const decodeMaterialCategory = Schema.decodeUnknownSync(MaterialCategorySchema);
 const decodeMaterialUnit = Schema.decodeUnknownSync(MaterialUnitSchema);
 const MAX_DESIGN_PHOTO_BYTES = 600_000;
-const MAX_DESIGN_TYPE_LEN = 60;
 const decodeDesignCategory = Schema.decodeUnknownSync(DesignCategorySchema);
 const decodeMovementKind = Schema.decodeUnknownSync(StockMovementKindSchema);
 const decodeBuildStatus = Schema.decodeUnknownSync(BuildStatusSchema);
@@ -1066,7 +1075,7 @@ const validateDesignPhotos = (
     if (decodedBytes > MAX_DESIGN_PHOTO_BYTES) {
       return Effect.fail(
         new ValidationError({
-          message: "Una de las fotos supera el tamaño máximo permitido.",
+          message: COPY_ERRORS.photoTooLarge,
         })
       );
     }
@@ -1222,13 +1231,13 @@ const requireTrimmed = (
   const trimmed = raw.trim();
   if (trimmed.length === 0) {
     return Effect.fail(
-      new ValidationError({ message: `${label} is required` })
+      new ValidationError({ message: formatRequiredFieldError(label) })
     );
   }
   if (trimmed.length > maxLen) {
     return Effect.fail(
       new ValidationError({
-        message: `${label} must be ${maxLen} characters or fewer`,
+        message: formatMaxLengthError(label, maxLen),
       })
     );
   }
@@ -1244,7 +1253,7 @@ const optionalTrimmed = (
   if (trimmed.length > maxLen) {
     return Effect.fail(
       new ValidationError({
-        message: `${label} must be ${maxLen} characters or fewer`,
+        message: formatMaxLengthError(label, maxLen),
       })
     );
   }
@@ -1271,7 +1280,7 @@ const requireNonNegativeInt = (
   if (!Number.isSafeInteger(value) || value < 0) {
     return Effect.fail(
       new ValidationError({
-        message: `${label} must be a non-negative integer`,
+        message: formatNonNegativeIntError(label),
       })
     );
   }
@@ -1284,7 +1293,7 @@ const requirePositiveInt = (
 ): Effect.Effect<number, ValidationError> => {
   if (!Number.isSafeInteger(value) || value <= 0) {
     return Effect.fail(
-      new ValidationError({ message: `${label} must be greater than zero` })
+      new ValidationError({ message: formatPositiveIntError(label) })
     );
   }
   return Effect.succeed(value);
@@ -1857,22 +1866,22 @@ const makeD1Service = (
       for (const line of lines) {
         const materialId = yield* requireTrimmed(
           line.materialId,
-          "Material ID",
+          "Insumo",
           100
         );
         if (seen.has(materialId)) {
           return yield* new ValidationError({
-            message: `Duplicate material "${materialId}" in recipe`,
+            message: COPY_ERRORS.duplicateRecipeMaterial,
           });
         }
         seen.add(materialId);
         const qtyPerUnitMillis = yield* requirePositiveInt(
           line.qtyPerUnitMillis,
-          "Quantity per unit"
+          "Cantidad por pieza"
         );
         const notes = yield* optionalTrimmed(
           line.notes,
-          "Line notes",
+          "Notas del insumo",
           MAX_NOTES_LEN
         );
         normalized.push({ materialId, qtyPerUnitMillis, notes });
@@ -2079,7 +2088,7 @@ const makeD1Service = (
       Effect.gen(function* () {
         const name = yield* requireTrimmed(
           input.name,
-          "Material name",
+          "Nombre del insumo",
           MAX_NAME_LEN
         );
         const existingSuppliers = yield* loadSuppliers;
@@ -2089,24 +2098,24 @@ const makeD1Service = (
         );
         const supplierCode = yield* optionalTrimmed(
           input.supplierCode,
-          "Supplier code",
+          "Código del local",
           MAX_CODE_LEN
         );
         const stockQtyMillis = yield* requireNonNegativeInt(
           input.stockQtyMillis,
-          "Initial stock"
+          "Stock inicial"
         );
         const lowStockThresholdMillis = yield* requireNonNegativeInt(
           input.lowStockThresholdMillis,
-          "Low-stock threshold"
+          "Aviso de stock bajo"
         );
         const currentUnitCostMicros = yield* requireNonNegativeInt(
           input.currentUnitCostMicros,
-          "Unit cost"
+          "Precio por unidad"
         );
         const notes = yield* optionalTrimmed(
           input.notes,
-          "Notes",
+          "Notas",
           MAX_NOTES_LEN
         );
         let normalizedPhoto: {
@@ -2174,7 +2183,7 @@ const makeD1Service = (
                   unit_cost_micros, reference_id, notes, created_at
                 ) VALUES (
                   ${movId}, ${id}, ${"initial"}, ${stockQtyMillis}, ${stockQtyMillis},
-                  ${currentUnitCostMicros}, ${null}, ${"Opening stock"}, ${createdAt}
+                  ${currentUnitCostMicros}, ${null}, ${""}, ${createdAt}
                 )
               `
             );
@@ -2225,7 +2234,7 @@ const makeD1Service = (
         if (input.name !== undefined) {
           name = yield* requireTrimmed(
             input.name,
-            "Material name",
+            "Nombre del insumo",
             MAX_NAME_LEN
           );
         }
@@ -2243,7 +2252,7 @@ const makeD1Service = (
         if (input.supplierCode !== undefined) {
           supplierCode = yield* optionalTrimmed(
             input.supplierCode,
-            "Supplier code",
+            "Código del local",
             MAX_CODE_LEN
           );
         }
@@ -2251,19 +2260,19 @@ const makeD1Service = (
         if (input.lowStockThresholdMillis !== undefined) {
           lowStockThresholdMillis = yield* requireNonNegativeInt(
             input.lowStockThresholdMillis,
-            "Low-stock threshold"
+            "Aviso de stock bajo"
           );
         }
         let { currentUnitCostMicros } = existing;
         if (input.currentUnitCostMicros !== undefined) {
           currentUnitCostMicros = yield* requireNonNegativeInt(
             input.currentUnitCostMicros,
-            "Unit cost"
+            "Precio por unidad"
           );
         }
         let { notes } = existing;
         if (input.notes !== undefined) {
-          notes = yield* optionalTrimmed(input.notes, "Notes", MAX_NOTES_LEN);
+          notes = yield* optionalTrimmed(input.notes, "Notas", MAX_NOTES_LEN);
         }
         let photoAction:
           | { readonly kind: "keep" }
@@ -2548,7 +2557,7 @@ const makeD1Service = (
       Effect.gen(function* () {
         const replacementId = yield* requireTrimmed(
           input.replacementMaterialId,
-          "Replacement material ID",
+          "Insumo de reemplazo",
           100
         );
         if (replacementId === id) {
@@ -2570,11 +2579,7 @@ const makeD1Service = (
 
         const quantityByDesign = new Map<string, number>();
         for (const entry of input.designQuantities ?? []) {
-          const designId = yield* requireTrimmed(
-            entry.designId,
-            "Design ID",
-            100
-          );
+          const designId = yield* requireTrimmed(entry.designId, "Modelo", 100);
           if (quantityByDesign.has(designId)) {
             return yield* new ValidationError({
               message: `Cantidad duplicada para el modelo "${designId}".`,
@@ -2582,7 +2587,7 @@ const makeD1Service = (
           }
           const qtyPerUnitMillis = yield* requirePositiveInt(
             entry.qtyPerUnitMillis,
-            "Quantity per unit"
+            "Cantidad por pieza"
           );
           quantityByDesign.set(designId, qtyPerUnitMillis);
         }
@@ -2656,7 +2661,7 @@ const makeD1Service = (
           if (row.existing_target_qty_per_unit_millis !== null) {
             yield* requirePositiveInt(
               row.existing_target_qty_per_unit_millis + effectiveQtyMillis,
-              "Combined quantity per unit"
+              "Cantidad total por pieza"
             );
           }
           if (
@@ -2665,7 +2670,11 @@ const makeD1Service = (
               .length > MAX_NOTES_LEN
           ) {
             return yield* new ValidationError({
-              message: `Las notas combinadas en «${row.design_name}» superan los ${MAX_NOTES_LEN} caracteres. Acortalas en el modelo antes de reemplazar el insumo.`,
+              message: formatMergedNotesOverflowError(
+                MAX_NOTES_LEN,
+                row.design_name,
+                existing.name
+              ),
             });
           }
           swapPlans.push({
@@ -2804,7 +2813,7 @@ const makeD1Service = (
               if (err.message.includes("recipe_lines.notes")) {
                 return Effect.fail(
                   new ValidationError({
-                    message: `Las notas combinadas superan los ${MAX_NOTES_LEN} caracteres. Acortalas en el modelo antes de reemplazar el insumo.`,
+                    message: formatMergedNotesOverflowError(MAX_NOTES_LEN),
                   })
                 );
               }
@@ -2853,7 +2862,7 @@ const makeD1Service = (
         const existing = yield* getMaterialEffect(materialId);
         const quantityMillis = yield* requirePositiveInt(
           input.quantityMillis,
-          "Purchase quantity"
+          "Cantidad comprada"
         );
         const totalCostMicros = yield* requireSafeMoneyMicros(
           input.totalCostMicros,
@@ -2861,17 +2870,13 @@ const makeD1Service = (
         );
         const notes = yield* optionalTrimmed(
           input.notes,
-          "Notes",
+          "Notas",
           MAX_NOTES_LEN
         );
         const supplierName =
           input.supplierName === undefined
             ? existing.supplierName
-            : yield* requireTrimmed(
-                input.supplierName,
-                "Supplier name",
-                MAX_NAME_LEN
-              );
+            : yield* requireTrimmed(input.supplierName, "Local", MAX_NAME_LEN);
 
         const newUnitCostMicros = Math.round(
           (totalCostMicros * 1000) / quantityMillis
@@ -2959,7 +2964,7 @@ const makeD1Service = (
         }
         const notes = yield* requireTrimmed(
           input.notes,
-          "Adjustment reason",
+          "Motivo del ajuste",
           MAX_NOTES_LEN
         );
         const movId = yield* makeId("mov");
@@ -2992,7 +2997,7 @@ const makeD1Service = (
               err.message.includes("CHECK constraint")
                 ? Effect.fail(
                     new ValidationError({
-                      message: "Adjustment would make stock negative",
+                      message: COPY_ERRORS.adjustmentNegativeStock,
                     })
                   )
                 : Effect.fail(err)
@@ -3076,13 +3081,17 @@ const makeD1Service = (
       Effect.gen(function* () {
         const name = yield* requireTrimmed(
           input.name,
-          "Design name",
+          "Nombre del modelo",
           MAX_NAME_LEN
         );
-        const sku = yield* optionalTrimmed(input.sku, "SKU", MAX_CODE_LEN);
+        const sku = yield* optionalTrimmed(
+          input.sku,
+          "Código del modelo",
+          MAX_CODE_LEN
+        );
         const notes = yield* optionalTrimmed(
           input.notes,
-          "Notes",
+          "Notas",
           MAX_NOTES_LEN
         );
         const existingCustomTypes = yield* loadCustomDesignTypes;
@@ -3097,7 +3106,7 @@ const makeD1Service = (
         ) {
           wholesalePriceMicros = yield* requireNonNegativeInt(
             input.wholesalePriceMicros,
-            "Wholesale price"
+            "Precio de venta a local"
           );
         }
         const retailPriceMicros =
@@ -3105,7 +3114,7 @@ const makeD1Service = (
             ? null
             : yield* requireNonNegativeInt(
                 input.retailPriceMicros,
-                "Retail price"
+                "Precio de venta directa"
               );
         const normalizedRecipe = input.recipe
           ? yield* validateAndNormalizeRecipeLines(input.recipe)
@@ -3120,7 +3129,7 @@ const makeD1Service = (
         }
         if (requestedCopyIds.length > MAX_DESIGN_PHOTOS) {
           return yield* new ValidationError({
-            message: `Up to ${MAX_DESIGN_PHOTOS} photos are allowed per design`,
+            message: `Podés subir hasta ${MAX_DESIGN_PHOTOS} fotos por modelo.`,
           });
         }
         const copiedPhotos: Array<{
@@ -3232,15 +3241,23 @@ const makeD1Service = (
         const name =
           input.name === undefined
             ? existing.name
-            : yield* requireTrimmed(input.name, "Design name", MAX_NAME_LEN);
+            : yield* requireTrimmed(
+                input.name,
+                "Nombre del modelo",
+                MAX_NAME_LEN
+              );
         const sku =
           input.sku === undefined
             ? existing.sku
-            : yield* optionalTrimmed(input.sku, "SKU", MAX_CODE_LEN);
+            : yield* optionalTrimmed(
+                input.sku,
+                "Código del modelo",
+                MAX_CODE_LEN
+              );
         const notes =
           input.notes === undefined
             ? existing.notes
-            : yield* optionalTrimmed(input.notes, "Notes", MAX_NOTES_LEN);
+            : yield* optionalTrimmed(input.notes, "Notas", MAX_NOTES_LEN);
         let { category } = existing;
         let isCustomCategory = false;
         if (input.category !== undefined) {
@@ -3257,7 +3274,7 @@ const makeD1Service = (
         } else if (input.wholesalePriceMicros !== undefined) {
           wholesalePriceMicros = yield* requireNonNegativeInt(
             input.wholesalePriceMicros,
-            "Wholesale price"
+            "Precio de venta a local"
           );
         }
         let { retailPriceMicros } = existing;
@@ -3266,7 +3283,7 @@ const makeD1Service = (
         } else if (input.retailPriceMicros !== undefined) {
           retailPriceMicros = yield* requireNonNegativeInt(
             input.retailPriceMicros,
-            "Retail price"
+            "Precio de venta directa"
           );
         }
         const updatedAt = yield* nowIso;
@@ -3892,11 +3909,11 @@ const makeD1Service = (
       Effect.gen(function* () {
         const quantityBuilt = yield* requirePositiveInt(
           input.quantityBuilt,
-          "Quantity built"
+          "Cantidad armada"
         );
         const notes = yield* optionalTrimmed(
           input.notes,
-          "Build notes",
+          "Notas del armado",
           MAX_NOTES_LEN
         );
         const designWrap = yield* getDesignWithRecipeEffect(input.designId);
@@ -3936,7 +3953,7 @@ const makeD1Service = (
           if (!material) {
             shortages.push({
               materialId: line.materialId,
-              materialName: "Missing material",
+              materialName: COPY_FALLBACKS.missingMaterial,
               unit: "pcs",
               requiredMillis,
               availableMillis: 0,
@@ -4080,7 +4097,7 @@ const makeD1Service = (
         const createdOpt = yield* getBuildByIdEffect(buildId);
         if (Option.isNone(createdOpt)) {
           return yield* new DbQueryError({
-            message: "Created build could not be read back",
+            message: COPY_ERRORS.buildReadBackFailed,
           });
         }
         return createdOpt.value;
@@ -4106,7 +4123,7 @@ const makeD1Service = (
             : 0;
           if (availableQty < build.finishedStockAdded) {
             return yield* new InsufficientFinishedStockError({
-              message: `No se puede anular este armado de «${build.designName}» porque parte de esas piezas ya se vendieron o salieron del stock (tenés ${availableQty} en stock).`,
+              message: `No se puede anular este armado de «${build.designName}» porque parte de esas piezas ya se vendieron o salieron del stock (tenés ${availableQty} en taller).`,
               designId: build.designId,
               availableQty,
               requestedQty: build.finishedStockAdded,
@@ -4146,7 +4163,7 @@ const makeD1Service = (
                   unit_cost_micros, reference_id, notes, created_at
                 )
                 SELECT ${movId}, id, ${"build_void"}, ${snap.qtyDeductedMillis}, stock_qty_millis,
-                       ${snap.unitCostMicros}, ${buildId}, ${`Void build of ${build.designName}`}, ${voidedAt}
+                       ${snap.unitCostMicros}, ${buildId}, ${`Armado deshecho: ${build.designName}`}, ${voidedAt}
                 FROM materials
                 WHERE id = ${snap.materialId}
               `
@@ -4194,7 +4211,7 @@ const makeD1Service = (
                     ? fresh.design.finishedStockQty
                     : 0;
                   return yield* new InsufficientFinishedStockError({
-                    message: `No se puede anular este armado de «${build.designName}» porque parte de esas piezas ya se vendieron o salieron del stock (tenés ${availableQty} en stock).`,
+                    message: `No se puede anular este armado de «${build.designName}» porque parte de esas piezas ya se vendieron o salieron del stock (tenés ${availableQty} en taller).`,
                     designId: build.designId,
                     availableQty,
                     requestedQty: build.finishedStockAdded,
@@ -4443,7 +4460,7 @@ const makeD1Service = (
             : designWrap.design.finishedStockQty;
         if (currentAvailable < quantitySold) {
           const locationLabel =
-            stockSource === "local" ? "en el local" : "en stock";
+            stockSource === "local" ? "en el local" : "en taller";
           return yield* new InsufficientFinishedStockError({
             message: `No hay suficiente stock de «${designWrap.design.name}» (tenés ${currentAvailable} ${locationLabel})`,
             designId: designWrap.design.id,
@@ -4540,7 +4557,7 @@ const makeD1Service = (
                       : fresh.design.finishedStockQty;
                 }
                 const locationLabel =
-                  stockSource === "local" ? "en el local" : "en stock";
+                  stockSource === "local" ? "en el local" : "en taller";
                 return yield* new InsufficientFinishedStockError({
                   message: `No hay suficiente stock de «${designWrap.design.name}» (tenés ${availableQty} ${locationLabel})`,
                   designId: designWrap.design.id,
@@ -4745,7 +4762,7 @@ const makeD1Service = (
         const projected = designWrap.design.finishedStockQty + input.deltaQty;
         if (projected < 0) {
           return yield* new InsufficientFinishedStockError({
-            message: `No podés restar ${Math.abs(input.deltaQty)} de «${designWrap.design.name}» (tenés ${designWrap.design.finishedStockQty} en stock)`,
+            message: `No podés restar ${Math.abs(input.deltaQty)} de «${designWrap.design.name}» (tenés ${designWrap.design.finishedStockQty} en taller)`,
             designId: designWrap.design.id,
             availableQty: designWrap.design.finishedStockQty,
             requestedQty: Math.abs(input.deltaQty),
@@ -4806,7 +4823,7 @@ const makeD1Service = (
                 );
                 const availableQty = fresh ? fresh.design.finishedStockQty : 0;
                 return yield* new InsufficientFinishedStockError({
-                  message: `No podés restar ${Math.abs(input.deltaQty)} de «${designWrap.design.name}» (tenés ${availableQty} en stock)`,
+                  message: `No podés restar ${Math.abs(input.deltaQty)} de «${designWrap.design.name}» (tenés ${availableQty} en taller)`,
                   designId,
                   availableQty,
                   requestedQty: Math.abs(input.deltaQty),
@@ -4833,8 +4850,7 @@ const makeD1Service = (
         );
         if (Option.isNone(adjustmentRow)) {
           return yield* new DbQueryError({
-            message:
-              "Finished stock adjustment succeeded but could not be read back",
+            message: COPY_ERRORS.adjustmentReadBackFailed,
           });
         }
         return {
@@ -5982,25 +5998,126 @@ const makeD1Service = (
   };
 };
 
+const SAFE_DB_QUERY_MESSAGES = new Set<string>([
+  COPY_ERRORS.buildReadBackFailed,
+  COPY_ERRORS.adjustmentReadBackFailed,
+]);
+
+const sanitizeDbQueryError = (err: DbQueryError): DbQueryError => {
+  if (SAFE_DB_QUERY_MESSAGES.has(err.message)) {
+    return err;
+  }
+  console.error("[warehouse] DbQueryError:", err.message);
+  return new DbQueryError({ message: COPY_ERRORS.serverError });
+};
+
+const sanitizeDbEffect = <A, E, R>(
+  eff: Effect.Effect<A, E, R>
+): Effect.Effect<A, E, R> =>
+  eff.pipe(
+    Effect.mapError((failure) => {
+      if (failure instanceof DbQueryError) {
+        return sanitizeDbQueryError(failure) as E;
+      }
+      return failure;
+    })
+  );
+
+const sanitizeDbService = (service: DbService): DbService => ({
+  ping: sanitizeDbEffect(service.ping),
+  createSession: (input) => sanitizeDbEffect(service.createSession(input)),
+  getSessionByTokenHash: (tokenHash) =>
+    sanitizeDbEffect(service.getSessionByTokenHash(tokenHash)),
+  touchSession: (tokenHash, lastSeenAt, expiresAt) =>
+    sanitizeDbEffect(service.touchSession(tokenHash, lastSeenAt, expiresAt)),
+  deleteSession: (tokenHash) =>
+    sanitizeDbEffect(service.deleteSession(tokenHash)),
+  listMaterials: (filter) => sanitizeDbEffect(service.listMaterials(filter)),
+  getMaterial: (id) => sanitizeDbEffect(service.getMaterial(id)),
+  createMaterial: (input) => sanitizeDbEffect(service.createMaterial(input)),
+  updateMaterial: (id, input) =>
+    sanitizeDbEffect(service.updateMaterial(id, input)),
+  recordPurchase: (materialId, input) =>
+    sanitizeDbEffect(service.recordPurchase(materialId, input)),
+  recordAdjustment: (materialId, input) =>
+    sanitizeDbEffect(service.recordAdjustment(materialId, input)),
+  getMaterialHistory: (materialId) =>
+    sanitizeDbEffect(service.getMaterialHistory(materialId)),
+  getMaterialPhotoBinary: (photoId) =>
+    sanitizeDbEffect(service.getMaterialPhotoBinary(photoId)),
+  deleteMaterial: (id) => sanitizeDbEffect(service.deleteMaterial(id)),
+  replaceAndDeleteMaterial: (id, input) =>
+    sanitizeDbEffect(service.replaceAndDeleteMaterial(id, input)),
+  listSuppliers: sanitizeDbEffect(service.listSuppliers),
+  addSupplier: (name) => sanitizeDbEffect(service.addSupplier(name)),
+  listDesigns: sanitizeDbEffect(service.listDesigns),
+  getDesignWithRecipe: (id) =>
+    sanitizeDbEffect(service.getDesignWithRecipe(id)),
+  createDesign: (input) => sanitizeDbEffect(service.createDesign(input)),
+  updateDesign: (id, input) =>
+    sanitizeDbEffect(service.updateDesign(id, input)),
+  saveRecipe: (designId, lines) =>
+    sanitizeDbEffect(service.saveRecipe(designId, lines)),
+  getDesignPhotoBinary: (photoId) =>
+    sanitizeDbEffect(service.getDesignPhotoBinary(photoId)),
+  addDesignPhotos: (designId, photos) =>
+    sanitizeDbEffect(service.addDesignPhotos(designId, photos)),
+  deleteDesignPhoto: (designId, photoId) =>
+    sanitizeDbEffect(service.deleteDesignPhoto(designId, photoId)),
+  listDesignTypes: sanitizeDbEffect(service.listDesignTypes),
+  addDesignType: (name) => sanitizeDbEffect(service.addDesignType(name)),
+  getWorkspaceSnapshot: sanitizeDbEffect(service.getWorkspaceSnapshot),
+  getForecastSnapshot: sanitizeDbEffect(service.getForecastSnapshot),
+  computeBatchPlan: (targets) =>
+    sanitizeDbEffect(service.computeBatchPlan(targets)),
+  listBuilds: (limit, cursor) =>
+    sanitizeDbEffect(service.listBuilds(limit, cursor)),
+  logBuild: (input) => sanitizeDbEffect(service.logBuild(input)),
+  voidBuild: (buildId) => sanitizeDbEffect(service.voidBuild(buildId)),
+  listSales: (options) => sanitizeDbEffect(service.listSales(options)),
+  getSalesAggregates: sanitizeDbEffect(service.getSalesAggregates),
+  recordSale: (input) => sanitizeDbEffect(service.recordSale(input)),
+  voidSale: (saleId) => sanitizeDbEffect(service.voidSale(saleId)),
+  adjustFinishedStock: (designId, input) =>
+    sanitizeDbEffect(service.adjustFinishedStock(designId, input)),
+  transferLocalStock: (input) =>
+    sanitizeDbEffect(service.transferLocalStock(input)),
+  listCommissions: (options) =>
+    sanitizeDbEffect(service.listCommissions(options)),
+  createCommission: (input) =>
+    sanitizeDbEffect(service.createCommission(input)),
+  buildCommission: (commissionId) =>
+    sanitizeDbEffect(service.buildCommission(commissionId)),
+  deliverCommission: (commissionId, input) =>
+    sanitizeDbEffect(service.deliverCommission(commissionId, input)),
+  cancelCommission: (commissionId) =>
+    sanitizeDbEffect(service.cancelCommission(commissionId)),
+  listExpenses: (options) => sanitizeDbEffect(service.listExpenses(options)),
+  createExpense: (input) => sanitizeDbEffect(service.createExpense(input)),
+  voidExpense: (expenseId) => sanitizeDbEffect(service.voidExpense(expenseId)),
+});
+
 export class Db extends Context.Service<Db, DbService>()("Db") {
   static readonly fromD1 = (db: D1Database): Layer.Layer<Db> =>
     Layer.succeed(
       Db,
-      makeD1Service(() => Effect.succeed(db))
+      sanitizeDbService(makeD1Service(() => Effect.succeed(db)))
     );
 
   static readonly cloudflareLayer: Layer.Layer<Db> = Layer.succeed(
     Db,
-    makeD1Service(() =>
-      Effect.gen(function* () {
-        const db = yield* Effect.promise(async () => await readDbBinding());
-        if (!db) {
-          return yield* new DbUnavailableError({
-            message: "D1 binding DB is not available",
-          });
-        }
-        return db;
-      })
+    sanitizeDbService(
+      makeD1Service(() =>
+        Effect.gen(function* () {
+          const db = yield* Effect.promise(async () => await readDbBinding());
+          if (!db) {
+            return yield* new DbUnavailableError({
+              message: COPY_ERRORS.dbUnavailable,
+            });
+          }
+          return db;
+        })
+      )
     )
   );
 }

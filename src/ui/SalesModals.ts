@@ -3,6 +3,8 @@ import type { Html } from "@effect/ui/html";
 import { Option } from "effect";
 
 import {
+  MAX_NAME_LEN,
+  MAX_NOTES_LEN,
   SHOP_EXPENSE_CATEGORY_LABELS,
   formatMoneyMicros,
   formatQtyWithUnit,
@@ -20,9 +22,45 @@ import {
   formatMaterialOptionLabel,
   parseStrictPositiveInt,
   toCostMicrosChecked,
+  toQtyMillisChecked,
   type CommissionFormState,
   type ViewModel,
 } from "./model.ts";
+import { renderRequiredLabel } from "./shared.ts";
+
+const computeCommissionMissingFields = (
+  form: CommissionFormState,
+  qtyOpt: Option.Option<number>,
+  unitPriceOpt: Option.Option<number>
+): ReadonlyArray<string> => {
+  const missing: Array<string> = [];
+  if (form.clientName.trim().length === 0) missing.push("clienta");
+  if (form.kind === "custom" && form.title.trim().length === 0) {
+    missing.push("descripción");
+  }
+  if (Option.isNone(qtyOpt)) missing.push("cantidad");
+  if (Option.isNone(unitPriceOpt)) missing.push("precio unitario");
+  if (form.kind === "custom") {
+    const pendingMatId = form.addMaterialId.trim();
+    const pendingQtyRaw = form.addQty.trim();
+    if (pendingMatId.length > 0 && pendingQtyRaw.length === 0) {
+      missing.push("cantidad del insumo elegido");
+    } else if (
+      pendingMatId.length > 0 &&
+      Option.isNone(toQtyMillisChecked(pendingQtyRaw))
+    ) {
+      missing.push("cantidad del insumo elegido");
+    } else if (pendingMatId.length === 0 && pendingQtyRaw.length > 0) {
+      missing.push("insumo para esa cantidad");
+    }
+    if (
+      form.materials.some((line) => Option.isNone(toQtyMillisChecked(line.qty)))
+    ) {
+      missing.push("cantidades de insumos");
+    }
+  }
+  return missing;
+};
 
 export const hasStaleRefresh = (model: ViewModel): boolean =>
   Boolean(model.staleRefreshError);
@@ -328,6 +366,7 @@ export function renderLocalTransferModal(
               onUpdate: ({ value }) =>
                 AppMessage.UpdatedLocalTransferNotes({ value }),
             })
+              .attr("maxlength", String(MAX_NOTES_LEN))
               .attr(
                 "placeholder",
                 isToLocal
@@ -351,9 +390,19 @@ export function renderLocalTransferModal(
                   h.span
                     .class("text-muted-foreground")
                     .children(
-                      `Valor est. ${formatMoneyMicros(totalSelectedValueMicros)}`
+                      `Valor estimado ${formatMoneyMicros(totalSelectedValueMicros)}`
                     )
                 )
+            : null,
+
+          eligibleDesigns.length > 0 &&
+            totalSelectedUnits <= 0 &&
+            !hasOverLimit &&
+            !model.busy &&
+            !hasStaleRefresh(model)
+            ? h.p
+                .class("text-xs text-muted-foreground")
+                .children("Elegí al menos 1 pieza para mover.")
             : null,
 
           renderModalErrorBanner(h, model),
@@ -445,6 +494,11 @@ const renderCustomCommissionMaterialPicker = (
                           value,
                         }),
                     })
+                      .attr(
+                        "aria-label",
+                        mat ? `Cantidad de ${mat.name}` : "Cantidad del insumo"
+                      )
+                      .attr("aria-required", "true")
                       .attr("type", "number")
                       .attr("step", "any")
                       .attr("min", "0")
@@ -469,38 +523,62 @@ const renderCustomCommissionMaterialPicker = (
         : null,
 
       h.div.class("relative space-y-2").children(
-        h.div.class("flex items-center gap-2").children(
-          Input(h, {
-            props: { value: form.addMaterialQuery, disabled: busy },
-            onUpdate: ({ value }) =>
-              AppMessage.UpdatedCommissionField({
-                field: "addMaterialQuery",
-                value,
-              }),
-          })
-            .on("focus", () => AppMessage.OpenedCommissionMaterialPicker())
-            .attr("placeholder", "Buscar insumo...")
-            .class(
-              `${ds.input.compact} min-h-9 flex-1 bg-surface px-2.5 text-xs`
-            ),
-          Input(h, {
-            props: { value: form.addQty, disabled: busy },
-            onUpdate: ({ value }) =>
-              AppMessage.UpdatedCommissionField({
-                field: "addQty",
-                value,
-              }),
-          })
-            .attr("type", "number")
-            .attr("step", "any")
-            .attr("min", "0")
-            .attr(
-              "placeholder",
-              selectedAddMat ? formatUnitShort(selectedAddMat.unit) : "Cant."
+        h.div.class("flex items-end gap-2").children(
+          h.label.class("block min-w-0 flex-1 space-y-1").children(
+            h.span
+              .class("block text-[11px] font-medium text-muted-foreground")
+              .children("Insumo"),
+            Input(h, {
+              props: { value: form.addMaterialQuery, disabled: busy },
+              onUpdate: ({ value }) =>
+                AppMessage.UpdatedCommissionField({
+                  field: "addMaterialQuery",
+                  value,
+                }),
+            })
+              .on("focus", () => AppMessage.OpenedCommissionMaterialPicker())
+              .attr("aria-label", "Insumo")
+              .attr("placeholder", "Buscar insumo...")
+              .class(
+                `${ds.input.compact} min-h-9 w-full bg-surface px-2.5 text-xs`
+              )
+          ),
+          h.label.class("block space-y-1").children(
+            h.span
+              .class("block text-[11px] font-medium text-muted-foreground")
+              .children(
+                form.addMaterialId.trim().length > 0
+                  ? renderRequiredLabel(h, "Cantidad")
+                  : "Cantidad"
+              ),
+            h.div.class("flex items-center gap-1").children(
+              Input(h, {
+                props: { value: form.addQty, disabled: busy },
+                onUpdate: ({ value }) =>
+                  AppMessage.UpdatedCommissionField({
+                    field: "addQty",
+                    value,
+                  }),
+              })
+                .attr("aria-label", "Cantidad de insumo")
+                .attr(
+                  "aria-required",
+                  form.addMaterialId.trim().length > 0 ? "true" : "false"
+                )
+                .attr("type", "number")
+                .attr("step", "any")
+                .attr("min", "0")
+                .attr("placeholder", "Ej: 1")
+                .class(
+                  `${ds.input.compact} min-h-9 w-18 bg-surface px-2 text-center text-xs tabular-nums`
+                ),
+              selectedAddMat
+                ? h.span
+                    .class("text-[11px] font-medium text-muted-foreground")
+                    .children(formatUnitShort(selectedAddMat.unit))
+                : null
             )
-            .class(
-              `${ds.input.compact} min-h-9 w-18 bg-surface px-2 text-center text-xs tabular-nums`
-            ),
+          ),
           Button(h, {
             props: {
               disabled:
@@ -628,13 +706,13 @@ export function renderCommissionModal(h: Html.H<AppMessage>, model: ViewModel) {
     manualCostMicros
   );
   const estimatedProfitMicros = totalPriceMicros - estimatedCostMicros;
+  const missingFields = computeCommissionMissingFields(
+    form,
+    qtyOpt,
+    unitPriceOpt
+  );
   const canSubmit =
-    !model.busy &&
-    !hasStaleRefresh(model) &&
-    form.clientName.trim().length > 0 &&
-    (form.kind === "catalog" || form.title.trim().length > 0) &&
-    Option.isSome(qtyOpt) &&
-    Option.isSome(unitPriceOpt);
+    !model.busy && !hasStaleRefresh(model) && missingFields.length === 0;
 
   return h.div
     .attr("role", "dialog")
@@ -687,7 +765,9 @@ export function renderCommissionModal(h: Html.H<AppMessage>, model: ViewModel) {
           ),
 
           h.label.class("block space-y-1 text-xs font-medium").children(
-            h.span.class("text-muted-foreground").children("Clienta"),
+            h.span
+              .class("text-muted-foreground")
+              .children(renderRequiredLabel(h, "Clienta")),
             Input(h, {
               props: { value: form.clientName, disabled: model.busy },
               onUpdate: ({ value }) =>
@@ -696,15 +776,21 @@ export function renderCommissionModal(h: Html.H<AppMessage>, model: ViewModel) {
                   value,
                 }),
             })
+              .attr("aria-label", "Clienta")
+              .attr("aria-required", "true")
+              .attr("maxlength", String(MAX_NAME_LEN))
               .attr("placeholder", "Ej: Martina G., Sofi de IG...")
               .class(`${ds.input.base} min-h-10 w-full px-3 text-sm`)
           ),
 
           form.kind === "catalog"
             ? h.label.class("block space-y-1 text-xs font-medium").children(
-                h.span.class("text-muted-foreground").children("Modelo"),
+                h.span
+                  .class("text-muted-foreground")
+                  .children(renderRequiredLabel(h, "Modelo")),
                 h.select
                   .attr("aria-label", "Modelo del encargo")
+                  .attr("aria-required", "true")
                   .prop("value", selectedDesign?.design.id ?? "")
                   .on("change", ({ value }) =>
                     AppMessage.UpdatedCommissionField({
@@ -730,7 +816,9 @@ export function renderCommissionModal(h: Html.H<AppMessage>, model: ViewModel) {
                 h.label.class("block space-y-1 text-xs font-medium").children(
                   h.span
                     .class("text-muted-foreground")
-                    .children("Descripción de la pieza"),
+                    .children(
+                      renderRequiredLabel(h, "Descripción de la pieza")
+                    ),
                   Input(h, {
                     props: { value: form.title, disabled: model.busy },
                     onUpdate: ({ value }) =>
@@ -739,6 +827,9 @@ export function renderCommissionModal(h: Html.H<AppMessage>, model: ViewModel) {
                         value,
                       }),
                   })
+                    .attr("aria-label", "Descripción de la pieza")
+                    .attr("aria-required", "true")
+                    .attr("maxlength", String(MAX_NAME_LEN))
                     .attr("placeholder", "Ej: Pulsera piedra verde + dije luna")
                     .class(`${ds.input.base} min-h-10 w-full px-3 text-sm`)
                 ),
@@ -757,7 +848,7 @@ export function renderCommissionModal(h: Html.H<AppMessage>, model: ViewModel) {
             h.label.class("block space-y-1 text-xs font-medium").children(
               h.span
                 .class("text-muted-foreground")
-                .children("Precio unitario ($)"),
+                .children(renderRequiredLabel(h, "Precio unitario ($)")),
               Input(h, {
                 props: { value: form.unitPrice, disabled: model.busy },
                 onUpdate: ({ value }) =>
@@ -766,6 +857,8 @@ export function renderCommissionModal(h: Html.H<AppMessage>, model: ViewModel) {
                     value,
                   }),
               })
+                .attr("aria-label", "Precio unitario ($)")
+                .attr("aria-required", "true")
                 .attr("type", "number")
                 .attr("step", "any")
                 .attr("min", "0")
@@ -775,7 +868,9 @@ export function renderCommissionModal(h: Html.H<AppMessage>, model: ViewModel) {
                 )
             ),
             h.label.class("block space-y-1 text-xs font-medium").children(
-              h.span.class("text-muted-foreground").children("Cantidad"),
+              h.span
+                .class("text-muted-foreground")
+                .children(renderRequiredLabel(h, "Cantidad de piezas")),
               Input(h, {
                 props: { value: form.quantity, disabled: model.busy },
                 onUpdate: ({ value }) =>
@@ -784,6 +879,8 @@ export function renderCommissionModal(h: Html.H<AppMessage>, model: ViewModel) {
                     value,
                   }),
               })
+                .attr("aria-label", "Cantidad de piezas")
+                .attr("aria-required", "true")
                 .attr("type", "number")
                 .attr("min", "1")
                 .attr("step", "1")
@@ -802,6 +899,7 @@ export function renderCommissionModal(h: Html.H<AppMessage>, model: ViewModel) {
               onUpdate: ({ value }) =>
                 AppMessage.UpdatedCommissionField({ field: "notes", value }),
             })
+              .attr("maxlength", String(MAX_NOTES_LEN))
               .attr("placeholder", "Ej: 42 cm, broche dorado, sin níquel...")
               .class(`${ds.input.base} min-h-10 w-full px-3 text-sm`)
           ),
@@ -824,7 +922,7 @@ export function renderCommissionModal(h: Html.H<AppMessage>, model: ViewModel) {
                 .children(
                   h.span
                     .class("text-muted-foreground")
-                    .children("Costo insumos est."),
+                    .children("Costo estimado de insumos"),
                   h.span
                     .class("text-muted-foreground")
                     .children(`−${formatMoneyMicros(estimatedCostMicros)}`)
@@ -836,7 +934,7 @@ export function renderCommissionModal(h: Html.H<AppMessage>, model: ViewModel) {
                 .children(
                   h.span
                     .class("font-semibold text-foreground")
-                    .children("Ganancia neta est."),
+                    .children("Ganancia neta estimada"),
                   h.span
                     .class(
                       `text-sm font-bold ${
@@ -850,6 +948,19 @@ export function renderCommissionModal(h: Html.H<AppMessage>, model: ViewModel) {
                     )
                 )
             ),
+
+          !canSubmit && !model.busy && !hasStaleRefresh(model)
+            ? h.p.class("text-xs text-muted-foreground").children(
+                (() => {
+                  const last = missingFields.at(-1) ?? "";
+                  const formatted =
+                    missingFields.length <= 1
+                      ? last
+                      : `${missingFields.slice(0, -1).join(", ")} y ${last}`;
+                  return `Completá ${formatted} para guardar el encargo.`;
+                })()
+              )
+            : null,
 
           renderModalErrorBanner(h, model),
 
@@ -916,24 +1027,33 @@ export function renderExpenseModal(h: Html.H<AppMessage>, model: ViewModel) {
           ),
 
           h.label.class("block space-y-1 text-xs font-medium").children(
-            h.span.class("text-muted-foreground").children("Descripción"),
+            h.span
+              .class("text-muted-foreground")
+              .children(renderRequiredLabel(h, "Descripción")),
             Input(h, {
               props: { value: form.title, disabled: model.busy },
               onUpdate: ({ value }) =>
                 AppMessage.UpdatedExpenseField({ field: "title", value }),
             })
+              .attr("aria-label", "Descripción")
+              .attr("aria-required", "true")
+              .attr("maxlength", String(MAX_NAME_LEN))
               .attr("placeholder", "Ej: Bolsitas y tarjetas, envío moto...")
               .class(`${ds.input.base} min-h-10 w-full px-3 text-sm`)
           ),
 
           h.div.class("grid grid-cols-2 gap-3").children(
             h.label.class("block space-y-1 text-xs font-medium").children(
-              h.span.class("text-muted-foreground").children("Monto ($)"),
+              h.span
+                .class("text-muted-foreground")
+                .children(renderRequiredLabel(h, "Monto ($)")),
               Input(h, {
                 props: { value: form.amount, disabled: model.busy },
                 onUpdate: ({ value }) =>
                   AppMessage.UpdatedExpenseField({ field: "amount", value }),
               })
+                .attr("aria-label", "Monto ($)")
+                .attr("aria-required", "true")
                 .attr("type", "number")
                 .attr("step", "any")
                 .attr("min", "0")
@@ -969,9 +1089,20 @@ export function renderExpenseModal(h: Html.H<AppMessage>, model: ViewModel) {
               onUpdate: ({ value }) =>
                 AppMessage.UpdatedExpenseField({ field: "notes", value }),
             })
-              .attr("placeholder", "Detalle opcional...")
+              .attr("maxlength", String(MAX_NOTES_LEN))
+              .attr("placeholder", "Ej: Pago en efectivo, Correo Argentino...")
               .class(`${ds.input.base} min-h-10 w-full px-3 text-sm`)
           ),
+
+          !model.busy &&
+            !hasStaleRefresh(model) &&
+            (form.title.trim().length === 0 || !amountValid)
+            ? h.p
+                .class("text-xs text-muted-foreground")
+                .children(
+                  "Completá la descripción y un monto mayor a 0 para guardar."
+                )
+            : null,
 
           renderModalErrorBanner(h, model),
 

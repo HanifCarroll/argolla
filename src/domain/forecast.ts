@@ -1,3 +1,4 @@
+import { COPY_FALLBACKS } from "../copy/esAr.ts";
 import {
   computeLineCostMicros,
   type BatchPlanResult,
@@ -49,8 +50,8 @@ export function computeDesignForecast(
     if (!material) {
       return {
         materialId: line.materialId,
-        materialName: "Missing material",
-        supplierName: "Unknown",
+        materialName: COPY_FALLBACKS.missingMaterial,
+        supplierName: COPY_FALLBACKS.unknownSupplier,
         supplierCode: "",
         unit: "pcs" as const,
         qtyPerUnitMillis: line.qtyPerUnitMillis,
@@ -172,8 +173,10 @@ export function computeBatchPlan(
 
       shortfalls.push({
         materialId,
-        materialName: material ? material.name : "Missing material",
-        supplierName: material ? material.supplierName : "Unknown",
+        materialName: material ? material.name : COPY_FALLBACKS.missingMaterial,
+        supplierName: material
+          ? material.supplierName
+          : COPY_FALLBACKS.unknownSupplier,
         supplierCode: material ? material.supplierCode : "",
         unit: material ? material.unit : "pcs",
         requiredMillis,

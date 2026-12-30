@@ -69,6 +69,10 @@ export const formatDesignCategoryLabel = (category: string): string =>
   BUILT_IN_DESIGN_CATEGORY_LABELS[category] ?? category;
 
 export const MAX_DESIGN_PHOTOS = 8;
+export const MAX_NAME_LEN = 120;
+export const MAX_CODE_LEN = 80;
+export const MAX_NOTES_LEN = 500;
+export const MAX_DESIGN_TYPE_LEN = 60;
 
 export const ALLOWED_DESIGN_PHOTO_MIME_TYPES = [
   "image/jpeg",
