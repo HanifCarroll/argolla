@@ -143,6 +143,12 @@ const TECHNICAL_ERROR_PATTERNS: ReadonlyArray<RegExp> = [
   /cannot read propert/iu,
   /is not defined/iu,
   /econnrefused/iu,
+  /unexpected end of json/iu,
+  /timed out/iu,
+  /network connection/iu,
+  /unknownerror:/iu,
+  /could not be read/iu,
+  /json parse/iu,
 ];
 
 export const normalizeUserErrorMessage = (

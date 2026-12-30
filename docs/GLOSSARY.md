@@ -2,6 +2,8 @@
 
 Warehouse replaces ambiguous words like "piece", "component", and "item" with canonical terms used consistently across the UI, database schema, HTTP API, and documentation.
 
+For Argentine Spanish (*Rioplatense*, *voseo*) UI copy rules, canonical screen wording, anti-vocabulary, and tone guidance, see [VOICE.md](./VOICE.md).
+
 | Canonical Term | Definition | Replaces | Examples |
 | --- | --- | --- | --- |
 | **Material** | A raw supply purchased from a supplier and tracked in inventory with one unit of measure (`pcs`, `strand`, `cm`, or `g`), one preferred supplier and store code, optional photo and notes, and a tracked unit cost. | item, component, part, supply | `6mm Freshwater Pearl` (`pcs`), `18k Gold Box Chain` (`cm`), `10mm Lobster Clasp` (`pcs`) |

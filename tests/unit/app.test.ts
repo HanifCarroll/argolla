@@ -8,6 +8,7 @@ import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vitest";
 
 import { App, AppMessage } from "../../src/App.ts";
+import { COPY_ERRORS } from "../../src/copy/esAr.ts";
 import { toCostMicros, toQtyMillis } from "../../src/domain/types.ts";
 import { AppRoute } from "../../src/routes.ts";
 import { injectRuntimeIntoHtml } from "../../src/server/html-runtime.ts";
@@ -20,6 +21,8 @@ import {
   LoadSalesCommand,
   AdjustFinishedStockCommand,
   CreateExpenseCommand,
+  DeleteDesignPhotoCommand,
+  DeliverCommissionCommand,
   RecordSaleCommand,
   RefreshWorkspaceCommand,
   VoidSaleCommand,
@@ -452,7 +455,7 @@ describe("Warehouse UI and PWA runtime", () => {
       },
       {
         url: "/login",
-        serverText: "Continuar con Google",
+        serverText: "Cerrar sesión",
       },
     ];
 
@@ -2097,7 +2100,9 @@ describe("Warehouse UI and PWA runtime", () => {
     // 1. /login and 404 routes must perform zero WorkspaceQuery fetches
     let unexpectedLoads = 0;
     const countingCommands = Layer.merge(
-      ClaspCommandsLayer.pipe(Layer.provide(ClaspClient.testLayer())),
+      ClaspCommandsLayer.pipe(
+        Layer.provide(ClaspClient.testLayer({ user: null }))
+      ),
       WorkspaceQuery.toLayer(() =>
         Effect.sync(() => {
           unexpectedLoads += 1;
@@ -3967,9 +3972,7 @@ describe("Warehouse UI and PWA runtime", () => {
         yield* play.click(HtmlLocator.role("tab", { name: "Vendidas (1)" }));
         yield* play.click(HtmlLocator.role("button", { name: "Anular" }));
         yield* play
-          .expect(
-            Locator.text("¿Anulás esta venta? Vuelven 1 pieza al taller.")
-          )
+          .expect(Locator.text("¿Anulás esta venta? Vuelve 1 pieza al taller."))
           .toExist();
         yield* play.click(
           HtmlLocator.role("button", { name: "Mantener venta" })
@@ -3982,6 +3985,13 @@ describe("Warehouse UI and PWA runtime", () => {
           HtmlLocator.role("button", { name: "Mantener gasto" })
         );
         yield* play.expect(Locator.text("Bolsitas")).toExist();
+        yield* play.click(HtmlLocator.role("button", { name: "Eliminar" }));
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Sí, eliminar gasto" })
+        );
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Sí, eliminar gasto" }))
+          .toBeAbsent();
       }).pipe(
         Effect.scoped,
         Effect.provide(
@@ -4008,7 +4018,7 @@ describe("Warehouse UI and PWA runtime", () => {
           })
         );
         yield* play
-          .expect(Locator.text("¿Seguro que querés eliminar esta foto?"))
+          .expect(Locator.text("¿Seguro que querés eliminar la foto 1?"))
           .toExist();
         yield* play.click(
           HtmlLocator.role("button", { name: "Mantener foto" })
@@ -4122,7 +4132,10 @@ describe("Warehouse UI and PWA runtime", () => {
     expect(notFoundRendered.html).toContain("Insumos");
     expect(notFoundRendered.html).toContain("Modelos");
 
-    // Login renders OAuth privacy reassurance and device-neutral copy
+    // Login renders OAuth privacy reassurance when signed out, and logout form when signed in
+    const anonLoginCmds = ClaspCommandsLayer.pipe(
+      Layer.provide(ClaspClient.testLayer({ user: null }))
+    );
     const loginRendered = await Effect.runPromise(
       ssr(App, Router.props(AppRoute), { budget: "300 millis" }).pipe(
         Effect.scoped,
@@ -4131,7 +4144,7 @@ describe("Warehouse UI and PWA runtime", () => {
             Router.memory({ routes: AppRoute, url: "/login" }),
             TestHost.layer(),
             TestClock.layer(),
-            emptyCmds
+            anonLoginCmds
           )
         )
       )
@@ -4140,6 +4153,36 @@ describe("Warehouse UI and PWA runtime", () => {
       "Usamos tu cuenta de Google solo para confirmar tu identidad. Nunca publicamos ni accedemos a tus archivos."
     );
     expect(loginRendered.html).toContain("en este dispositivo");
+    expect(loginRendered.html).not.toContain('action="/auth/logout"');
+
+    let wsLoadsOnLogin = 0;
+    const signedInLoginCmds = Layer.merge(
+      ClaspCommandsLayer.pipe(Layer.provide(ClaspClient.testLayer())),
+      WorkspaceQuery.toLayer(() =>
+        Effect.sync(() => {
+          wsLoadsOnLogin += 1;
+          return EMPTY_WORKSPACE;
+        })
+      )
+    );
+    const signedInRendered = await Effect.runPromise(
+      ssr(App, Router.props(AppRoute), { budget: "300 millis" }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/login" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            signedInLoginCmds
+          )
+        )
+      )
+    );
+    expect(wsLoadsOnLogin).toBe(0);
+    expect(signedInRendered.html).toContain("Ingresaste como");
+    expect(signedInRendered.html).toContain('method="post"');
+    expect(signedInRendered.html).toContain('action="/auth/logout"');
+    expect(signedInRendered.html).toContain("Cerrar sesión");
 
     // Insumos zero-search recovery + empty Lista de compras hides Ver qué comprar
     await Effect.runPromise(
@@ -4299,6 +4342,424 @@ describe("Warehouse UI and PWA runtime", () => {
             TestHost.layer(),
             TestClock.layer(),
             pendingSalesCmds
+          )
+        )
+      )
+    );
+  });
+
+  it("sanitizes browser transport, JSON, timeout, and unreadable-file errors without leaking English", async () => {
+    const origFetch = globalThis.fetch;
+    try {
+      const outcomes = await Effect.runPromise(
+        Effect.forEach(
+          [
+            [
+              async () =>
+                await Promise.resolve(
+                  Response.json(
+                    {
+                      _tag: "DbQueryError",
+                      message:
+                        "UnknownError: Failed to execute batch: Network connection lost.",
+                    },
+                    { status: 500 }
+                  )
+                ),
+              COPY_ERRORS.serverError,
+            ] as const,
+            [
+              async () =>
+                await Promise.resolve(
+                  new Response("{truncated", {
+                    status: 200,
+                    headers: { "content-type": "application/json" },
+                  })
+                ),
+              COPY_ERRORS.serverError,
+            ] as const,
+            [
+              async () =>
+                await Promise.resolve(new Response("", { status: 200 })),
+              COPY_ERRORS.serverError,
+            ] as const,
+            [
+              async () =>
+                await Promise.reject(
+                  new TypeError("The network connection was lost.")
+                ),
+              COPY_ERRORS.connectionFailed,
+            ] as const,
+            [
+              async () => await Promise.reject(new Error("signal timed out")),
+              COPY_ERRORS.connectionFailed,
+            ] as const,
+          ],
+          ([fn, expected]) =>
+            Effect.gen(function* () {
+              globalThis.fetch = fn as typeof fetch;
+              const client = yield* ClaspClient;
+              const err = yield* client.loadWorkspace.pipe(Effect.flip);
+              return { actual: err.message, expected };
+            }).pipe(Effect.provide(ClaspClient.browserLayer)),
+          { concurrency: 1 }
+        )
+      );
+      for (const { actual, expected } of outcomes) {
+        expect(actual).toBe(expected);
+      }
+
+      const unreadableFile = {
+        name: "broken.jpg",
+        type: "image/jpeg",
+        size: 100,
+        arrayBuffer: async () =>
+          await Promise.reject(
+            new Error("The requested file could not be read.")
+          ),
+      } as unknown as File;
+      const photoErr = await Effect.runPromise(
+        Effect.gen(function* () {
+          const client = yield* ClaspClient;
+          return yield* client
+            .preparePhotoFile(unreadableFile)
+            .pipe(Effect.flip);
+        }).pipe(Effect.provide(ClaspClient.browserLayer))
+      );
+      expect(photoErr.message).toBe(COPY_ERRORS.photoFallback);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it("clears confirmations on failed conflicting mutation, identifies multi-photo target, enforces maxlength=60 and distinct labels, and fixes singular/plural sale copy", async () => {
+    const deletedPhotoIds: Array<string> = [];
+    const multiPhotoDesign: WorkspaceSnapshot["designs"][number] = {
+      design: {
+        id: "des-r6",
+        name: "Collar Doble",
+        sku: "CD-1",
+        category: "necklace",
+        wholesalePriceMicros: toCostMicros(10_000),
+        retailPriceMicros: toCostMicros(20_000),
+        finishedStockQty: 2,
+        localStockQty: 2,
+        notes: "",
+        createdAt: "2026-12-01T00:00:00.000Z",
+        updatedAt: "2026-12-01T00:00:00.000Z",
+        archivedAt: null,
+      },
+      recipe: [],
+      photos: [
+        {
+          id: "pho-1",
+          designId: "des-r6",
+          mimeType: "image/jpeg",
+          sortOrder: 0,
+          url: "/api/design-photos/pho-1",
+          createdAt: "2026-12-01T00:00:00.000Z",
+        },
+        {
+          id: "pho-2",
+          designId: "des-r6",
+          mimeType: "image/jpeg",
+          sortOrder: 1,
+          url: "/api/design-photos/pho-2",
+          createdAt: "2026-12-01T00:00:00.000Z",
+        },
+      ],
+      unitCostMicros: toCostMicros(1000),
+      canBuild: 0,
+    };
+    const readyComm: WorkspaceSnapshot["commissions"][number] = {
+      id: "com-r5",
+      clientName: "Ana",
+      kind: "custom",
+      designId: null,
+      title: "Aro Luna",
+      quantity: 1,
+      unitPriceMicros: toCostMicros(10_000),
+      totalPriceMicros: toCostMicros(10_000),
+      estimatedCostMicros: toCostMicros(2000),
+      builtCostMicros: toCostMicros(2000),
+      materialsDeducted: true,
+      status: "ready",
+      saleId: null,
+      notes: "",
+      createdAt: "2026-12-20T12:00:00.000Z",
+      readyAt: "2026-12-20T13:00:00.000Z",
+      deliveredAt: null,
+      cancelledAt: null,
+      materials: [],
+    };
+    const localOneSale: WorkspaceSnapshot["sales"][number] = {
+      id: "sal-loc-1",
+      designId: "des-r6",
+      designName: "Collar Doble",
+      quantitySold: 1,
+      channel: "wholesale",
+      stockSource: "local",
+      commissionId: null,
+      clientName: "",
+      isCustom: false,
+      unitPriceMicros: toCostMicros(10_000),
+      totalRevenueMicros: toCostMicros(10_000),
+      unitCostMicros: toCostMicros(1000),
+      totalCostMicros: toCostMicros(1000),
+      notes: "",
+      soldAt: "2026-12-20T12:00:00.000Z",
+      status: "active",
+      voidedAt: null,
+    };
+    const studioTwoSale: WorkspaceSnapshot["sales"][number] = {
+      ...localOneSale,
+      id: "sal-stu-2",
+      quantitySold: 2,
+      channel: "direct",
+      stockSource: "studio",
+      unitPriceMicros: toCostMicros(20_000),
+      totalRevenueMicros: toCostMicros(40_000),
+      totalCostMicros: toCostMicros(2000),
+    };
+    const voidedSale: WorkspaceSnapshot["sales"][number] = {
+      ...localOneSale,
+      id: "sal-void-1",
+      status: "voided",
+      voidedAt: "2026-12-20T14:00:00.000Z",
+    };
+
+    const stockCmds = Layer.merge(
+      ClaspCommandsLayer.pipe(
+        Layer.provide(
+          ClaspClient.testLayer({
+            serverNowIso: "2026-12-21T12:00:00.000Z",
+            materials: [
+              {
+                id: "mat-r8",
+                name: "Perla 6 mm",
+                category: "pearl",
+                supplierName: "Once",
+                supplierCode: "P6",
+                unit: "pcs",
+                stockQtyMillis: toQtyMillis(50),
+                lowStockThresholdMillis: toQtyMillis(5),
+                currentUnitCostMicros: toCostMicros(100),
+                currency: "ARS",
+                notes: "",
+                photoUrl: null,
+                createdAt: "2026-12-01T00:00:00.000Z",
+                updatedAt: "2026-12-01T00:00:00.000Z",
+                archivedAt: null,
+              },
+            ],
+            designs: [multiPhotoDesign],
+            commissions: [readyComm],
+            sales: [localOneSale, voidedSale],
+            salesMonthlyRollups: [
+              {
+                monthKey: "2026-12",
+                channel: "direct",
+                saleCount: 1,
+                unitsSold: 2,
+                revenueMicros: toCostMicros(40_000),
+                costMicros: toCostMicros(2000),
+              },
+              {
+                monthKey: "2026-12",
+                channel: "wholesale",
+                saleCount: 1,
+                unitsSold: 1,
+                revenueMicros: toCostMicros(10_000),
+                costMicros: toCostMicros(1000),
+              },
+            ],
+          })
+        )
+      ),
+      DeliverCommissionCommand.toLayer(() =>
+        Effect.succeed({ ok: false as const, message: COPY_ERRORS.serverError })
+      )
+    );
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play.click(HtmlLocator.role("tab", { name: "Encargos (1)" }));
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Cancelar encargo" })
+        );
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Sí, cancelar encargo" }))
+          .toExist();
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Entregar y cobrar" })
+        );
+        yield* play.expect(Locator.text(COPY_ERRORS.serverError)).toExist();
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Sí, cancelar encargo" }))
+          .toBeAbsent();
+
+        yield* play.click(HtmlLocator.role("tab", { name: "Vendidas (3)" }));
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Anular" }))
+          .toHaveCount(1);
+        yield* play.click(HtmlLocator.role("button", { name: "Anular" }));
+        yield* play
+          .expect(Locator.text("¿Anulás esta venta? Vuelve 1 pieza al local."))
+          .toExist();
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Mantener venta" })
+        );
+
+        yield* play.click(HtmlLocator.role("tab", { name: /^Stock /u }));
+        yield* play.click(
+          HtmlLocator.role("checkbox", { name: /Ver sin stock/u })
+        );
+        yield* play.type(
+          HtmlLocator.role("searchbox", { name: /Buscar/u }),
+          "zzzzzz"
+        );
+        yield* play
+          .expect(Locator.text("Probá con otro nombre o limpiá la búsqueda."))
+          .toExist();
+
+        yield* play.click(HtmlLocator.role("tab", { name: "Encargos (1)" }));
+        yield* play.click(
+          HtmlLocator.role("button", { name: "+ Nuevo encargo" })
+        );
+        yield* play.click(HtmlLocator.role("button", { name: "A medida" }));
+        yield* play
+          .expect(
+            HtmlLocator.role("spinbutton", { name: "Cantidad de piezas" })
+          )
+          .toExist();
+        yield* play
+          .expect(
+            HtmlLocator.role("spinbutton", { name: "Cantidad de insumo" })
+          )
+          .toExist();
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/stock" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            stockCmds
+          )
+        )
+      )
+    );
+
+    const pluralStudioCmds = ClaspCommandsLayer.pipe(
+      Layer.provide(
+        ClaspClient.testLayer({
+          serverNowIso: "2026-12-21T12:00:00.000Z",
+          designs: [multiPhotoDesign],
+          sales: [studioTwoSale],
+          salesMonthlyRollups: [
+            {
+              monthKey: "2026-12",
+              channel: "direct",
+              saleCount: 1,
+              unitsSold: 2,
+              revenueMicros: toCostMicros(40_000),
+              costMicros: toCostMicros(2000),
+            },
+          ],
+        })
+      )
+    );
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play.click(HtmlLocator.role("tab", { name: "Vendidas (2)" }));
+        yield* play.click(HtmlLocator.role("button", { name: "Anular" }));
+        yield* play
+          .expect(
+            Locator.text("¿Anulás esta venta? Vuelven 2 piezas al taller.")
+          )
+          .toExist();
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/stock" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            pluralStudioCmds
+          )
+        )
+      )
+    );
+
+    const designCmds = Layer.merge(
+      ClaspCommandsLayer.pipe(
+        Layer.provide(
+          ClaspClient.testLayer({
+            designs: [multiPhotoDesign],
+          })
+        )
+      ),
+      DeleteDesignPhotoCommand.toLayer(({ photoId }) =>
+        Effect.sync(() => {
+          deletedPhotoIds.push(photoId);
+          return { ok: true as const, message: "Foto eliminada." };
+        })
+      )
+    );
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(App, Router.props(AppRoute));
+        yield* play.click(
+          HtmlLocator.role("button", { name: /Collar Doble/u })
+        );
+        yield* play.click(
+          HtmlLocator.role("button", {
+            name: "Eliminar foto 1 de Collar Doble",
+          })
+        );
+        yield* play
+          .expect(Locator.text("¿Seguro que querés eliminar la foto 1 de 2?"))
+          .toExist();
+        yield* play.click(
+          HtmlLocator.role("button", {
+            name: "Eliminar foto 2 de Collar Doble",
+          })
+        );
+        yield* play
+          .expect(Locator.text("¿Seguro que querés eliminar la foto 2 de 2?"))
+          .toExist();
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Sí, eliminar foto" })
+        );
+        expect(deletedPhotoIds).toEqual(["pho-2"]);
+
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Editar modelo" })
+        );
+        yield* play.change(
+          HtmlLocator.role("combobox", { name: /Tipo/u }),
+          "__custom__"
+        );
+        yield* play
+          .expect(
+            HtmlLocator.role("textbox", { name: "Nombre del nuevo tipo" })
+          )
+          .toHaveAttribute("maxlength", "60");
+        yield* play
+          .expect(
+            HtmlLocator.role("textbox", { name: "Nombre del nuevo tipo" })
+          )
+          .toHaveAttribute("aria-required", "true");
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            Router.memory({ routes: AppRoute, url: "/designs" }),
+            TestHost.layer(),
+            TestClock.layer(),
+            designCmds
           )
         )
       )

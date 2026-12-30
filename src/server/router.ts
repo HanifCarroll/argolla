@@ -828,6 +828,17 @@ const SecurityAndAuthMiddlewareLive = HttpRouter.middleware(
 
         authenticatedUser = Option.some(authResult.user);
         ({ refreshCookieHeader } = authResult);
+      } else if (url.pathname === "/login") {
+        const auth = yield* Auth;
+        const authResult = yield* auth
+          .authenticateRequest(webRequest)
+          .pipe(
+            Effect.orElseSucceed(() => ({ _tag: "Unauthenticated" as const }))
+          );
+        if (authResult._tag === "Authenticated") {
+          authenticatedUser = Option.some(authResult.user);
+          ({ refreshCookieHeader } = authResult);
+        }
       }
 
       let response = yield* httpEffect.pipe(

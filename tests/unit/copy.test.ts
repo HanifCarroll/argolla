@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -17,10 +18,30 @@ import {
   normalizeUserErrorMessage,
 } from "../../src/copy/esAr.ts";
 
-const BANNED_SENTINELS = /\b(?:TODO|TBD|FIXME)\b|Lorem ipsum|\[placeholder\]/iu;
+const BANNED_UPPERCASE_SENTINELS = /\b(?:TODO|TBD|FIXME)\b/u;
+const BANNED_PLACEHOLDER_SENTINELS = /lorem ipsum|\[placeholder\]/iu;
 
 const BANNED_TUTEO_LEAKS =
-  /\b(?:tú|contigo|puedes|tienes|quieres|añade|inicia sesión|terminés)\b/iu;
+  /(?<!\p{L})(?:tú|contigo|puedes|tienes|quieres|necesitas|intenta|añade|inicia sesión|terminés)(?!\p{L})/iu;
+
+const ENGLISH_LEAK_PATTERNS: ReadonlyArray<RegExp> = [
+  /\bis required\b/iu,
+  /\bnot found\b/iu,
+  /\bmust be greater than zero\b/iu,
+  /\bcannot be negative\b/iu,
+  /\bcross-(?:site|origin) mutation rejected\b/iu,
+  /\bmissing material\b/iu,
+  /\bopening stock\b/iu,
+  /\bvoid build of\b/iu,
+  /\bfailed to fetch\b/iu,
+];
+
+const TERMINOLOGY_DRIFT_PATTERNS: ReadonlyArray<RegExp> = [
+  /venta al local/iu,
+  /stock listo/iu,
+  /stock disponible/iu,
+  /\ben stock(?!\s+bajo)\b/iu,
+];
 
 const BANNED_LEGACY_STRINGS = [
   "Material not found",
@@ -53,9 +74,8 @@ const BANNED_LEGACY_STRINGS = [
   "Devuelto (Deshecho)",
   "Devuelto (Encargo cancelado)",
   "Valor est.",
-  "Costo insumos est.",
-  "Ganancia neta est.",
-  "Cambiar tema oscuro",
+  "Costo ins. est.",
+  "Ganancia est.",
   "Detalle opcional...",
 ] as const;
 
@@ -73,8 +93,112 @@ const collectTsFiles = (dir: string): ReadonlyArray<string> => {
   return out;
 };
 
-describe("es-AR copy catalog and fence", () => {
-  it("keeps all copy constants non-empty, sentinel-free, and in Rioplatense voseo", () => {
+const extractStringLiterals = (
+  sourceText: string,
+  fileName: string
+): ReadonlyArray<string> => {
+  const sourceFile = ts.createSourceFile(
+    fileName,
+    sourceText,
+    ts.ScriptTarget.Latest,
+    true,
+    ts.ScriptKind.TS
+  );
+  const literals: Array<string> = [];
+  const visit = (node: ts.Node) => {
+    if (
+      ts.isStringLiteral(node) ||
+      ts.isNoSubstitutionTemplateLiteral(node) ||
+      ts.isTemplateHead(node) ||
+      ts.isTemplateMiddle(node) ||
+      ts.isTemplateTail(node)
+    ) {
+      // Skip module specifiers on import/export declarations
+      const { parent } = node;
+      if (
+        (ts.isImportDeclaration(parent) || ts.isExportDeclaration(parent)) &&
+        parent.moduleSpecifier === node
+      ) {
+        return;
+      }
+      literals.push(node.text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return literals;
+};
+
+const isUiOrCopyFile = (relPath: string): boolean => {
+  const norm = relPath.replaceAll("\\", "/");
+  return (
+    norm === "src/App.ts" ||
+    norm.startsWith("src/ui/") ||
+    norm.startsWith("src/copy/") ||
+    norm.startsWith("src/services/") ||
+    norm.startsWith("src/server/") ||
+    norm.startsWith("src/domain/")
+  );
+};
+
+const findCopyViolations = (
+  text: string,
+  relPath: string
+): ReadonlyArray<string> => {
+  const violations: Array<string> = [];
+  const norm = relPath.replaceAll("\\", "/");
+  const trimmed = text.trim();
+  if (trimmed.length === 0) return violations;
+
+  // Skip regex/technical detector catalog entries inside src/copy/esAr.ts
+  // (their rendered user-facing values are checked separately).
+  for (const banned of BANNED_LEGACY_STRINGS) {
+    if (text.includes(banned)) {
+      violations.push(`${norm}: banned legacy string "${banned}"`);
+    }
+  }
+
+  for (const pattern of ENGLISH_LEAK_PATTERNS) {
+    if (
+      pattern.test(text) &&
+      !(norm === "src/server/router.ts" && trimmed === "Not Found")
+    ) {
+      violations.push(
+        `${norm}: English leak matching ${pattern} in "${trimmed}"`
+      );
+    }
+  }
+
+  if (isUiOrCopyFile(norm)) {
+    if (
+      BANNED_UPPERCASE_SENTINELS.test(text) ||
+      BANNED_PLACEHOLDER_SENTINELS.test(text)
+    ) {
+      violations.push(`${norm}: banned sentinel in "${trimmed}"`);
+    }
+    if (BANNED_TUTEO_LEAKS.test(text)) {
+      violations.push(`${norm}: off-voice tuteo/typo in "${trimmed}"`);
+    }
+    for (const pattern of TERMINOLOGY_DRIFT_PATTERNS) {
+      if (
+        pattern.test(text) &&
+        !(
+          norm === "src/ui/ShoppingList.ts" &&
+          trimmed.startsWith("¡Ya tenés todo en stock!")
+        )
+      ) {
+        violations.push(
+          `${norm}: terminology drift matching ${pattern} in "${trimmed}"`
+        );
+      }
+    }
+  }
+
+  return violations;
+};
+
+describe("es-AR copy catalog and AST fence", () => {
+  it("keeps all rendered copy catalog values non-empty, clean, and in Rioplatense voseo", () => {
     const entries: ReadonlyArray<readonly [string, string]> = [
       ...Object.entries(COPY_ERRORS),
       ...Object.entries(COPY_AUTH),
@@ -111,8 +235,7 @@ describe("es-AR copy catalog and fence", () => {
 
     for (const [key, value] of entries) {
       expect(value.trim().length, key).toBeGreaterThan(0);
-      expect(value, key).not.toMatch(BANNED_SENTINELS);
-      expect(value, key).not.toMatch(BANNED_TUTEO_LEAKS);
+      expect(findCopyViolations(value, `src/copy/esAr.ts#${key}`)).toEqual([]);
     }
   });
 
@@ -129,6 +252,15 @@ describe("es-AR copy catalog and fence", () => {
     expect(
       normalizeUserErrorMessage("SQLITE_CONSTRAINT: CHECK constraint failed")
     ).toBe(COPY_ERRORS.connectionFailed);
+    expect(normalizeUserErrorMessage("Unexpected end of JSON input")).toBe(
+      COPY_ERRORS.connectionFailed
+    );
+    expect(normalizeUserErrorMessage("signal timed out")).toBe(
+      COPY_ERRORS.connectionFailed
+    );
+    expect(
+      normalizeUserErrorMessage("The requested file could not be read.")
+    ).toBe(COPY_ERRORS.connectionFailed);
     expect(
       normalizeUserErrorMessage(
         "Completá «Nombre del insumo» antes de guardar."
@@ -139,24 +271,73 @@ describe("es-AR copy catalog and fence", () => {
     );
   });
 
-  it("prevents eliminated English leaks and off-voice regressions in src/", () => {
+  it("scans all src/ TypeScript literals including security, domain, and copy modules", () => {
     const targets = [
       path.resolve(process.cwd(), "src/App.ts"),
-      path.resolve(process.cwd(), "src/domain/forecast.ts"),
-      path.resolve(process.cwd(), "src/server/router.ts"),
-      ...collectTsFiles(path.resolve(process.cwd(), "src/ui")),
+      ...collectTsFiles(path.resolve(process.cwd(), "src/copy")),
+      ...collectTsFiles(path.resolve(process.cwd(), "src/domain")),
+      ...collectTsFiles(path.resolve(process.cwd(), "src/server")),
       ...collectTsFiles(path.resolve(process.cwd(), "src/services")),
+      ...collectTsFiles(path.resolve(process.cwd(), "src/ui")),
     ];
 
+    const violations: Array<string> = [];
     for (const filePath of targets) {
+      const rel = path.relative(process.cwd(), filePath).replaceAll("\\", "/");
       const source = readFileSync(filePath, "utf-8");
-      const rel = path.relative(process.cwd(), filePath);
-      for (const banned of BANNED_LEGACY_STRINGS) {
-        expect(
-          source,
-          `${rel} contained banned string: ${banned}`
-        ).not.toContain(banned);
+      const literals = extractStringLiterals(source, rel);
+      for (const literal of literals) {
+        violations.push(...findCopyViolations(literal, rel));
       }
     }
+
+    expect(violations).toEqual([]);
+  });
+
+  it("rejects injected English, tuteo, and terminology regressions", () => {
+    const badSamples: ReadonlyArray<readonly [string, string]> = [
+      ["src/ui/DashboardView.ts", "Cuando terminés"],
+      ["src/ui/DashboardView.ts", "Puedes armar 3"],
+      ["src/ui/LoginView.ts", "Solo tú podés verlo"],
+      ["src/ui/StockView.ts", "3 en stock"],
+      ["src/services/Db.ts", " is required"],
+      ["src/services/ClaspServer.ts", " not found"],
+      ["src/domain/types.ts", "Missing material"],
+      ["src/server/security.ts", "Cross-origin mutation rejected"],
+      ["src/copy/esAr.ts#forbidden", "Material not found"],
+    ];
+
+    for (const [relPath, sample] of badSamples) {
+      expect(
+        findCopyViolations(sample, relPath).length,
+        `${relPath}: ${sample}`
+      ).toBeGreaterThan(0);
+    }
+
+    // Confirm raw-material shopping list phrase stays allowed
+    expect(
+      findCopyViolations("¡Ya tenés todo en stock!", "src/ui/ShoppingList.ts")
+    ).toEqual([]);
+  });
+
+  it("links VOICE.md from AGENTS.md, docs/GLOSSARY.md, and docs/PRD.md without English-only mandate", () => {
+    const agents = readFileSync(
+      path.resolve(process.cwd(), "AGENTS.md"),
+      "utf-8"
+    );
+    const glossary = readFileSync(
+      path.resolve(process.cwd(), "docs/GLOSSARY.md"),
+      "utf-8"
+    );
+    const prd = readFileSync(
+      path.resolve(process.cwd(), "docs/PRD.md"),
+      "utf-8"
+    );
+
+    expect(agents).toContain("VOICE.md");
+    expect(glossary).toContain("VOICE.md");
+    expect(prd).toContain("VOICE.md");
+    expect(prd).toContain("Argentine Spanish");
+    expect(prd).not.toContain("Plain, jargon-free English");
   });
 });

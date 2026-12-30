@@ -13,8 +13,41 @@ import {
 } from "./ClaspClient.ts";
 import { Db } from "./Db.ts";
 
-const toActionError = (cause: { readonly message: string }) =>
-  new ClaspActionError({ message: normalizeUserErrorMessage(cause.message) });
+const SAFE_DB_QUERY_MESSAGES = new Set<string>([
+  COPY_ERRORS.buildReadBackFailed,
+  COPY_ERRORS.adjustmentReadBackFailed,
+]);
+
+const toActionError = (cause: {
+  readonly _tag?: string;
+  readonly entity?: string;
+  readonly message: string;
+}) => {
+  if (cause._tag === "NotFoundError") {
+    return new ClaspActionError({
+      message: formatNotFoundError(cause.entity ?? ""),
+    });
+  }
+  if (cause._tag === "BuildAlreadyVoidedError") {
+    return new ClaspActionError({ message: COPY_ERRORS.buildAlreadyVoided });
+  }
+  if (cause._tag === "DbUnavailableError") {
+    return new ClaspActionError({ message: COPY_ERRORS.dbUnavailable });
+  }
+  if (cause._tag === "DbQueryError") {
+    return new ClaspActionError({
+      message: SAFE_DB_QUERY_MESSAGES.has(cause.message)
+        ? cause.message
+        : COPY_ERRORS.serverError,
+    });
+  }
+  return new ClaspActionError({
+    message: normalizeUserErrorMessage(
+      cause.message,
+      COPY_ERRORS.genericActionFailed
+    ),
+  });
+};
 
 export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
   Layer.effect(
@@ -23,6 +56,7 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
       const db = yield* Db;
 
       return {
+        loadSessionUser: RequestSessionUser.pipe(Effect.map(Option.getOrNull)),
         olderBuilds: (builtAt, id) =>
           db
             .listBuilds(30, { builtAt, id })
@@ -66,15 +100,7 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
               priceHistory,
               movements,
             })),
-            Effect.mapError(
-              (failure) =>
-                new ClaspActionError({
-                  message:
-                    failure._tag === "NotFoundError"
-                      ? formatNotFoundError(failure.entity)
-                      : normalizeUserErrorMessage(failure.message),
-                })
-            )
+            Effect.mapError(toActionError)
           ),
 
         createMaterial: (payload) =>
@@ -93,30 +119,10 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
               notes: payload.notes,
               photo: payload.photo,
             })
-            .pipe(
-              Effect.mapError(
-                (failure) =>
-                  new ClaspActionError({
-                    message:
-                      failure._tag === "NotFoundError"
-                        ? formatNotFoundError(failure.entity)
-                        : normalizeUserErrorMessage(failure.message),
-                  })
-              )
-            ),
+            .pipe(Effect.mapError(toActionError)),
 
         deleteMaterial: (materialId) =>
-          db.deleteMaterial(materialId).pipe(
-            Effect.mapError(
-              (failure) =>
-                new ClaspActionError({
-                  message:
-                    failure._tag === "NotFoundError"
-                      ? formatNotFoundError(failure.entity)
-                      : normalizeUserErrorMessage(failure.message),
-                })
-            )
-          ),
+          db.deleteMaterial(materialId).pipe(Effect.mapError(toActionError)),
 
         replaceAndDeleteMaterial: (payload) =>
           db
@@ -124,17 +130,7 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
               replacementMaterialId: payload.replacementMaterialId,
               designQuantities: payload.designQuantities,
             })
-            .pipe(
-              Effect.mapError(
-                (failure) =>
-                  new ClaspActionError({
-                    message:
-                      failure._tag === "NotFoundError"
-                        ? formatNotFoundError(failure.entity)
-                        : normalizeUserErrorMessage(failure.message),
-                  })
-              )
-            ),
+            .pipe(Effect.mapError(toActionError)),
 
         addSupplier: (name) =>
           db.addSupplier(name).pipe(Effect.mapError(toActionError)),
@@ -147,18 +143,7 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
               supplierName: payload.supplierName,
               notes: payload.notes,
             })
-            .pipe(
-              Effect.asVoid,
-              Effect.mapError(
-                (failure) =>
-                  new ClaspActionError({
-                    message:
-                      failure._tag === "NotFoundError"
-                        ? formatNotFoundError(failure.entity)
-                        : normalizeUserErrorMessage(failure.message),
-                  })
-              )
-            ),
+            .pipe(Effect.asVoid, Effect.mapError(toActionError)),
 
         recordAdjustment: (payload) =>
           db
@@ -166,31 +151,10 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
               deltaQtyMillis: payload.deltaQtyMillis,
               notes: payload.notes,
             })
-            .pipe(
-              Effect.asVoid,
-              Effect.mapError(
-                (failure) =>
-                  new ClaspActionError({
-                    message:
-                      failure._tag === "NotFoundError"
-                        ? formatNotFoundError(failure.entity)
-                        : normalizeUserErrorMessage(failure.message),
-                  })
-              )
-            ),
+            .pipe(Effect.asVoid, Effect.mapError(toActionError)),
 
         createDesign: (payload) =>
-          db.createDesign(payload).pipe(
-            Effect.mapError(
-              (failure) =>
-                new ClaspActionError({
-                  message:
-                    failure._tag === "NotFoundError"
-                      ? formatNotFoundError(failure.entity)
-                      : normalizeUserErrorMessage(failure.message),
-                })
-            )
-          ),
+          db.createDesign(payload).pipe(Effect.mapError(toActionError)),
 
         updateDesign: (payload) =>
           db
@@ -202,91 +166,34 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
               retailPriceMicros: payload.retailPriceMicros,
               notes: payload.notes,
             })
-            .pipe(
-              Effect.mapError(
-                (failure) =>
-                  new ClaspActionError({
-                    message:
-                      failure._tag === "NotFoundError"
-                        ? formatNotFoundError(failure.entity)
-                        : normalizeUserErrorMessage(failure.message),
-                  })
-              )
-            ),
+            .pipe(Effect.mapError(toActionError)),
 
         addDesignPhotos: (payload) =>
-          db.addDesignPhotos(payload.designId, payload.photos).pipe(
-            Effect.mapError(
-              (failure) =>
-                new ClaspActionError({
-                  message:
-                    failure._tag === "NotFoundError"
-                      ? formatNotFoundError(failure.entity)
-                      : normalizeUserErrorMessage(failure.message),
-                })
-            )
-          ),
+          db
+            .addDesignPhotos(payload.designId, payload.photos)
+            .pipe(Effect.mapError(toActionError)),
 
         deleteDesignPhoto: (payload) =>
-          db.deleteDesignPhoto(payload.designId, payload.photoId).pipe(
-            Effect.mapError(
-              (failure) =>
-                new ClaspActionError({
-                  message:
-                    failure._tag === "NotFoundError"
-                      ? formatNotFoundError(failure.entity)
-                      : normalizeUserErrorMessage(failure.message),
-                })
-            )
-          ),
+          db
+            .deleteDesignPhoto(payload.designId, payload.photoId)
+            .pipe(Effect.mapError(toActionError)),
 
         addDesignType: (name) =>
           db.addDesignType(name).pipe(Effect.mapError(toActionError)),
 
         saveRecipe: (payload) =>
-          db.saveRecipe(payload.designId, payload.lines).pipe(
-            Effect.mapError(
-              (failure) =>
-                new ClaspActionError({
-                  message:
-                    failure._tag === "NotFoundError"
-                      ? formatNotFoundError(failure.entity)
-                      : normalizeUserErrorMessage(failure.message),
-                })
-            )
-          ),
+          db
+            .saveRecipe(payload.designId, payload.lines)
+            .pipe(Effect.mapError(toActionError)),
 
         computeBatchPlan: (targets) =>
           db.computeBatchPlan(targets).pipe(Effect.mapError(toActionError)),
 
         logBuild: (payload) =>
-          db.logBuild(payload).pipe(
-            Effect.mapError(
-              (failure) =>
-                new ClaspActionError({
-                  message:
-                    failure._tag === "NotFoundError"
-                      ? formatNotFoundError(failure.entity)
-                      : normalizeUserErrorMessage(failure.message),
-                })
-            )
-          ),
+          db.logBuild(payload).pipe(Effect.mapError(toActionError)),
 
         voidBuild: (buildId) =>
-          db.voidBuild(buildId).pipe(
-            Effect.mapError(
-              (failure) =>
-                new ClaspActionError({
-                  message: (() => {
-                    if (failure._tag === "NotFoundError")
-                      return formatNotFoundError(failure.entity);
-                    if (failure._tag === "BuildAlreadyVoidedError")
-                      return COPY_ERRORS.buildAlreadyVoided;
-                    return normalizeUserErrorMessage(failure.message);
-                  })(),
-                })
-            )
-          ),
+          db.voidBuild(buildId).pipe(Effect.mapError(toActionError)),
 
         preparePhotoFile: () =>
           Effect.fail(
@@ -329,33 +236,10 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
         },
 
         recordSale: (payload) =>
-          db.recordSale(payload).pipe(
-            Effect.mapError(
-              (failure) =>
-                new ClaspActionError({
-                  message:
-                    failure._tag === "NotFoundError"
-                      ? formatNotFoundError(failure.entity)
-                      : normalizeUserErrorMessage(failure.message),
-                })
-            )
-          ),
+          db.recordSale(payload).pipe(Effect.mapError(toActionError)),
 
         voidSale: (saleId) =>
-          db.voidSale(saleId).pipe(
-            Effect.mapError(
-              (failure) =>
-                new ClaspActionError({
-                  message: (() => {
-                    if (failure._tag === "NotFoundError")
-                      return formatNotFoundError(failure.entity);
-                    if (failure._tag === "SaleAlreadyVoidedError")
-                      return "La venta ya fue anulada";
-                    return normalizeUserErrorMessage(failure.message);
-                  })(),
-                })
-            )
-          ),
+          db.voidSale(saleId).pipe(Effect.mapError(toActionError)),
 
         adjustFinishedStock: (payload) =>
           db
@@ -365,55 +249,17 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
             })
             .pipe(
               Effect.map((res) => res.design),
-              Effect.mapError(
-                (failure) =>
-                  new ClaspActionError({
-                    message:
-                      failure._tag === "NotFoundError"
-                        ? formatNotFoundError(failure.entity)
-                        : normalizeUserErrorMessage(failure.message),
-                  })
-              )
+              Effect.mapError(toActionError)
             ),
 
         transferLocalStock: (payload) =>
-          db.transferLocalStock(payload).pipe(
-            Effect.mapError(
-              (failure) =>
-                new ClaspActionError({
-                  message:
-                    failure._tag === "NotFoundError"
-                      ? formatNotFoundError(failure.entity)
-                      : normalizeUserErrorMessage(failure.message),
-                })
-            )
-          ),
+          db.transferLocalStock(payload).pipe(Effect.mapError(toActionError)),
 
         createCommission: (payload) =>
-          db.createCommission(payload).pipe(
-            Effect.mapError(
-              (failure) =>
-                new ClaspActionError({
-                  message:
-                    failure._tag === "NotFoundError"
-                      ? formatNotFoundError(failure.entity)
-                      : normalizeUserErrorMessage(failure.message),
-                })
-            )
-          ),
+          db.createCommission(payload).pipe(Effect.mapError(toActionError)),
 
         buildCommission: (commissionId) =>
-          db.buildCommission(commissionId).pipe(
-            Effect.mapError(
-              (failure) =>
-                new ClaspActionError({
-                  message:
-                    failure._tag === "NotFoundError"
-                      ? formatNotFoundError(failure.entity)
-                      : normalizeUserErrorMessage(failure.message),
-                })
-            )
-          ),
+          db.buildCommission(commissionId).pipe(Effect.mapError(toActionError)),
 
         deliverCommission: (payload) =>
           db
@@ -421,46 +267,18 @@ export const ClaspClientServerLayer: Layer.Layer<ClaspClient, never, Db> =
               unitPriceMicros: payload.unitPriceMicros,
               notes: payload.notes,
             })
-            .pipe(
-              Effect.mapError(
-                (failure) =>
-                  new ClaspActionError({
-                    message:
-                      failure._tag === "NotFoundError"
-                        ? formatNotFoundError(failure.entity)
-                        : normalizeUserErrorMessage(failure.message),
-                  })
-              )
-            ),
+            .pipe(Effect.mapError(toActionError)),
 
         cancelCommission: (commissionId) =>
-          db.cancelCommission(commissionId).pipe(
-            Effect.mapError(
-              (failure) =>
-                new ClaspActionError({
-                  message:
-                    failure._tag === "NotFoundError"
-                      ? formatNotFoundError(failure.entity)
-                      : normalizeUserErrorMessage(failure.message),
-                })
-            )
-          ),
+          db
+            .cancelCommission(commissionId)
+            .pipe(Effect.mapError(toActionError)),
 
         createExpense: (payload) =>
           db.createExpense(payload).pipe(Effect.mapError(toActionError)),
 
         voidExpense: (expenseId) =>
-          db.voidExpense(expenseId).pipe(
-            Effect.mapError(
-              (failure) =>
-                new ClaspActionError({
-                  message:
-                    failure._tag === "NotFoundError"
-                      ? formatNotFoundError(failure.entity)
-                      : normalizeUserErrorMessage(failure.message),
-                })
-            )
-          ),
+          db.voidExpense(expenseId).pipe(Effect.mapError(toActionError)),
 
         signOut: Effect.void,
       };

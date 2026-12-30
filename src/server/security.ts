@@ -1,3 +1,5 @@
+import { COPY_ERRORS } from "../copy/esAr.ts";
+
 export const EFFECT_UI_CSP = [
   "default-src 'self'",
   "script-src 'self'",
@@ -40,7 +42,7 @@ export function verifySameOriginRequest(request: Request): Response | null {
     .toLowerCase();
   if (secFetchSite === "cross-site") {
     return Response.json(
-      { error: "Cross-site mutation rejected" },
+      { error: COPY_ERRORS.csrfRejected },
       { status: 403, headers: { "cache-control": "no-store" } }
     );
   }
@@ -52,7 +54,7 @@ export function verifySameOriginRequest(request: Request): Response | null {
 
   if (candidate && (candidate === "null" || candidate !== url.origin)) {
     return Response.json(
-      { error: "Cross-origin mutation rejected" },
+      { error: COPY_ERRORS.csrfRejected },
       { status: 403, headers: { "cache-control": "no-store" } }
     );
   }

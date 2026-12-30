@@ -126,6 +126,9 @@ const renderSupplierSelectField = (
     ),
     options.value === CUSTOM_SUPPLIER_VALUE
       ? h.div.class("space-y-1 pt-0.5").children(
+          h.span
+            .class("block text-xs font-medium text-foreground")
+            .children(renderRequiredLabel(h, "Nombre del nuevo local")),
           h.div.class("flex items-center gap-2").children(
             Input(h, {
               props: {
@@ -135,6 +138,7 @@ const renderSupplierSelectField = (
               onUpdate: ({ value }) => options.onCustomInput(value),
             })
               .attr("aria-label", "Nombre del nuevo local")
+              .attr("aria-required", "true")
               .attr("maxlength", String(MAX_NAME_LEN))
               .attr("placeholder", "Ej: Local de Once")
               .class(
@@ -1120,7 +1124,7 @@ const renderDeleteMaterialPanel = (
       h.div.class("space-y-1").children(
         h.span
           .class("block text-xs font-medium text-foreground")
-          .children("Insumo de reemplazo"),
+          .children(renderRequiredLabel(h, "Insumo de reemplazo")),
         Combobox(h, {
           key: `delete-replace-combobox-${m.id}`,
           props: {
@@ -1182,6 +1186,7 @@ const renderDeleteMaterialPanel = (
                   combobox.input(
                     h.input
                       .attr("aria-label", "Insumo de reemplazo")
+                      .attr("aria-required", "true")
                       .class(
                         "min-h-10 min-w-0 flex-1 bg-transparent py-1.5 text-base text-foreground placeholder:text-muted-foreground focus:outline-none"
                       )
@@ -1322,7 +1327,10 @@ const renderDeleteMaterialPanel = (
             h.p
               .class("font-medium")
               .children(
-                `Como cambia la unidad (${formatUnitShort(m.unit)} → ${formatUnitShort(selectedReplacement.unit)}), indicá cuánto de «${selectedReplacement.name}» lleva cada modelo:`
+                renderRequiredLabel(
+                  h,
+                  `Como cambia la unidad (${formatUnitShort(m.unit)} → ${formatUnitShort(selectedReplacement.unit)}), indicá cuánto de «${selectedReplacement.name}» lleva cada modelo`
+                )
               ),
             ...usedBy.map((entry) => {
               const oldLine = entry.recipe.find(
@@ -1370,6 +1378,7 @@ const renderDeleteMaterialPanel = (
                         "aria-label",
                         `Cantidad de ${selectedReplacement.name} para ${entry.design.name}`
                       )
+                      .attr("aria-required", "true")
                       .attr("type", "number")
                       .attr("step", "any")
                       .attr("min", "0")

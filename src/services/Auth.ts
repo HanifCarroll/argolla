@@ -532,8 +532,13 @@ const makeLiveAuthService = Effect.gen(function* () {
         const url = new URL(request.url);
         const oauthError = url.searchParams.get("error");
         if (oauthError) {
-          return yield* new AuthDeniedError({
-            message: COPY_AUTH.googleCancelled,
+          if (oauthError === "access_denied") {
+            return yield* new AuthDeniedError({
+              message: COPY_AUTH.googleCancelled,
+            });
+          }
+          return yield* new AuthExchangeError({
+            message: COPY_AUTH.googleExchangeFailed,
           });
         }
 

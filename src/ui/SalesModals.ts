@@ -516,7 +516,7 @@ const renderCustomCommissionMaterialPicker = (
                     value,
                   }),
               })
-                .attr("aria-label", "Cantidad")
+                .attr("aria-label", "Cantidad de insumo")
                 .attr("type", "number")
                 .attr("step", "any")
                 .attr("min", "0")
@@ -822,7 +822,7 @@ export function renderCommissionModal(h: Html.H<AppMessage>, model: ViewModel) {
             h.label.class("block space-y-1 text-xs font-medium").children(
               h.span
                 .class("text-muted-foreground")
-                .children(renderRequiredLabel(h, "Cantidad")),
+                .children(renderRequiredLabel(h, "Cantidad de piezas")),
               Input(h, {
                 props: { value: form.quantity, disabled: model.busy },
                 onUpdate: ({ value }) =>
@@ -831,7 +831,7 @@ export function renderCommissionModal(h: Html.H<AppMessage>, model: ViewModel) {
                     value,
                   }),
               })
-                .attr("aria-label", "Cantidad")
+                .attr("aria-label", "Cantidad de piezas")
                 .attr("aria-required", "true")
                 .attr("type", "number")
                 .attr("min", "1")

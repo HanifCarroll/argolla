@@ -38,6 +38,7 @@ import {
   OlderBuildsCommand,
   LoadSalesCommand,
   RefreshWorkspaceCommand,
+  SessionUserQuery,
   WorkspaceQuery,
   LogBuildCommand,
   PreparePhotoFileCommand,
@@ -781,12 +782,23 @@ const renderStaleRefreshBanner = (
         .children(waiting ? "Reintentando..." : "Reintentar")
     );
 
+const CLEARED_CONFIRMATIONS = {
+  confirmingCancelCommissionId: null,
+  confirmingVoidSaleId: null,
+  confirmingVoidExpenseId: null,
+  confirmingDeleteDesignPhoto: null,
+} as const;
+
 export const App = Html.component({
   name: "WarehouseApp",
   props: Schema.Struct({ route: AppRoute }),
   model: AppModel,
   message: AppMessage,
   queries: {
+    sessionUser: {
+      query: SessionUserQuery,
+      args: ({ model }) => (model.route._tag === "Login" ? {} : undefined),
+    },
     workspace: {
       query: WorkspaceQuery,
       args: ({ model }) =>
@@ -2408,7 +2420,7 @@ export const App = Html.component({
       $.evolve({
         busy: true,
         statusBanner: Option.none(),
-        confirmingDeleteDesignPhoto: null,
+        ...CLEARED_CONFIRMATIONS,
       }).run(
         DeleteDesignPhotoCommand.make({ designId, photoId }).pipe(
           Command.map((res) => mapMutation(res))
@@ -3249,7 +3261,11 @@ export const App = Html.component({
           statusBanner: failBanner("Ingresá un precio unitario válido."),
         });
       }
-      return $.evolve({ busy: true, statusBanner: Option.none() }).run(
+      return $.evolve({
+        busy: true,
+        statusBanner: Option.none(),
+        ...CLEARED_CONFIRMATIONS,
+      }).run(
         RecordSaleCommand.make({
           designId: form.designId,
           quantitySold: qtyOpt.value,
@@ -3283,7 +3299,7 @@ export const App = Html.component({
         : $.evolve({
             busy: true,
             statusBanner: Option.none(),
-            confirmingVoidSaleId: null,
+            ...CLEARED_CONFIRMATIONS,
           }).run(
             VoidSaleCommand.make({ saleId }).pipe(
               Command.map((res) => mapMutation(res, "sell"))
@@ -3385,7 +3401,7 @@ export const App = Html.component({
         if (qtyOpt.value > avail) {
           return $.evolve({
             statusBanner: failBanner(
-              "El stock disponible cambió. Revisá las cantidades antes de mover."
+              "La cantidad en taller o en el local cambió. Revisá las cantidades antes de mover."
             ),
           });
         }
@@ -3396,7 +3412,11 @@ export const App = Html.component({
           statusBanner: failBanner("Elegí al menos una pieza para mover."),
         });
       }
-      return $.evolve({ busy: true, statusBanner: Option.none() }).run(
+      return $.evolve({
+        busy: true,
+        statusBanner: Option.none(),
+        ...CLEARED_CONFIRMATIONS,
+      }).run(
         TransferLocalStockCommand.make({
           direction: form.direction,
           items,
@@ -3654,7 +3674,11 @@ export const App = Html.component({
     RequestedBuildCommission: ($, { commissionId }) =>
       $.model.busy
         ? $.model
-        : $.evolve({ busy: true, statusBanner: Option.none() }).run(
+        : $.evolve({
+            busy: true,
+            statusBanner: Option.none(),
+            ...CLEARED_CONFIRMATIONS,
+          }).run(
             BuildCommissionCommand.make({ commissionId }).pipe(
               Command.map((res) => mapMutation(res, "commission"))
             )
@@ -3663,7 +3687,11 @@ export const App = Html.component({
     RequestedDeliverCommission: ($, { commissionId }) =>
       $.model.busy
         ? $.model
-        : $.evolve({ busy: true, statusBanner: Option.none() }).run(
+        : $.evolve({
+            busy: true,
+            statusBanner: Option.none(),
+            ...CLEARED_CONFIRMATIONS,
+          }).run(
             DeliverCommissionCommand.make({ commissionId }).pipe(
               Command.map((res) => mapMutation(res, "commission"))
             )
@@ -3688,7 +3716,7 @@ export const App = Html.component({
         : $.evolve({
             busy: true,
             statusBanner: Option.none(),
-            confirmingCancelCommissionId: null,
+            ...CLEARED_CONFIRMATIONS,
           }).run(
             CancelCommissionCommand.make({ commissionId }).pipe(
               Command.map((res) => mapMutation(res, "commission"))
@@ -3744,7 +3772,11 @@ export const App = Html.component({
           statusBanner: failBanner("Ingresá un monto mayor a cero."),
         });
       }
-      return $.evolve({ busy: true, statusBanner: Option.none() }).run(
+      return $.evolve({
+        busy: true,
+        statusBanner: Option.none(),
+        ...CLEARED_CONFIRMATIONS,
+      }).run(
         CreateExpenseCommand.make({
           title,
           amountMicros: amountOpt.value,
@@ -3773,7 +3805,7 @@ export const App = Html.component({
         : $.evolve({
             busy: true,
             statusBanner: Option.none(),
-            confirmingVoidExpenseId: null,
+            ...CLEARED_CONFIRMATIONS,
           }).run(
             VoidExpenseCommand.make({ expenseId }).pipe(
               Command.map((res) => mapMutation(res, "expense"))
@@ -3847,7 +3879,11 @@ export const App = Html.component({
       }
       const deltaQty =
         form.direction === "remove" ? -amountOpt.value : amountOpt.value;
-      return $.evolve({ busy: true, statusBanner: Option.none() }).run(
+      return $.evolve({
+        busy: true,
+        statusBanner: Option.none(),
+        ...CLEARED_CONFIRMATIONS,
+      }).run(
         AdjustFinishedStockCommand.make({
           designId,
           deltaQty,
@@ -3860,7 +3896,11 @@ export const App = Html.component({
       const scope = resetScope ?? "all";
       const statusBanner = ok ? okBanner(message) : failBanner(message);
       if (!ok) {
-        return $.evolve({ busy: false, statusBanner });
+        return $.evolve({
+          busy: false,
+          ...CLEARED_CONFIRMATIONS,
+          statusBanner,
+        });
       }
       if (scope === "sell") {
         return $.evolve({
@@ -4230,8 +4270,16 @@ export const App = Html.component({
                   loadedViewModel === null
                     ? renderUnloaded()
                     : renderStockView(h, loadedViewModel),
-                Login: () =>
-                  renderLoginView(h, { ...model, workspace: EMPTY_WORKSPACE }),
+                Login: () => {
+                  const loginUser = Option.getOrElse(
+                    AsyncResult.value(h.queries.sessionUser),
+                    () => workspace?.user ?? null
+                  );
+                  return renderLoginView(h, {
+                    ...model,
+                    workspace: { ...EMPTY_WORKSPACE, user: loginUser },
+                  });
+                },
                 NotFound: () =>
                   h.section
                     .class("space-y-4 py-10 text-center")

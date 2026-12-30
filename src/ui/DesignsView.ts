@@ -8,6 +8,7 @@ import {
   DESIGN_CATEGORIES,
   MAX_CODE_LEN,
   MAX_DESIGN_PHOTOS,
+  MAX_DESIGN_TYPE_LEN,
   MAX_NAME_LEN,
   MAX_NOTES_LEN,
   computeLineCostMicros,
@@ -683,6 +684,9 @@ const renderNewDesignForm = (
         ),
         f.category === CUSTOM_DESIGN_CATEGORY_VALUE
           ? h.div.class("space-y-1 pt-0.5").children(
+              h.span
+                .class("block text-xs font-medium text-foreground")
+                .children(renderRequiredLabel(h, "Nombre del nuevo tipo")),
               h.div.class("flex items-center gap-2").children(
                 Input(h, {
                   props: {
@@ -696,7 +700,8 @@ const renderNewDesignForm = (
                     }),
                 })
                   .attr("aria-label", "Nombre del nuevo tipo")
-                  .attr("maxlength", String(MAX_NAME_LEN))
+                  .attr("aria-required", "true")
+                  .attr("maxlength", String(MAX_DESIGN_TYPE_LEN))
                   .attr("placeholder", "Ej: Choker, Llavero, Strap")
                   .class(
                     "min-h-11 min-w-0 flex-1 rounded-xl border border-border bg-background px-3.5 text-base"
@@ -828,18 +833,23 @@ const renderNewDesignForm = (
 const renderDeletePhotoConfirmBar = (
   h: Html.H<AppMessage>,
   designId: string,
+  photos: DesignWithRecipe["photos"],
   confirming: ViewModel["confirmingDeleteDesignPhoto"],
   busy: boolean
 ) => {
   if (!confirming || confirming.designId !== designId) return null;
+  const targetIndex = photos.findIndex((p) => p.id === confirming.photoId);
+  if (targetIndex === -1) return null;
+  const promptText =
+    photos.length > 1
+      ? `¿Seguro que querés eliminar la foto ${targetIndex + 1} de ${photos.length}?`
+      : "¿Seguro que querés eliminar la foto 1?";
   return h.div
     .class(
       "flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/40 bg-danger/10 px-3.5 py-2.5 text-xs"
     )
     .children(
-      h.p
-        .class("font-medium text-danger")
-        .children("¿Seguro que querés eliminar esta foto?"),
+      h.p.class("font-medium text-danger").children(promptText),
       h.div.class("flex items-center gap-2").children(
         Button(h, {
           props: { disabled: busy },
@@ -992,11 +1002,19 @@ const renderDesignCard = (
 
       entry.photos.length > 0
         ? h.div.class("flex gap-2.5 overflow-x-auto pb-1").children(
-            ...entry.photos.map((photo, index) =>
-              h.div
+            ...entry.photos.map((photo, index) => {
+              const isConfirmingPhoto =
+                model.confirmingDeleteDesignPhoto?.designId ===
+                  entry.design.id &&
+                model.confirmingDeleteDesignPhoto.photoId === photo.id;
+              return h.div
                 .key(photo.id)
                 .class(
-                  "relative h-20 w-20 shrink-0 overflow-hidden rounded-xl border border-border bg-muted"
+                  `relative h-20 w-20 shrink-0 overflow-hidden rounded-xl border bg-muted ${
+                    isConfirmingPhoto
+                      ? "border-danger ring-2 ring-danger/40"
+                      : "border-border"
+                  }`
                 )
                 .children(
                   h.img
@@ -1014,18 +1032,24 @@ const renderDesignCard = (
                       "aria-label",
                       `Eliminar foto ${index + 1} de ${entry.design.name}`
                     )
+                    .attr("aria-pressed", isConfirmingPhoto ? "true" : "false")
                     .class(
-                      "absolute top-1 right-1 flex h-6 w-6 items-center justify-center rounded-full bg-background/90 text-xs font-bold text-foreground shadow-sm hover:bg-background"
+                      `absolute top-1 right-1 flex h-6 w-6 items-center justify-center rounded-full text-xs font-bold shadow-sm ${
+                        isConfirmingPhoto
+                          ? "bg-danger text-white"
+                          : "bg-background/90 text-foreground hover:bg-background"
+                      }`
                     )
                     .children("×")
-                )
-            )
+                );
+            })
           )
         : null,
 
       renderDeletePhotoConfirmBar(
         h,
         entry.design.id,
+        entry.photos,
         model.confirmingDeleteDesignPhoto,
         model.busy
       ),
@@ -1221,23 +1245,31 @@ const renderDesignCard = (
                       )
                   ),
                   model.designEditForm.category === CUSTOM_DESIGN_CATEGORY_VALUE
-                    ? Input(h, {
-                        props: {
-                          value: model.designEditForm.customCategory,
-                          disabled: model.busy,
-                        },
-                        onUpdate: ({ value }) =>
-                          AppMessage.UpdatedEditDesignField({
-                            field: "customCategory",
-                            value,
-                          }),
-                      })
-                        .attr("aria-label", "Nombre del nuevo tipo")
-                        .attr("maxlength", String(MAX_NAME_LEN))
-                        .attr("placeholder", "Ej: Choker, Llavero, Strap")
-                        .class(
-                          "min-h-10 w-full rounded-xl border border-border bg-surface px-3 text-base"
-                        )
+                    ? h.div.class("space-y-1").children(
+                        h.span
+                          .class("block text-xs font-medium text-foreground")
+                          .children(
+                            renderRequiredLabel(h, "Nombre del nuevo tipo")
+                          ),
+                        Input(h, {
+                          props: {
+                            value: model.designEditForm.customCategory,
+                            disabled: model.busy,
+                          },
+                          onUpdate: ({ value }) =>
+                            AppMessage.UpdatedEditDesignField({
+                              field: "customCategory",
+                              value,
+                            }),
+                        })
+                          .attr("aria-label", "Nombre del nuevo tipo")
+                          .attr("aria-required", "true")
+                          .attr("maxlength", String(MAX_DESIGN_TYPE_LEN))
+                          .attr("placeholder", "Ej: Choker, Llavero, Strap")
+                          .class(
+                            "min-h-10 w-full rounded-xl border border-border bg-surface px-3 text-base"
+                          )
+                      )
                     : null
                 ),
                 h.label.class("block space-y-1 font-medium").children(

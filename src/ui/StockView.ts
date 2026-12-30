@@ -924,10 +924,11 @@ const voidSalePrompt = (sale: SaleRecord): string => {
     return "¿Anulás esta venta? El encargo vuelve a Encargos (lista para entregar).";
   }
   const unitWord = sale.quantitySold === 1 ? "pieza" : "piezas";
+  const verb = sale.quantitySold === 1 ? "Vuelve" : "Vuelven";
   if (sale.stockSource === "local") {
-    return `¿Anulás esta venta? Vuelven ${sale.quantitySold} ${unitWord} al local.`;
+    return `¿Anulás esta venta? ${verb} ${sale.quantitySold} ${unitWord} al local.`;
   }
-  return `¿Anulás esta venta? Vuelven ${sale.quantitySold} ${unitWord} al taller.`;
+  return `¿Anulás esta venta? ${verb} ${sale.quantitySold} ${unitWord} al taller.`;
 };
 
 const renderSaleRow = (
@@ -1046,7 +1047,7 @@ const renderSaleRow = (
                   .children("Anular")
           )
       ),
-      isConfirmingVoid
+      !isVoided && isConfirmingVoid
         ? h.div
             .class(
               "flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/40 bg-danger/10 px-3.5 py-2.5 text-xs"
@@ -1114,13 +1115,17 @@ const renderStockEmptyOrList = (
             ? "No encontramos modelos con esa búsqueda."
             : "Todavía no tenés piezas listas en taller."
         ),
-      h.p
-        .class("text-xs text-muted-foreground")
-        .children(
-          hasSearch
-            ? "Probá con otro nombre o activá «Ver sin stock»."
-            : "Cuando armás desde Hacer se suman solas acá, o tocá «+ Ajustar stock» para cargar las que ya tenés hechas."
-        ),
+      h.p.class("text-xs text-muted-foreground").children(
+        (() => {
+          if (!hasSearch) {
+            return "Cuando armás desde Hacer se suman solas acá, o tocá «+ Ajustar stock» para cargar las que ya tenés hechas.";
+          }
+          if (model.stockShowZero) {
+            return "Probá con otro nombre o limpiá la búsqueda.";
+          }
+          return "Probá con otro nombre o activá «Ver sin stock».";
+        })()
+      ),
       hasSearch
         ? h.div.class("flex flex-wrap justify-center gap-2 pt-1").children(
             Button(h, {
@@ -2049,7 +2054,9 @@ const renderSellQtyStepper = (
 ) =>
   h.div.class("space-y-1.5").children(
     h.div.class("flex items-center justify-between gap-3").children(
-      h.span.class("text-sm font-medium text-foreground").children("Cantidad"),
+      h.span
+        .class("text-sm font-medium text-foreground")
+        .children(renderRequiredLabel(h, "Cantidad")),
       h.div
         .class(
           "flex items-center rounded-xl border border-border bg-background"
@@ -2077,6 +2084,7 @@ const renderSellQtyStepper = (
             .attr("max", String(maxQty))
             .attr("step", "1")
             .attr("aria-label", "Cantidad a vender")
+            .attr("aria-required", "true")
             .class(
               "min-h-10 w-14 bg-transparent text-center text-base font-semibold tabular-nums"
             ),
@@ -2451,7 +2459,7 @@ export function renderFinishedStockAdjustModal(
             h.div.class("flex items-center justify-between gap-3").children(
               h.span
                 .class("text-sm font-medium text-foreground")
-                .children("Cantidad"),
+                .children(renderRequiredLabel(h, "Cantidad")),
               h.div
                 .class(
                   "flex items-center rounded-xl border border-border bg-background"
@@ -2480,6 +2488,7 @@ export function renderFinishedStockAdjustModal(
                     .attr("min", "1")
                     .attr("step", "1")
                     .attr("aria-label", "Cantidad del ajuste")
+                    .attr("aria-required", "true")
                     .class(
                       "min-h-10 w-14 bg-transparent text-center text-base font-semibold tabular-nums"
                     ),

@@ -11,6 +11,7 @@ import { TestClock } from "effect/testing";
 import { Miniflare } from "miniflare";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { COPY_AUTH, COPY_ERRORS } from "../../src/copy/esAr.ts";
 import { makeServerRouterLayer } from "../../src/server/router.ts";
 import { verifySameOriginRequest } from "../../src/server/security.ts";
 import { AppConfig } from "../../src/services/AppConfig.ts";
@@ -241,8 +242,16 @@ describe("Google OAuth allowlist, rolling 1-year sessions, fail-closed auth, and
       );
       expect(cancelledRes.status).toBe(403);
       const cancelledHtml = await cancelledRes.text();
-      expect(cancelledHtml).toContain("Cancelaste el ingreso con Google.");
+      expect(cancelledHtml).toContain(COPY_AUTH.googleCancelled);
       expect(cancelledHtml).not.toContain("access_denied");
+
+      const providerErrRes = await handler.handler(
+        new Request(`${PROD_ORIGIN}/auth/google/callback?error=server_error`)
+      );
+      expect(providerErrRes.status).toBe(502);
+      const providerErrHtml = await providerErrRes.text();
+      expect(providerErrHtml).toContain(COPY_AUTH.googleExchangeFailed);
+      expect(providerErrHtml).not.toContain("Cancelaste");
     } finally {
       await handler.dispose();
     }
@@ -284,6 +293,29 @@ describe("Google OAuth allowlist, rolling 1-year sessions, fail-closed auth, and
         SESSION_COOKIE_NAME
       );
       expect(sessionToken).toBeTruthy();
+
+      const anonLoginRes = await handler.handler(
+        new Request(`${PROD_ORIGIN}/login`)
+      );
+      expect(anonLoginRes.status).toBe(200);
+      const anonLoginHtml = await anonLoginRes.text();
+      expect(anonLoginHtml).toContain("Continuar con Google");
+      expect(anonLoginHtml).not.toContain('action="/auth/logout"');
+
+      const signedInLoginRes = await handler.handler(
+        new Request(`${PROD_ORIGIN}/login`, {
+          headers: {
+            cookie: `${SESSION_COOKIE_NAME}=${encodeURIComponent(sessionToken ?? "")}`,
+          },
+        })
+      );
+      expect(signedInLoginRes.status).toBe(200);
+      const signedInLoginHtml = await signedInLoginRes.text();
+      expect(signedInLoginHtml).toContain("Ingresaste como");
+      expect(signedInLoginHtml).toContain("Abrir mi taller");
+      expect(signedInLoginHtml).toContain('method="post"');
+      expect(signedInLoginHtml).toContain('action="/auth/logout"');
+      expect(signedInLoginHtml).toContain("Cerrar sesión");
 
       const meRes = await handler.handler(
         new Request(`${PROD_ORIGIN}/api/me`, {
@@ -446,4 +478,28 @@ describe("Google OAuth allowlist, rolling 1-year sessions, fail-closed auth, and
       }
     )
   );
+
+  it("returns Spanish CSRF rejection copy for cross-site and cross-origin mutations", async () => {
+    const crossSite = verifySameOriginRequest(
+      new Request(`${PROD_ORIGIN}/api/materials`, {
+        method: "POST",
+        headers: { "sec-fetch-site": "cross-site" },
+      })
+    );
+    expect(crossSite?.status).toBe(403);
+    expect(await crossSite?.json()).toEqual({
+      error: COPY_ERRORS.csrfRejected,
+    });
+
+    const crossOrigin = verifySameOriginRequest(
+      new Request(`${PROD_ORIGIN}/api/materials`, {
+        method: "POST",
+        headers: { origin: "https://evil.example" },
+      })
+    );
+    expect(crossOrigin?.status).toBe(403);
+    expect(await crossOrigin?.json()).toEqual({
+      error: COPY_ERRORS.csrfRejected,
+    });
+  });
 });

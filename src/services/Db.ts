@@ -5998,25 +5998,126 @@ const makeD1Service = (
   };
 };
 
+const SAFE_DB_QUERY_MESSAGES = new Set<string>([
+  COPY_ERRORS.buildReadBackFailed,
+  COPY_ERRORS.adjustmentReadBackFailed,
+]);
+
+const sanitizeDbQueryError = (err: DbQueryError): DbQueryError => {
+  if (SAFE_DB_QUERY_MESSAGES.has(err.message)) {
+    return err;
+  }
+  console.error("[warehouse] DbQueryError:", err.message);
+  return new DbQueryError({ message: COPY_ERRORS.serverError });
+};
+
+const sanitizeDbEffect = <A, E, R>(
+  eff: Effect.Effect<A, E, R>
+): Effect.Effect<A, E, R> =>
+  eff.pipe(
+    Effect.mapError((failure) => {
+      if (failure instanceof DbQueryError) {
+        return sanitizeDbQueryError(failure) as E;
+      }
+      return failure;
+    })
+  );
+
+const sanitizeDbService = (service: DbService): DbService => ({
+  ping: sanitizeDbEffect(service.ping),
+  createSession: (input) => sanitizeDbEffect(service.createSession(input)),
+  getSessionByTokenHash: (tokenHash) =>
+    sanitizeDbEffect(service.getSessionByTokenHash(tokenHash)),
+  touchSession: (tokenHash, lastSeenAt, expiresAt) =>
+    sanitizeDbEffect(service.touchSession(tokenHash, lastSeenAt, expiresAt)),
+  deleteSession: (tokenHash) =>
+    sanitizeDbEffect(service.deleteSession(tokenHash)),
+  listMaterials: (filter) => sanitizeDbEffect(service.listMaterials(filter)),
+  getMaterial: (id) => sanitizeDbEffect(service.getMaterial(id)),
+  createMaterial: (input) => sanitizeDbEffect(service.createMaterial(input)),
+  updateMaterial: (id, input) =>
+    sanitizeDbEffect(service.updateMaterial(id, input)),
+  recordPurchase: (materialId, input) =>
+    sanitizeDbEffect(service.recordPurchase(materialId, input)),
+  recordAdjustment: (materialId, input) =>
+    sanitizeDbEffect(service.recordAdjustment(materialId, input)),
+  getMaterialHistory: (materialId) =>
+    sanitizeDbEffect(service.getMaterialHistory(materialId)),
+  getMaterialPhotoBinary: (photoId) =>
+    sanitizeDbEffect(service.getMaterialPhotoBinary(photoId)),
+  deleteMaterial: (id) => sanitizeDbEffect(service.deleteMaterial(id)),
+  replaceAndDeleteMaterial: (id, input) =>
+    sanitizeDbEffect(service.replaceAndDeleteMaterial(id, input)),
+  listSuppliers: sanitizeDbEffect(service.listSuppliers),
+  addSupplier: (name) => sanitizeDbEffect(service.addSupplier(name)),
+  listDesigns: sanitizeDbEffect(service.listDesigns),
+  getDesignWithRecipe: (id) =>
+    sanitizeDbEffect(service.getDesignWithRecipe(id)),
+  createDesign: (input) => sanitizeDbEffect(service.createDesign(input)),
+  updateDesign: (id, input) =>
+    sanitizeDbEffect(service.updateDesign(id, input)),
+  saveRecipe: (designId, lines) =>
+    sanitizeDbEffect(service.saveRecipe(designId, lines)),
+  getDesignPhotoBinary: (photoId) =>
+    sanitizeDbEffect(service.getDesignPhotoBinary(photoId)),
+  addDesignPhotos: (designId, photos) =>
+    sanitizeDbEffect(service.addDesignPhotos(designId, photos)),
+  deleteDesignPhoto: (designId, photoId) =>
+    sanitizeDbEffect(service.deleteDesignPhoto(designId, photoId)),
+  listDesignTypes: sanitizeDbEffect(service.listDesignTypes),
+  addDesignType: (name) => sanitizeDbEffect(service.addDesignType(name)),
+  getWorkspaceSnapshot: sanitizeDbEffect(service.getWorkspaceSnapshot),
+  getForecastSnapshot: sanitizeDbEffect(service.getForecastSnapshot),
+  computeBatchPlan: (targets) =>
+    sanitizeDbEffect(service.computeBatchPlan(targets)),
+  listBuilds: (limit, cursor) =>
+    sanitizeDbEffect(service.listBuilds(limit, cursor)),
+  logBuild: (input) => sanitizeDbEffect(service.logBuild(input)),
+  voidBuild: (buildId) => sanitizeDbEffect(service.voidBuild(buildId)),
+  listSales: (options) => sanitizeDbEffect(service.listSales(options)),
+  getSalesAggregates: sanitizeDbEffect(service.getSalesAggregates),
+  recordSale: (input) => sanitizeDbEffect(service.recordSale(input)),
+  voidSale: (saleId) => sanitizeDbEffect(service.voidSale(saleId)),
+  adjustFinishedStock: (designId, input) =>
+    sanitizeDbEffect(service.adjustFinishedStock(designId, input)),
+  transferLocalStock: (input) =>
+    sanitizeDbEffect(service.transferLocalStock(input)),
+  listCommissions: (options) =>
+    sanitizeDbEffect(service.listCommissions(options)),
+  createCommission: (input) =>
+    sanitizeDbEffect(service.createCommission(input)),
+  buildCommission: (commissionId) =>
+    sanitizeDbEffect(service.buildCommission(commissionId)),
+  deliverCommission: (commissionId, input) =>
+    sanitizeDbEffect(service.deliverCommission(commissionId, input)),
+  cancelCommission: (commissionId) =>
+    sanitizeDbEffect(service.cancelCommission(commissionId)),
+  listExpenses: (options) => sanitizeDbEffect(service.listExpenses(options)),
+  createExpense: (input) => sanitizeDbEffect(service.createExpense(input)),
+  voidExpense: (expenseId) => sanitizeDbEffect(service.voidExpense(expenseId)),
+});
+
 export class Db extends Context.Service<Db, DbService>()("Db") {
   static readonly fromD1 = (db: D1Database): Layer.Layer<Db> =>
     Layer.succeed(
       Db,
-      makeD1Service(() => Effect.succeed(db))
+      sanitizeDbService(makeD1Service(() => Effect.succeed(db)))
     );
 
   static readonly cloudflareLayer: Layer.Layer<Db> = Layer.succeed(
     Db,
-    makeD1Service(() =>
-      Effect.gen(function* () {
-        const db = yield* Effect.promise(async () => await readDbBinding());
-        if (!db) {
-          return yield* new DbUnavailableError({
-            message: COPY_ERRORS.dbUnavailable,
-          });
-        }
-        return db;
-      })
+    sanitizeDbService(
+      makeD1Service(() =>
+        Effect.gen(function* () {
+          const db = yield* Effect.promise(async () => await readDbBinding());
+          if (!db) {
+            return yield* new DbUnavailableError({
+              message: COPY_ERRORS.dbUnavailable,
+            });
+          }
+          return db;
+        })
+      )
     )
   );
 }

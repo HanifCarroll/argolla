@@ -8,10 +8,13 @@ import { Miniflare } from "miniflare";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { runSyntheticSeed } from "../../scripts/seed-demo.ts";
+import { COPY_ERRORS } from "../../src/copy/esAr.ts";
 import { toCostMicros, toQtyMillis } from "../../src/domain/types.ts";
 import { makeServerRouterLayer } from "../../src/server/router.ts";
 import { AppConfig } from "../../src/services/AppConfig.ts";
 import { Auth } from "../../src/services/Auth.ts";
+import { ClaspClient } from "../../src/services/ClaspClient.ts";
+import { ClaspClientServerLayer } from "../../src/services/ClaspServer.ts";
 import { Db } from "../../src/services/Db.ts";
 
 const ORIGIN = "https://warehouse.hanifcarroll.com";
@@ -3439,6 +3442,125 @@ describe("Clasp D1 persistence and end-to-end HTTP workflows via Miniflare", () 
         ),
       ];
       if (cleanup.length > 0) await d1.batch(cleanup);
+      await handler.dispose();
+    }
+  });
+
+  it("sanitizes raw D1 and network failures across photo, workspace, and server-layer boundaries", async () => {
+    const failingPrepared = {
+      bind: () => failingPrepared,
+      all: async () =>
+        await Promise.reject(
+          new Error(
+            "Failed to execute statement: D1_ERROR: no such table: design_photos: SQLITE_ERROR"
+          )
+        ),
+      first: async () =>
+        await Promise.reject(
+          new Error(
+            "Failed to execute statement: D1_ERROR: no such table: design_photos: SQLITE_ERROR"
+          )
+        ),
+      run: async () =>
+        await Promise.reject(new Error("Network connection lost.")),
+      raw: async () =>
+        await Promise.reject(new Error("Network connection lost.")),
+    };
+    const failingD1 = {
+      prepare: () => failingPrepared,
+      batch: async () =>
+        await Promise.reject(
+          new Error(
+            "Failed to execute batch: D1_ERROR: no such table: design_photos: SQLITE_ERROR"
+          )
+        ),
+      exec: async () =>
+        await Promise.reject(new Error("Network connection lost.")),
+      dump: async () => await Promise.resolve(new ArrayBuffer(0)),
+      withSession: () => failingD1,
+    } as unknown as D1Database;
+
+    const routerLayer = makeServerRouterLayer({
+      document: (rendered) =>
+        `<!doctype html><html><body>${rendered.html}</body></html>`,
+    }).pipe(
+      Layer.provideMerge(
+        Layer.mergeAll(
+          AppConfig.testLayer(),
+          Db.fromD1(failingD1),
+          Auth.testLayer()
+        )
+      )
+    );
+    const handler = HttpRouter.toWebHandler(routerLayer, {
+      disableLogger: true,
+    });
+    await handler.ready();
+    const origError = console.error;
+    console.error = () => {
+      /* silence expected DbQueryError log */
+    };
+    try {
+      const reqs = [
+        new Request(`${ORIGIN}/api/design-photos/pho-1`),
+        new Request(`${ORIGIN}/api/designs/des-1/photos`, {
+          method: "POST",
+          headers: { "content-type": "application/json", origin: ORIGIN },
+          body: JSON.stringify({
+            photos: [
+              {
+                mimeType: "image/jpeg",
+                dataBase64: "data:image/jpeg;base64,AQID",
+              },
+            ],
+          }),
+        }),
+        new Request(`${ORIGIN}/api/designs/des-1/photos/pho-1`, {
+          method: "DELETE",
+          headers: { origin: ORIGIN },
+        }),
+        new Request(`${ORIGIN}/api/workspace`),
+      ];
+      const expectedByIndex: ReadonlyArray<readonly [number, string]> = [
+        [503, COPY_ERRORS.photoLoadFailed],
+        [500, COPY_ERRORS.serverError],
+        [500, COPY_ERRORS.serverError],
+        [500, COPY_ERRORS.serverError],
+      ];
+      const results = await Promise.all(
+        reqs.map(async (req) => {
+          const res = await handler.handler(req);
+          const text = await res.text();
+          return { status: res.status, text };
+        })
+      );
+      for (const [idx, result] of results.entries()) {
+        const [expectedStatus, expectedCopy] = expectedByIndex[idx] ?? [
+          500,
+          COPY_ERRORS.serverError,
+        ];
+        expect(result.status).toBe(expectedStatus);
+        expect(result.text).toContain(expectedCopy);
+        expect(result.text).not.toContain("design_photos");
+        expect(result.text).not.toContain("D1_ERROR");
+        expect(result.text).not.toContain("SQLITE_ERROR");
+        expect(result.text).not.toContain("Network connection lost.");
+        expect(result.text).not.toContain("Failed to execute");
+      }
+
+      const serverErr = await Effect.runPromise(
+        Effect.gen(function* () {
+          const client = yield* ClaspClient;
+          return yield* client.loadWorkspace.pipe(Effect.flip);
+        }).pipe(
+          Effect.provide(
+            ClaspClientServerLayer.pipe(Layer.provide(Db.fromD1(failingD1)))
+          )
+        )
+      );
+      expect(serverErr.message).toBe(COPY_ERRORS.serverError);
+    } finally {
+      console.error = origError;
       await handler.dispose();
     }
   });

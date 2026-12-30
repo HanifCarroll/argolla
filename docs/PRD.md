@@ -18,7 +18,7 @@ Without a dedicated system:
 - **Primary user:** Non-technical handmade jewelry and accessories maker working on a workbench and buying supplies in stores or online.
 - **Primary device:** Android phone (Chrome / installed Home Screen PWA) for quick workbench build logging, checking ready stock, logging sales, and restocking at the store.
 - **Secondary device:** Desktop browser for bulk Recipe setup, price history audits, and reviewing finished stock and monthly sales summaries.
-- **Language & tone:** Plain, jargon-free English using the strict vocabulary in [GLOSSARY.md](./GLOSSARY.md).
+- **Language & tone:** Argentine Spanish (*Rioplatense*, *voseo*) governed by [VOICE.md](./VOICE.md) and aligned with the domain concepts in [GLOSSARY.md](./GLOSSARY.md).
 
 ---
 
